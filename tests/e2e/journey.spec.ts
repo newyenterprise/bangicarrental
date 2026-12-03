@@ -78,7 +78,7 @@ test.describe('renter and admin journey', () => {
     if (error) throw new Error(`Could not create the test booking: ${error.message}`);
     bookingIds.push(hold.booking_id);
     const paid = await db.rpc('record_payment_success', {
-      p_booking_id: hold.booking_id, p_checkout_session_id: `cs_test_e2e_${hold.booking_id}`, p_payment_intent_id: `pi_e2e_${hold.booking_id}`, p_amount_sen: 70000,
+      p_booking_id: hold.booking_id, p_checkout_session_id: `cs_test_e2e_${hold.booking_id}`, p_payment_intent_id: `pi_e2e_${hold.booking_id}`, p_amount_sen: hold.quote.total_sen,
     });
     expect(paid.data).toBe('paid');
     return { id: hold.booking_id, reference: hold.reference };

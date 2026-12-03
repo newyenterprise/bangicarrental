@@ -18,7 +18,7 @@ let driverId: string;
 // Asia/Kuala_Lumpur is UTC+8 all year.
 const at = (day: number, hour = 10) => new Date(Date.UTC(2031, 0, day, hour - 8)).toISOString();
 
-type HoldResult = { booking_id: string; reference: string; quote: { rental_total_sen: number } };
+type HoldResult = { booking_id: string; reference: string; quote: { total_sen: number } };
 
 const one = async <T>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows[0];
 
@@ -34,7 +34,7 @@ async function hold(vehicle: string, start: string, end: string, email: string, 
 async function paid(h: HoldResult) {
   const session = `cs_${h.reference}`;
   const r = await one<{ r: string }>('select public.record_payment_success($1,$2,$3,$4) as r', [
-    h.booking_id, session, `pi_${session}`, h.quote.rental_total_sen,
+    h.booking_id, session, `pi_${session}`, h.quote.total_sen,
   ]);
   expect(r.r).toBe('paid');
   return h.booking_id;
@@ -127,8 +127,9 @@ describe('account drivers', () => {
   });
 
   it('links a booking\'s driver only once, however often the payment is replayed', async () => {
-    const id = await paid(await hold(unit, at(15), at(16), 'replay@example.test', renter));
-    await db.query('select public.record_payment_success($1,$2,$3,$4)', [id, 'cs_replay_again', 'pi_replay_again', 35000]);
+    const h = await hold(unit, at(15), at(16), 'replay@example.test', renter);
+    const id = await paid(h);
+    await db.query('select public.record_payment_success($1,$2,$3,$4)', [id, 'cs_replay_again', 'pi_replay_again', h.quote.total_sen]);
     expect((await db.query('select 1 from booking_drivers where booking_id = $1', [id])).rows).toHaveLength(1);
     expect((await one<{ n: number }>('select public.link_self_driver($1) is not null as n', [id])).n).toBe(true);
     expect((await db.query('select 1 from booking_drivers where booking_id = $1', [id])).rows).toHaveLength(1);

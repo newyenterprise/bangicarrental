@@ -17,6 +17,7 @@ type Quote = {
   daily_rate_sen: number;
   rental_total_sen: number;
   deposit_sen: number;
+  total_sen: number;
   prep_buffer_minutes: number;
   vehicle_id: string;
   host_id: string;
@@ -32,9 +33,23 @@ async function hold(vehicle: string, start: string, end: string, email = 'aina@e
 }
 // The arguments a verified payment passes to record_payment_success.
 const paidArgs = (h: HoldResult, session = `cs_${h.reference}`) => [
-  h.booking_id, session, `pi_${session}`, h.quote.rental_total_sen, null, null, false,
+  h.booking_id, session, `pi_${session}`, h.quote.total_sen, null, null, false,
 ];
 const one = async <T>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows[0];
+// A verified payment of the booking's total, as the webhook records it.
+async function payTotal(bookingId: string, session: string) {
+  const { total_sen } = await one<{ total_sen: number }>('select total_sen from bookings where id = $1', [bookingId]);
+  return (
+    await one<{ r: string }>('select public.record_payment_success($1,$2,$3,$4) as r', [bookingId, session, 'pi_' + session, total_sen])
+  ).r;
+}
+// Makes a hold look like a booking made before fees: the renter pays the
+// rental alone online and the deposit is taken in person.
+const bookedBeforeFees = (bookingId: string) =>
+  db.query(
+    'update bookings set total_sen = rental_total_sen, deposit_online = false, service_fee_sen = 0, service_fee_pct = 0 where id = $1',
+    [bookingId],
+  );
 
 beforeAll(async () => {
   db = await createTestDb();
@@ -221,14 +236,11 @@ describe('occupancy', () => {
 });
 
 describe('payments', () => {
-  const pay = async (bookingId: string, session: string, amount: number) =>
-    (await one<{ r: string }>('select public.record_payment_success($1,$2,$3,$4) as r', [bookingId, session, 'pi_' + session, amount])).r;
-
   it('confirms once; duplicate events create one paid booking and one confirmation email', async () => {
     const b = await hold(unit, at(50), at(52), 'pay@example.test');
-    expect(await pay(b.booking_id, 'cs_1', 70000)).toBe('paid');
-    expect(await pay(b.booking_id, 'cs_1', 70000)).toBe('already_paid');
-    expect(await pay(b.booking_id, 'cs_1', 70000)).toBe('already_paid');
+    expect(await payTotal(b.booking_id, 'cs_1')).toBe('paid');
+    expect(await payTotal(b.booking_id, 'cs_1')).toBe('already_paid');
+    expect(await payTotal(b.booking_id, 'cs_1')).toBe('already_paid');
     const row = await one<{ status: string; payment_status: string }>('select status, payment_status from bookings where id=$1', [b.booking_id]);
     expect(row).toEqual({ status: 'confirmed', payment_status: 'paid' });
     const counts = await one<{ emails: number; payments: number; drivers: number; kind: string }>(
@@ -273,16 +285,16 @@ describe('payments', () => {
   it('re-secures the car for a late payment when it is still free', async () => {
     const b = await hold(unit, at(60), at(61), 'late1@example.test');
     await db.query('select public.release_booking_hold($1)', [b.booking_id]);
-    expect(await pay(b.booking_id, 'cs_late1', 35000)).toBe('paid');
+    expect(await payTotal(b.booking_id, 'cs_late1')).toBe('paid');
   });
 
   it('never double-books: a late payment for a taken unit is flagged for refund', async () => {
     const b = await hold(unit, at(70), at(71), 'late2@example.test');
     await db.query('select public.release_booking_hold($1)', [b.booking_id]);
     const winner = await hold(unit, at(70), at(71), 'winner@example.test');
-    expect(await pay(winner.booking_id, 'cs_winner', 35000)).toBe('paid');
-    expect(await pay(b.booking_id, 'cs_late2', 35000)).toBe('needs_attention');
-    expect(await pay(b.booking_id, 'cs_late2', 35000)).toBe('needs_attention');
+    expect(await payTotal(winner.booking_id, 'cs_winner')).toBe('paid');
+    expect(await payTotal(b.booking_id, 'cs_late2')).toBe('needs_attention');
+    expect(await payTotal(b.booking_id, 'cs_late2')).toBe('needs_attention');
     const row = await one<{ status: string; payment_status: string; attention_reason: string }>(
       'select status, payment_status, attention_reason from bookings where id=$1',
       [b.booking_id],
@@ -299,7 +311,8 @@ describe('payments', () => {
 
   it('refunds: idempotent per key and never more than was paid', async () => {
     const b = await hold(unit, at(80), at(82), 'refund@example.test');
-    await pay(b.booking_id, 'cs_refund', 70000);
+    await bookedBeforeFees(b.booking_id);
+    await payTotal(b.booking_id, 'cs_refund');
     const req = async (amount: number, key: string) =>
       (await one<{ r: { refund_id: string; duplicate: boolean } }>(
         'select public.request_refund($1,$2,$3,$4,null) as r',
@@ -319,7 +332,8 @@ describe('payments', () => {
 
   it('keeps the security deposit ledger separate from rental revenue', async () => {
     const b = await hold(unit, at(90), at(91), 'deposit@example.test');
-    await pay(b.booking_id, 'cs_deposit', 35000);
+    await bookedBeforeFees(b.booking_id);
+    await payTotal(b.booking_id, 'cs_deposit');
     const dep = async (kind: string, amount: number, key: string, reason: string | null = null) =>
       (await one<{ r: string }>(
         'select public.record_deposit_transaction($1,$2,$3,$4,$5,$6,null) as r',
@@ -348,8 +362,8 @@ describe('admin booking changes', () => {
   it('rejects a move onto occupied dates and applies a free one', async () => {
     const a = await hold(unit, at(100), at(101), 'move-a@example.test');
     const b = await hold(unit, at(103), at(104), 'move-b@example.test');
-    await db.query('select public.record_payment_success($1,$2,$3,$4)', [a.booking_id, 'cs_ma', 'pi_ma', 35000]);
-    await db.query('select public.record_payment_success($1,$2,$3,$4)', [b.booking_id, 'cs_mb', 'pi_mb', 35000]);
+    await payTotal(a.booking_id, 'cs_ma');
+    await payTotal(b.booking_id, 'cs_mb');
     await expect(
       db.query('select public.move_booking($1,$2,$3,$4,null)', [a.booking_id, unit, at(103, 12), at(104, 12)]),
     ).rejects.toThrow(/UNAVAILABLE/);
@@ -380,7 +394,7 @@ describe('row level security', () => {
     bookingA = (await hold(unit, at(120), at(121), 'renter-a@example.test', renterA)).booking_id;
     bookingB = (await hold(unit, at(123), at(124), 'renter-b@example.test', renterB)).booking_id;
     for (const [id, session] of [[bookingA, 'cs_ra'], [bookingB, 'cs_rb']]) {
-      await db.query('select public.record_payment_success($1,$2,$3,$4)', [id, session, 'pi_' + session, 35000]);
+      await payTotal(id, session);
     }
     const template = (await one<{ id: string }>("select id from agreement_templates where locale='ms'")).id;
     for (const id of [bookingA, bookingB]) {

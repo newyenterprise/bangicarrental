@@ -135,6 +135,65 @@ describe('fees in the quote', () => {
   });
 });
 
+describe('charging the total', () => {
+  // A verified payment of `amount` for the hold, as the webhook records it.
+  const pay = async (h: HoldResult, amount: number) =>
+    (
+      await one<{ r: string }>('select public.record_payment_success($1,$2,$3,$4) as r', [
+        h.booking_id, `cs_${h.reference}`, `pi_${h.reference}`, amount,
+      ])
+    ).r;
+  let h2: HoldResult;
+  // A booking as it looked before this release: the renter paid the rental
+  // alone and the deposit was taken in person.
+  let oldBooking: HoldResult;
+
+  beforeAll(async () => {
+    oldBooking = await hold(serenaUnit, at(3), at(4), 'old@example.test');
+    await db.query(
+      'update bookings set total_sen = rental_total_sen, deposit_online = false, service_fee_sen = 0, service_fee_pct = 0 where id = $1',
+      [oldBooking.booking_id],
+    );
+  });
+
+  it('confirms only when the amount paid is the total, and marks the deposit collected', async () => {
+    const h = await hold(listedCar, at(12), at(14)); // total 45200
+    expect(await pay(h, 24000)).toBe('needs_attention'); // the rental alone is not enough
+    expect(await one('select attention_reason from bookings where id = $1', [h.booking_id])).toEqual({ attention_reason: 'amount_mismatch' });
+    expect((await db.query('select 1 from deposit_transactions where booking_id = $1', [h.booking_id])).rows).toHaveLength(0);
+    h2 = await hold(listedCar, at(16), at(18));
+    expect(await pay(h2, 45200)).toBe('paid');
+    const b = await one('select deposit_status, payment_status from bookings where id = $1', [h2.booking_id]);
+    expect(b).toEqual({ deposit_status: 'collected', payment_status: 'paid' });
+    const d = await db.query('select kind, amount_sen, method from deposit_transactions where booking_id = $1', [h2.booking_id]);
+    expect(d.rows).toEqual([{ kind: 'collected', amount_sen: 20000, method: 'online' }]);
+  });
+
+  it('records the deposit once when the payment is replayed', async () => {
+    expect(await pay(h2, 45200)).toBe('already_paid');
+    expect((await db.query('select 1 from deposit_transactions where booking_id = $1', [h2.booking_id])).rows).toHaveLength(1);
+  });
+
+  it('still confirms a booking made before this release for its rental amount', async () => {
+    // oldBooking: pending_payment, total_sen = rental_total_sen = 35000, deposit_online false, deposit_sen 50000
+    expect(await pay(oldBooking, 35000)).toBe('paid');
+    expect((await one<{ deposit_status: string }>('select deposit_status from bookings where id = $1', [oldBooking.booking_id])).deposit_status).toBe('due');
+    expect((await db.query('select 1 from deposit_transactions where booking_id = $1', [oldBooking.booking_id])).rows).toHaveLength(0);
+  });
+
+  it('records no deposit when the car asks for none', async () => {
+    await db.query('update vehicles set deposit_sen = 0 where id = $1', [listedCar]);
+    try {
+      const h = await hold(listedCar, at(20), at(21), 'nodeposit-paid@example.test'); // 12000 + 600
+      expect(await pay(h, 12600)).toBe('paid');
+      expect(await one('select deposit_status from bookings where id = $1', [h.booking_id])).toEqual({ deposit_status: 'not_required' });
+      expect((await db.query('select 1 from deposit_transactions where booking_id = $1', [h.booking_id])).rows).toHaveLength(0);
+    } finally {
+      await db.query('update vehicles set deposit_sen = 20000 where id = $1', [listedCar]);
+    }
+  });
+});
+
 describe('fees backfill', () => {
   it('gives every existing booking its rental as the total and as the host\'s earnings, and nothing else', async () => {
     const BEFORE = '20261204000100';

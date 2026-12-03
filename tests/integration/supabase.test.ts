@@ -121,7 +121,7 @@ describe.skipIf(!enabled)('real Supabase project', () => {
     const { data, error } = await hold(unit, at(30), at(31), 'paid');
     expect(error).toBeNull();
     bookingIds.push(data.booking_id);
-    const args = { p_booking_id: data.booking_id, p_checkout_session_id: `cs_test_it_${run}`, p_payment_intent_id: `pi_it_${run}`, p_amount_sen: 35000 };
+    const args = { p_booking_id: data.booking_id, p_checkout_session_id: `cs_test_it_${run}`, p_payment_intent_id: `pi_it_${run}`, p_amount_sen: data.quote.total_sen };
     const outcomes = await Promise.all([admin.rpc('record_payment_success', args), admin.rpc('record_payment_success', args), admin.rpc('record_payment_success', args)]);
     expect(outcomes.map((o) => o.data).sort()).toEqual(['already_paid', 'already_paid', 'paid']);
     const emails = await admin.from('email_outbox').select('id', { count: 'exact', head: true }).eq('booking_id', data.booking_id).eq('template', 'payment_confirmed');
@@ -135,7 +135,7 @@ describe.skipIf(!enabled)('real Supabase project', () => {
       const { data, error } = await hold(unit, at(day), at(day + 1), who);
       expect(error).toBeNull();
       bookingIds.push(data.booking_id);
-      await admin.rpc('record_payment_success', { p_booking_id: data.booking_id, p_checkout_session_id: `cs_test_${who}_${run}`, p_payment_intent_id: `pi_${who}_${run}`, p_amount_sen: 35000 });
+      await admin.rpc('record_payment_success', { p_booking_id: data.booking_id, p_checkout_session_id: `cs_test_${who}_${run}`, p_payment_intent_id: `pi_${who}_${run}`, p_amount_sen: data.quote.total_sen });
       return data.booking_id as string;
     };
     const bookingA = await make('renter-a', 40);
