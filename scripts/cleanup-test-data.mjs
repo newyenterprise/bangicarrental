@@ -16,6 +16,8 @@
 // cars because a car cannot be deleted while a booking uses it; drivers go before the
 // accounts because a driver remembers the (test) admin who reviewed it and the account
 // that uploaded its papers, and those references would stop the account's deletion.
+// Emails still queued for a test address go too. The audit log is kept (it names no
+// one once the accounts are gone) unless --all is given.
 //
 // The business's cars and every real host's cars, settings, agreement templates and
 // real accounts are never touched. Nothing is deleted without --confirm. Every step
@@ -66,6 +68,7 @@ const removed = {
   'car types': 0,
   'car type images': 0,
   drivers: 0,
+  'emails to test addresses': 0,
   'test accounts': 0,
 };
 
@@ -223,6 +226,11 @@ removed['car types'] = await deleteIn('vehicle_models', 'id', carTypes.map((t) =
 // 8. The test accounts' drivers (their document rows and review decisions cascade). Their files were
 //    removed in step 6 and their bookings in step 3.
 removed.drivers = await deleteIn('drivers', 'owner_id', testUserIds, 'delete the test accounts’ drivers');
+
+// Emails queued for a test address without a booking (driver decisions, host decisions) are not removed with a booking.
+removed['emails to test addresses'] = (
+  await must(db.from('email_outbox').delete().like('to_email', `%${TEST_DOMAIN}`).select('id'), 'delete the emails queued for test addresses')
+).length;
 
 // 9. The accounts (their profiles cascade). A test admin who saved the settings is no longer named on them.
 if (testUserIds.length) await must(db.from('app_settings').update({ updated_by: null }).in('updated_by', testUserIds), 'clear the settings’ last editor');
