@@ -79,6 +79,8 @@ For local development set `APP_URL=http://localhost:3000` and, if you have no Re
 
 **Migration history on the production project:** the first setup was applied through the Supabase connector (and `supabase/manual/release_and_cancel.sql` by hand), so the versions recorded in the project do not match the file names in `supabase/migrations`. Before the first `pnpm db:push`, mark the existing files as applied: `supabase migration repair --status applied 20261120000100 20261120000200 20261120000300 20261120000400 20261120000500`, and mark the connector-created versions shown by `supabase migration list` as reverted.
 
+The marketplace migrations (`20261203000100` to `20261203000900`) were applied the same way on 3 December 2026, through the Supabase connector, so add those nine versions to the `repair --status applied` list as well. The connector refuses SQL that contains `DROP FUNCTION`, `DROP CONSTRAINT`, `DROP INDEX` or `DELETE`, so those few statements are collected in `supabase/manual/marketplace_stage_1_cleanup.sql`: run that file once in the Supabase SQL editor. A safety copy of the tables as they were before the migrations is in the database schema `backup_pre_marketplace`; drop it once the release has settled.
+
 New tables added later get no API access by default only if you keep the pattern in `*_rls.sql`: enable RLS, revoke from `anon`/`authenticated`, grant `select` where needed.
 
 **Migrations added for the marketplace** (all in `supabase/migrations`, run in file order):
