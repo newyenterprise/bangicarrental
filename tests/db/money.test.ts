@@ -340,19 +340,27 @@ describe('refund purposes', () => {
     expect(r.rows.map((x) => x.user_id)).toEqual([renterA]);
   });
 
-  it('lets a renter save and change only their own bank details, and an admin read them all', async () => {
+  it('lets a renter write no bank details directly (the server checks and audits every save), and an admin read them all', async () => {
     const renterC = await createUser(db, 'refund-renter-c@example.test');
     await asUser(db, renterC, async () => {
-      await db.query("insert into renter_bank_details (user_id, bank_name, account_name, account_no) values ($1, 'RHB', 'Chong Test', '5555555555')", [renterC]);
-      await db.query("update renter_bank_details set bank_name = 'Public Bank', updated_at = now() where user_id = $1", [renterC]);
+      // Even their own: saving goes through saveBankDetailsAction, which validates the number and audits the save.
+      await expect(
+        db.query("insert into renter_bank_details (user_id, bank_name, account_name, account_no) values ($1, 'RHB', 'Chong Test', '5555555555')", [renterC]),
+      ).rejects.toThrow(/permission denied/);
       await expect(
         db.query("insert into renter_bank_details (user_id, bank_name, account_name, account_no) values ($1, 'X', 'X', '1')", [renterB]),
-      ).rejects.toThrow(/row-level security/);
-      const changed = await db.query("update renter_bank_details set bank_name = 'X' where user_id = $1", [renterA]);
-      expect(changed.affectedRows).toBe(0);
+      ).rejects.toThrow(/permission denied/);
+      await expect(db.query("update renter_bank_details set bank_name = 'X' where user_id = $1", [renterA])).rejects.toThrow(/permission denied/);
       await expect(db.query('delete from renter_bank_details where user_id = $1', [renterC])).rejects.toThrow(/permission denied/);
     });
-    expect(await one('select bank_name from renter_bank_details where user_id = $1', [renterC])).toEqual({ bank_name: 'Public Bank' });
+    await asUser(db, renterA, async () => {
+      await expect(db.query("update renter_bank_details set bank_name = 'Public Bank' where user_id = $1", [renterA])).rejects.toThrow(/permission denied/);
+    });
+    expect(await one('select bank_name from renter_bank_details where user_id = $1', [renterA])).toEqual({ bank_name: 'Maybank' });
+    // What the server writes with the service role, the renter then reads.
+    await db.query("insert into renter_bank_details (user_id, bank_name, account_name, account_no) values ($1, 'RHB', 'Chong Test', '5555555555')", [renterC]);
+    const own = await asUser(db, renterC, () => db.query('select bank_name from renter_bank_details'));
+    expect(own.rows).toEqual([{ bank_name: 'RHB' }]);
     const seen = await asUser(db, admin, () => db.query('select user_id from renter_bank_details'));
     expect(seen.rows).toHaveLength(3);
     const anon = await asUser(db, null, () => db.query('select user_id from renter_bank_details').catch((e: Error) => e));

@@ -16,8 +16,10 @@ alter table public.refunds
 
 -- ---------------------------------------------------------------------------
 -- A renter's bank account for refunds by bank transfer. Readable by its owner
--- and admins; the owner saves and changes it. The account number is never
--- written to the audit log, an email or a log line.
+-- and admins. It is written only by the server (the service role), which
+-- checks the details and audits the save, so a signed-in user has no insert
+-- or update right on it. The account number is never written to the audit
+-- log, an email or a log line.
 -- ---------------------------------------------------------------------------
 create table public.renter_bank_details (
   user_id uuid primary key references auth.users (id) on delete cascade,
@@ -29,21 +31,12 @@ create table public.renter_bank_details (
 
 alter table public.renter_bank_details enable row level security;
 revoke all on public.renter_bank_details from anon, authenticated;
-grant select, insert, update on public.renter_bank_details to authenticated;
+grant select on public.renter_bank_details to authenticated;
 grant all on public.renter_bank_details to service_role;
 
 create policy "own bank details" on public.renter_bank_details
   for select to authenticated
   using (user_id = auth.uid() or public.is_admin());
-
-create policy "save own bank details" on public.renter_bank_details
-  for insert to authenticated
-  with check (user_id = auth.uid());
-
-create policy "change own bank details" on public.renter_bank_details
-  for update to authenticated
-  using (user_id = auth.uid())
-  with check (user_id = auth.uid());
 
 -- ---------------------------------------------------------------------------
 -- Admin: reserve a refund of one part of the payment. Counting refunds that
