@@ -38,6 +38,12 @@ export type Settings = {
   payment_provider: 'billplz' | 'stripe';
   community_bookings_enabled: boolean;
   host_postcodes: string[];
+  /** The renter's service fee, as a percentage of the rental (0 to 30). */
+  renter_fee_pct: number;
+  /** The commission taken from a host's rental when the host has no rate of its own (0 to 50). */
+  host_commission_pct: number;
+  /** Hours after the return before a deposit taken online is released (0 to 720). */
+  deposit_release_hours: number;
   host_terms_version: number;
   host_terms_ms: string;
   host_terms_en: string;
@@ -188,6 +194,18 @@ export type Quote = {
   rental_total_sen: number;
   deposit_sen: number;
   prep_buffer_minutes: number;
+  /** Percentage of the rental charged to the renter as a service fee. */
+  service_fee_pct: number;
+  service_fee_sen: number;
+  /** The host's own rate, or the setting when the host has none. */
+  commission_pct: number;
+  commission_sen: number;
+  /** The rental less the commission. */
+  host_earnings_sen: number;
+  /** Whether the deposit is charged with the rental online. */
+  deposit_online: boolean;
+  /** What the renter pays online: rental, service fee and deposit. */
+  total_sen: number;
 };
 
 export type Booking = {
@@ -213,6 +231,18 @@ export type Booking = {
   daily_rate_sen: number;
   rental_total_sen: number;
   deposit_sen: number;
+  /** Percentage of the rental charged to the renter as a service fee. */
+  service_fee_pct: number;
+  service_fee_sen: number;
+  /** The host's own rate, or the setting when the host has none. */
+  commission_pct: number;
+  commission_sen: number;
+  /** The rental less the commission. */
+  host_earnings_sen: number;
+  /** Whether the deposit is charged with the rental online. */
+  deposit_online: boolean;
+  /** What the renter pays online: rental, service fee and deposit. */
+  total_sen: number;
   quote: Record<string, unknown>;
   refunded_sen: number;
   details_version: number;
