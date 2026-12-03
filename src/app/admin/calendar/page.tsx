@@ -1,13 +1,13 @@
 import Link from 'next/link';
 import { AdminForm } from '@/components/admin/AdminForm';
-import { Disclosure, Empty, PageTitle, Section } from '@/components/admin/ui';
+import { Empty, PageTitle, Section } from '@/components/admin/ui';
 import { BLOCK_REASON } from '@/lib/admin/labels';
 import { requireAdmin } from '@/lib/auth';
 import { getLocale, pick } from '@/lib/i18n/server';
 import { createServiceClient } from '@/lib/supabase/server';
 import { formatDateTime, klDateKey, klDayStart, toKlLocal } from '@/lib/time';
 import { parseRange, type Vehicle } from '@/lib/types';
-import { createBlockAction, createManualBookingAction, removeBlockAction } from './actions';
+import { createBlockAction, removeBlockAction } from './actions';
 
 type Entry = {
   id: string;
@@ -175,36 +175,6 @@ export default async function AdminCalendarPage({ searchParams }: PageProps<'/ad
               { name: 'note', label: L('Nota', 'Note') },
             ]}
           />
-        )}
-      </Section>
-
-      <Section id="manual" title={L('Tempahan manual', 'Manual booking')}>
-        <p className="field-hint mb-3">{L('Untuk tempahan melalui telefon atau WhatsApp. Kereta dikunci serta-merta; jumlah sewa dan deposit ditetapkan oleh anda.', 'For phone or WhatsApp bookings. The car is secured immediately; you set the rental total and deposit.')}</p>
-        {unitOptions.length === 0 ? (
-          <Empty>{L('Tiada kereta aktif.', 'No active cars.')}</Empty>
-        ) : (
-          <Disclosure summary={L('Tambah tempahan manual', 'Add a manual booking')}>
-            <AdminForm
-              action={createManualBookingAction}
-              hidden={{ form_id: 'manual-' }}
-              submitLabel={L('Semak dan tempah', 'Check and book')}
-              confirm={L('Buat tempahan manual ini?', 'Create this manual booking?')}
-              confirmFields={['vehicle_id', 'from', 'to', 'name', 'rental_total']}
-              fields={[
-                { name: 'vehicle_id', label: L('Kereta', 'Car'), type: 'select', required: true, options: unitOptions },
-                { name: 'from', label: L('Ambil', 'Pickup'), type: 'datetime-local', required: true, defaultValue: defaultStart },
-                { name: 'to', label: L('Pulang', 'Return'), type: 'datetime-local', required: true, defaultValue: defaultEnd },
-                { name: 'name', label: L('Nama pelanggan', 'Customer name'), required: true },
-                { name: 'email', label: L('Emel pelanggan', 'Customer email'), type: 'email', required: true, inputMode: 'email', hint: L('Pelanggan guna emel ini untuk log masuk.', 'The customer signs in with this email.') },
-                { name: 'phone', label: L('Telefon', 'Phone'), type: 'tel', inputMode: 'tel' },
-                { name: 'locale', label: L('Bahasa pelanggan', 'Customer language'), type: 'select', required: true, options: [{ value: 'ms', label: 'Bahasa Melayu' }, { value: 'en', label: 'English' }] },
-                { name: 'rental_total', label: L('Jumlah sewa (RM)', 'Rental total (RM)'), required: true, inputMode: 'decimal' },
-                { name: 'deposit', label: L('Deposit keselamatan (RM)', 'Security deposit (RM)'), required: true, inputMode: 'decimal', defaultValue: units[0]?.vehicle_models ? (units[0].vehicle_models.deposit_sen / 100).toFixed(2) : '0' },
-                { name: 'paid_offline', label: L('Bayaran sewa sudah diterima di luar talian', 'Rental payment already received offline'), type: 'checkbox' },
-                { name: 'payment_note', label: L('Nota bayaran (tunai, pindahan…)', 'Payment note (cash, transfer…)') },
-              ]}
-            />
-          </Disclosure>
         )}
       </Section>
     </div>

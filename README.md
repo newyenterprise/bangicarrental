@@ -20,7 +20,7 @@ Bilingual (Bahasa Melayu / English) car rental booking site for **bangicarrental
 
 Key rules, all enforced in the database:
 
-- **One occupancy table** holds checkout holds, paid and manual bookings and admin blocks. An exclusion constraint makes overlapping periods for the same physical car impossible, even under concurrent requests. Periods are half-open, plus the model's turnaround time.
+- **One occupancy table** holds checkout holds, paid bookings and admin blocks. An exclusion constraint makes overlapping periods for the same physical car impossible, even under concurrent requests. Periods are half-open, plus the model's turnaround time.
 - **Prices and availability are derived on the server.** A partial 24-hour period rounds up to a full day. The accepted quote is stored on the booking, so later rate changes never alter it.
 - **A booking is only marked paid** by a signature-verified Stripe webhook or by the server asking Stripe directly. Replayed or out-of-order events are harmless. A late payment for a car that is no longer free is recorded, flagged for the admin and never confirmed.
 - **Renters can only read their own records** (RLS). Every write goes through server code. Identity documents, signed agreements and condition photos are in private buckets and are only reachable through 60-second links issued after an ownership check.

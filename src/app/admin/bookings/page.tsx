@@ -48,9 +48,7 @@ export default async function AdminBookingsPage({ searchParams }: PageProps<'/ad
 
   return (
     <div className="mx-auto max-w-3xl">
-      <PageTitle title={L('Tempahan', 'Bookings')}>
-        <Link href="/admin/calendar#manual" className="btn btn-secondary btn-sm">+ {L('Tempahan manual', 'Manual booking')}</Link>
-      </PageTitle>
+      <PageTitle title={L('Tempahan', 'Bookings')} />
 
       <form method="get" className="mb-3 flex gap-2" role="search">
         <label className="sr-only" htmlFor="q">{L('Cari', 'Search')}</label>

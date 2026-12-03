@@ -44,7 +44,7 @@ const first = <T,>(value: T | T[] | null | undefined): T | null => (Array.isArra
 
 /**
  * Everything already occupying a unit in [start, end). Used to show the
- * admin what a block, move or manual booking would collide with before it is
+ * admin what a block or move would collide with before it is
  * attempted. The database exclusion constraint remains the real guard.
  */
 export async function findConflicts(vehicleId: string, start: Date, end: Date, excludeBookingId?: string): Promise<Conflict[]> {

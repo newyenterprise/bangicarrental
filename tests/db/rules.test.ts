@@ -216,14 +216,9 @@ describe('admin booking changes', () => {
     expect((await one<{ n: number }>('select count(*)::int as n from occupancy where booking_id=$1', [b.booking_id])).n).toBe(0);
   });
 
-  it('creates a manual booking only when the unit is free', async () => {
-    const args = [unit, at(110), at(112), 'Walk In', 'walkin@example.test', '0111111111', 'ms', 70000, 50000, null];
-    const made = await one<{ r: { reference: string } }>(
-      'select public.create_manual_booking($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) as r',
-      args,
-    );
-    expect(made.r.reference).toMatch(/^BCR-/);
-    await expect(db.query('select public.create_manual_booking($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)', args)).rejects.toThrow(/UNAVAILABLE/);
+  it('no longer offers bookings added by hand', async () => {
+    const { rows } = await db.query("select 1 from pg_proc where proname = 'create_manual_booking'");
+    expect(rows).toHaveLength(0);
   });
 });
 

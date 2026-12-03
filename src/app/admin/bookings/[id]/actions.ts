@@ -362,31 +362,3 @@ export async function deleteDocumentsAction(_prev: FormState, form: FormData): P
   refresh(id);
   return { ok: [`${count} dokumen dipadam secara kekal.`, `${count} document(s) permanently deleted.`] };
 }
-
-/** Records a rental payment received outside Stripe (cash or bank transfer). */
-export async function offlinePaymentAction(_prev: FormState, form: FormData): Promise<FormState> {
-  const actor = await admin();
-  if (!actor) return { error: FORBIDDEN };
-  const values = echo(form);
-  const id = bookingId(form);
-  const amount = parseRM(str(form, 'amount'));
-  const note = str(form, 'note').slice(0, 500);
-  if (!id) return { error: INVALID_INPUT, values };
-  if (!amount || amount <= 0) return { error: ['Masukkan jumlah dalam RM.', 'Enter an amount in RM.'], values };
-
-  const db = createServiceClient();
-  const now = new Date().toISOString();
-  // The status guard makes a double submit a no-op.
-  const { data: updated } = await db
-    .from('bookings')
-    .update({ payment_status: 'paid', paid_at: now, updated_at: now })
-    .eq('id', id)
-    .eq('status', 'confirmed')
-    .eq('payment_status', 'unpaid')
-    .select('id');
-  if (!updated?.length) return { warn: ['Tempahan ini bukan tempahan disahkan yang belum dibayar.', 'This booking is not a confirmed, unpaid booking.'] };
-  await db.from('payments').insert({ booking_id: id, provider: 'manual', amount_sen: amount, status: 'succeeded', method: 'offline', note: note || null, paid_at: now });
-  await audit({ actor, action: 'payment.recorded_offline', bookingId: id, entityType: 'booking', entityId: id, metadata: { amount_sen: amount } });
-  refresh(id);
-  return { ok: [`Bayaran luar talian ${formatRM(amount)} direkodkan.`, `Offline payment of ${formatRM(amount)} recorded.`] };
-}

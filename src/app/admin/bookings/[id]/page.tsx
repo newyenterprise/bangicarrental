@@ -34,7 +34,6 @@ import {
   depositAction,
   handoverAction,
   moveBookingAction,
-  offlinePaymentAction,
   refundAction,
 } from './actions';
 
@@ -191,22 +190,6 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
             {p.receipt_url && <Row label={L('Resit', 'Receipt')}><a className="underline" href={p.receipt_url} target="_blank" rel="noreferrer">{L('Buka resit', 'Open receipt')}</a></Row>}
           </dl>
         ))}
-
-        {booking.status === 'confirmed' && booking.payment_status === 'unpaid' && (
-          <Disclosure summary={L('Rekod bayaran luar talian', 'Record an offline payment')}>
-            <AdminForm
-              action={offlinePaymentAction}
-              hidden={hidden('offline')}
-              submitLabel={L('Rekod bayaran', 'Record payment')}
-              confirm={L('Rekod bayaran sewa ini sebagai diterima di luar Stripe?', 'Record this rental payment as received outside Stripe?')}
-              confirmFields={['amount']}
-              fields={[
-                { name: 'amount', label: L('Jumlah diterima (RM)', 'Amount received (RM)'), required: true, inputMode: 'decimal', defaultValue: (booking.rental_total_sen / 100).toFixed(2) },
-                { name: 'note', label: L('Nota (tunai, pindahan bank…)', 'Note (cash, bank transfer…)') },
-              ]}
-            />
-          </Disclosure>
-        )}
 
         <h3 className="mt-4 font-bold">{L('Bayaran balik', 'Refunds')}</h3>
         {refunds.length === 0 && <Empty>{L('Tiada bayaran balik.', 'No refunds.')}</Empty>}
