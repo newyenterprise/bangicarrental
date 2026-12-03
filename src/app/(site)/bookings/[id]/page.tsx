@@ -12,6 +12,7 @@ import { getI18n } from '@/lib/i18n/server';
 import type { Dict } from '@/lib/i18n/ms';
 import { pickupInstructionsFor } from '@/lib/host/rules';
 import { formatRM } from '@/lib/money';
+import { depositStatusKey } from '@/lib/pricing';
 import { UUID } from '@/lib/renter/data';
 import { getSettings, localized } from '@/lib/settings';
 import { createServiceClient, createUserClient } from '@/lib/supabase/server';
@@ -124,13 +125,7 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
   ];
   const stepLabel = { done: d.bookings.done, todo: d.bookings.todo, waiting: d.bookings.waiting };
   const sum = (kind: DepositTransaction['kind']) => deposits.filter((x) => x.kind === kind).reduce((a, x) => a + x.amount_sen, 0);
-  const depositLabel = {
-    due: d.bookings.depositDue,
-    // A deposit paid online is held until the car is returned; one taken in person was received.
-    collected: booking.deposit_online ? d.bookings.depositHeld : d.bookings.depositCollected,
-    settled: d.bookings.depositSettled,
-    not_required: d.bookings.depositNotRequired,
-  }[booking.deposit_status];
+  const depositLabel = d.bookings[depositStatusKey(booking.deposit_status, booking.deposit_online)];
   const requestStatus = { pending: d.request.pending, approved: d.request.approved, declined: d.request.declined };
 
   return (

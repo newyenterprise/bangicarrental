@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { pct, priceBreakdown } from '@/lib/pricing';
+import { depositStatusKey, pct, priceBreakdown } from '@/lib/pricing';
+import { en } from '@/lib/i18n/en';
+import { ms } from '@/lib/i18n/ms';
 import type { Quote } from '@/lib/types';
 
 describe('pct', () => {
@@ -34,5 +36,38 @@ describe('priceBreakdown', () => {
       total_sen: 45200,
     } as Quote;
     expect(priceBreakdown(q)).toEqual({ rental: 24000, serviceFee: 1200, deposit: 20000, total: 45200 });
+  });
+});
+
+describe('depositStatusKey', () => {
+  it('does not say a deposit paid online is payable at pickup, before or after the payment', () => {
+    expect(depositStatusKey('due', true)).toBe('depositPaidWithBooking');
+    expect(depositStatusKey('collected', true)).toBe('depositHeld');
+  });
+
+  it('keeps the pickup wording for a booking made before the deposit was paid online', () => {
+    expect(depositStatusKey('due', false)).toBe('depositDue');
+    expect(depositStatusKey('collected', false)).toBe('depositCollected');
+  });
+
+  it('does not depend on how the deposit was taken once it is settled or not required', () => {
+    for (const online of [true, false]) {
+      expect(depositStatusKey('settled', online)).toBe('depositSettled');
+      expect(depositStatusKey('not_required', online)).toBe('depositNotRequired');
+    }
+  });
+
+  it('has a sentence in both languages for every key, and the online ones never mention pickup', () => {
+    for (const status of ['due', 'collected', 'settled', 'not_required'] as const) {
+      for (const online of [true, false]) {
+        const key = depositStatusKey(status, online);
+        expect(en.bookings[key], `${key} en`).toBeTruthy();
+        expect(ms.bookings[key], `${key} ms`).toBeTruthy();
+      }
+    }
+    expect(en.bookings.depositPaidWithBooking).toBe('Paid with the booking');
+    expect(ms.bookings.depositPaidWithBooking).toBe('Dibayar bersama tempahan');
+    expect(en.bookings.depositPaidWithBooking).not.toMatch(/collect|pickup/i);
+    expect(ms.bookings.depositPaidWithBooking).not.toMatch(/ambil/i);
   });
 });

@@ -316,6 +316,7 @@ export const en: Dict = {
     receipt: 'View receipt',
     deposit: 'Security deposit',
     depositDue: 'Payable when you collect the car',
+    depositPaidWithBooking: 'Paid with the booking',
     depositCollected: 'Received',
     depositHeld: 'Held, returned after the car is returned',
     serviceFee: 'Service fee ({pct}%)',

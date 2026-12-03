@@ -318,6 +318,7 @@ export const ms = {
     receipt: 'Lihat resit',
     deposit: 'Deposit keselamatan',
     depositDue: 'Perlu dibayar semasa ambil kereta',
+    depositPaidWithBooking: 'Dibayar bersama tempahan',
     depositCollected: 'Diterima',
     depositHeld: 'Disimpan, dipulangkan selepas kereta dipulangkan',
     serviceFee: 'Caj perkhidmatan ({pct}%)',
