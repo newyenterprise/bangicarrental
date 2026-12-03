@@ -27,7 +27,7 @@ export default async function NewBusinessCarPage() {
         {options.length === 0 ? (
           <p className="text-sm text-muted">{L('Tambah jenis kereta di Armada dahulu.', 'Add a car type under Fleet first.')}</p>
         ) : (
-          <CarForm action={createBusinessCarAction} models={options} initial={carFormValues(null, options[0].id)} submitLabel={L('Simpan dan teruskan', 'Save and continue')} strict={false} />
+          <CarForm action={createBusinessCarAction} models={options} initial={carFormValues(null, options[0].id)} submitLabel={L('Simpan dan teruskan', 'Save and continue')} strict={false} admin />
         )}
       </Section>
     </div>

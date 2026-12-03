@@ -160,7 +160,7 @@ export default async function AdminListingPage({ params }: PageProps<'/admin/lis
             'Admin changes do not send the car back for review. A price outside the car type’s limits is saved with a warning.',
           )}
         </p>
-        <CarForm action={saveCarAction} hidden={{ vehicle_id: vehicle.id }} models={options} initial={carFormValues(vehicle, model.id)} submitLabel={L('Simpan', 'Save')} strict={false} />
+        <CarForm action={saveCarAction} hidden={{ vehicle_id: vehicle.id }} models={options} initial={carFormValues(vehicle, model.id)} submitLabel={L('Simpan', 'Save')} strict={false} admin />
       </Section>
     </div>
   );

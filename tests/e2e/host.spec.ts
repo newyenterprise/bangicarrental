@@ -316,5 +316,45 @@ test.describe('host applications', () => {
     expect(back).toMatchObject({ listing_status: 'pending_review', active: false });
     const { data: gone } = await db.from('public_vehicles').select('id').eq('id', vehicleId);
     expect(gone).toHaveLength(0);
+
+    // --- Admin: the variant and internal label are the admin's, and the host never sees them ---
+    await admin.goto(`/admin/listings/${vehicleId}`);
+    await admin.locator('#car-label').fill('E2E Satu');
+    await admin.locator('#car-notes').fill('Highway Star Hybrid');
+    await admin.getByRole('button', { name: 'Simpan', exact: true }).click();
+    await expect(admin.getByText('Kereta disimpan').or(admin.getByText('Disimpan, tetapi perhatian'))).toBeVisible();
+    const { data: variant } = await db.from('vehicles').select('label, notes').eq('id', vehicleId).single();
+    expect(variant).toEqual({ label: 'E2E Satu', notes: 'Highway Star Hybrid' });
+    await host.goto(`/host/cars/${vehicleId}`);
+    await expect(host.locator('#car-label')).toHaveCount(0);
+    await expect(host.locator('#car-notes')).toHaveCount(0);
+
+    // --- A paused car is not a way round review: a new paper, or a new registration number, sends it back too ---
+    const listAgain = async () => {
+      await admin.goto(`/admin/listings/${vehicleId}`);
+      await admin.getByRole('button', { name: 'Senaraikan kereta' }).click();
+      await admin.getByRole('button', { name: 'Ya, teruskan' }).click();
+      await expect(admin.getByText('Kereta disenaraikan')).toBeVisible();
+    };
+    const pause = async () => {
+      await host.goto(`/host/cars/${vehicleId}`);
+      await host.getByRole('button', { name: 'Jeda kereta' }).click();
+      await expect(host.getByTestId('car-status')).toContainText('Dijeda');
+    };
+    await listAgain();
+    await pause();
+    await host.locator('#host-file-grant').setInputFiles(photo('grant-2.jpg'));
+    await expect(host.getByTestId('doc-grant')).toContainText('Dimuat naik');
+    await expect(host.getByTestId('car-status')).toContainText('Menunggu semakan');
+    const { data: paperBack } = await db.from('vehicles').select('listing_status, active').eq('id', vehicleId).single();
+    expect(paperBack).toMatchObject({ listing_status: 'pending_review', active: false });
+
+    await listAgain();
+    await pause();
+    await host.locator('#car-registration_no').fill(`${registration.slice(0, 15)}Y`);
+    await host.getByRole('button', { name: 'Simpan', exact: true }).click();
+    await expect(host.getByText('perlu disemak semula')).toBeVisible();
+    const { data: identityBack } = await db.from('vehicles').select('listing_status, active').eq('id', vehicleId).single();
+    expect(identityBack).toMatchObject({ listing_status: 'pending_review', active: false });
   });
 });

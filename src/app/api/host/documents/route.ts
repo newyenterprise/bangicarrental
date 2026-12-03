@@ -19,8 +19,8 @@ const VEHICLE_KINDS: readonly string[] = ['grant', 'road_tax', 'insurance'];
 
 /**
  * Host paperwork: the applicant's MyKad and proof of address, and the papers of a car, uploaded by the
- * approved host who owns it or by any admin. When the host replaces or adds a paper of a listed car, the
- * car goes back to review. The file is checked here (size and real file signature)
+ * approved host who owns it or by any admin. When the host replaces or adds a paper of a listed or paused car,
+ * the car goes back to review first. The file is checked here (size and real file signature)
  * and stored privately by the server. A new upload replaces the previous active one of the same
  * kind and car. Nothing about the file contents or name is logged.
  */
@@ -69,8 +69,32 @@ export async function POST(request: Request) {
   const type = sniffFile(bytes);
   if (!type) return fail('errFileType', 415);
 
-  const path = `${host.id}/${kind}-${randomUUID()}.${type.ext}`;
   const db = createServiceClient();
+  // A host's new paper for a listed or paused car is something no admin has seen. The car goes back to review
+  // first, so if this request fails afterwards the car is simply in review; it is never public or resumable
+  // with an unseen paper. An admin's upload changes no status.
+  let sentBack = false;
+  if (vehicle && byHost) {
+    const next = statusAfterHostChange(vehicle.listing_status, true);
+    if (next !== vehicle.listing_status) {
+      const now = new Date().toISOString();
+      const { data: moved, error: moveError } = await db
+        .from('vehicles')
+        .update({ listing_status: next, active: false, review_note: null, updated_at: now })
+        .eq('id', vehicle.id)
+        .eq('listing_status', vehicle.listing_status)
+        .select('id');
+      if (moveError) return fail('errUpload', 500);
+      // The status changed under us (an admin decided meanwhile): nothing is stored.
+      if (!moved?.length) return fail('errUpload', 409);
+      sentBack = true;
+      const { data: model } = await db.from('vehicle_models').select('*').eq('id', vehicle.model_id).maybeSingle();
+      if (model) await notifyListingSubmitted(vehicle, model as VehicleModel, host, now);
+      revalidateCar(vehicle.id);
+    }
+  }
+
+  const path = `${host.id}/${kind}-${randomUUID()}.${type.ext}`;
   try {
     await uploadPrivate(BUCKETS.hostDocuments, path, bytes, type.mime);
   } catch {
@@ -96,28 +120,8 @@ export async function POST(request: Request) {
   // New papers mean what the admin may be looking at has changed: a decision page opened earlier can no longer be applied.
   if (!forVehicle) await db.from('hosts').update({ updated_at: new Date().toISOString() }).eq('id', host.id);
 
-  // The same for a car: a decision page opened earlier can no longer be applied. A listed car whose host changed
-  // its papers is no longer what the admin approved, so it goes back to review until the admin looks again.
-  let sentBack = false;
-  if (vehicle) {
-    const now = new Date().toISOString();
-    const next = byHost ? statusAfterHostChange(vehicle.listing_status, true) : vehicle.listing_status;
-    if (next !== vehicle.listing_status) {
-      const { data: moved } = await db
-        .from('vehicles')
-        .update({ listing_status: next, active: false, review_note: null, updated_at: now })
-        .eq('id', vehicle.id)
-        .eq('listing_status', vehicle.listing_status)
-        .select('id');
-      sentBack = !!moved?.length;
-      if (sentBack) {
-        const { data: model } = await db.from('vehicle_models').select('*').eq('id', vehicle.model_id).maybeSingle();
-        if (model) await notifyListingSubmitted(vehicle, model as VehicleModel, host, now);
-        revalidateCar(vehicle.id);
-      }
-    }
-    if (!sentBack) await touchVehicle(vehicle.id);
-  }
+  // The car's page changed too: a decision page opened earlier can no longer be applied.
+  if (vehicle) await touchVehicle(vehicle.id);
 
   await audit({
     actor: user,

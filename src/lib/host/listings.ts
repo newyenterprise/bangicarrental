@@ -174,11 +174,14 @@ const CarFields = z.object({
   pickup_instructions_ms: Text(1000),
   pickup_instructions_en: Text(1000),
   prep_buffer_minutes: z.coerce.number().int().min(0).max(2880),
+  // Admin only: read here so they are checked, but only an admin's save keeps them (see `row` below).
+  label: Text(60),
+  notes: Text(500),
 });
 
 const FIELD_NAMES = [
   'model_id', 'registration_no', 'colour', 'description_ms', 'description_en', 'area', 'address', 'postcode',
-  'pickup_instructions_ms', 'pickup_instructions_en', 'prep_buffer_minutes',
+  'pickup_instructions_ms', 'pickup_instructions_en', 'prep_buffer_minutes', 'label', 'notes',
 ] as const;
 
 /** A blank date is no date; anything else must be a real calendar date. */
@@ -253,8 +256,11 @@ export async function saveCar(input: {
     warnings.push(...messages);
   }
 
+  // The car's variant and internal label belong to the admin: a host's save never reads them.
+  const { label, notes, ...hostFields } = parsed.data;
   const row = {
-    ...parsed.data,
+    ...hostFields,
+    ...(mode === 'admin' ? { label, notes } : {}),
     model_year: year,
     daily_rate_sen: dailyRate,
     deposit_sen: deposit,

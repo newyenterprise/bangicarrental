@@ -168,10 +168,12 @@ describe('host changes to a car', () => {
     expect(canTogglePause('listed', 'suspended')).toBe(false);
   });
 
-  it('moves a listed car back to review only when something that needs review changed, and never changes another status', () => {
+  it('moves a listed or paused car back to review when something that needs review changed, and never changes another status', () => {
     expect(statusAfterHostChange('listed', true)).toBe('pending_review');
+    expect(statusAfterHostChange('paused', true)).toBe('pending_review');
     expect(statusAfterHostChange('listed', false)).toBe('listed');
-    for (const status of ['draft', 'pending_review', 'paused', 'rejected', 'suspended'] as const) {
+    expect(statusAfterHostChange('paused', false)).toBe('paused');
+    for (const status of ['draft', 'pending_review', 'rejected', 'suspended'] as const) {
       expect(statusAfterHostChange(status, true), status).toBe(status);
       expect(statusAfterHostChange(status, false), status).toBe(status);
     }
@@ -250,6 +252,7 @@ describe('car form helpers', () => {
 
   it('turns a car into form values, with prices in RM and blank for a price not set', () => {
     expect(carFormValues(null, 'm1')).toMatchObject({ model_id: 'm1', daily_rate: '', deposit: '', prep_buffer_minutes: '120', model_year: '' });
+    expect(carFormValues({ ...completeVehicle, label: 'Serena 1', notes: 'Highway Star Hybrid' }, 'x')).toMatchObject({ label: 'Serena 1', notes: 'Highway Star Hybrid' });
     expect(carFormValues(completeVehicle, 'x')).toMatchObject({ model_id: 'm1', daily_rate: '150.00', deposit: '300.00', model_year: '2022', road_tax_expiry: '2031-06-30' });
   });
 });

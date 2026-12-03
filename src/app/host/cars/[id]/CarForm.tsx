@@ -16,6 +16,7 @@ export function CarForm({
   initial,
   submitLabel,
   strict = true,
+  admin = false,
 }: {
   action: (prev: FormState, form: FormData) => Promise<FormState>;
   /** Carries vehicle_id when changing an existing car. */
@@ -25,6 +26,8 @@ export function CarForm({
   submitLabel: string;
   /** Hosts must fill in the details of the car. An admin may save a partial car (the business's older cars have gaps). */
   strict?: boolean;
+  /** Adds the admin-only fields: the internal label and the variant. Hosts neither see nor set them. */
+  admin?: boolean;
 }) {
   const L = useL();
   const need = (required: boolean) => required && strict;
@@ -46,5 +49,11 @@ export function CarForm({
     { name: 'road_tax_expiry', label: L('Cukai jalan tamat pada', 'Road tax expires on'), type: 'date', required: need(true), defaultValue: initial.road_tax_expiry },
     { name: 'insurance_expiry', label: L('Insurans tamat pada', 'Insurance expires on'), type: 'date', required: need(true), defaultValue: initial.insurance_expiry },
   ];
+  if (admin) {
+    fields.push(
+      { name: 'label', label: L('Label dalaman', 'Internal label'), defaultValue: initial.label, placeholder: 'Serena 1', hint: L('Membezakan kereta dalam kalendar dan tempahan admin.', 'Tells cars apart in the admin calendar and bookings.') },
+      { name: 'notes', label: L('Varian / nota dalaman', 'Variant / internal notes'), type: 'textarea', rows: 2, defaultValue: initial.notes, hint: L('Varian dipaparkan dalam perjanjian. Tidak dipaparkan di laman awam.', 'The variant appears in the agreement. Never shown on the public site.') },
+    );
+  }
   return <AdminForm action={action} hidden={{ ...hidden, form_id: 'car-' }} fields={fields} submitLabel={submitLabel} />;
 }

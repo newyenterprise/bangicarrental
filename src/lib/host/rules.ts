@@ -101,11 +101,12 @@ export const canTogglePause = (from: ListingStatus, to: string): boolean =>
   (from === 'listed' && to === 'paused') || (from === 'paused' && to === 'listed');
 
 /**
- * The status after a host saves or changes the papers of a car. Nothing changes by itself except a listed car,
- * which goes back to review when what the car is (or its papers) changed. A rejected car stays rejected until sent again.
+ * The status after a host saves or changes the papers of a car. Nothing changes by itself except a listed or
+ * paused car (both were approved, and a paused one can be resumed without another look), which goes back to review
+ * when what the car is (or its papers) changed. A rejected car stays rejected until sent again.
  */
 export function statusAfterHostChange(status: ListingStatus, reviewNeeded: boolean): ListingStatus {
-  return status === 'listed' && reviewNeeded ? 'pending_review' : status;
+  return (status === 'listed' || status === 'paused') && reviewNeeded ? 'pending_review' : status;
 }
 
 export type ListingBlockers = { missing: ListingGap[]; rate: RateIssue[]; tooOld: boolean };

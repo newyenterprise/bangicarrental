@@ -122,8 +122,8 @@ export default async function HostCarPage({ params }: PageProps<'/host/cars/[id]
         <h2 id="papers-title" className="text-lg font-bold">{L('Dokumen kereta', 'Car papers')}</h2>
         <p className="mt-1 text-sm leading-relaxed text-muted">
           {L(
-            'Geran, cukai jalan dan insurans. Hanya anda dan admin boleh melihatnya. Menukar dokumen kereta yang disenaraikan menghantarnya semula untuk semakan.',
-            'The grant, road tax and insurance. Only you and the admin can see them. Replacing a paper of a listed car sends it back for review.',
+            'Geran, cukai jalan dan insurans. Hanya anda dan admin boleh melihatnya. Menukar dokumen kereta yang disenaraikan atau dijeda menghantarnya semula untuk semakan.',
+            'The grant, road tax and insurance. Only you and the admin can see them. Replacing a paper of a listed or paused car sends it back for review.',
           )}
         </p>
         <div className="mt-3 space-y-3">
@@ -138,8 +138,8 @@ export default async function HostCarPage({ params }: PageProps<'/host/cars/[id]
           <h2 id="details-title" className="mb-3 text-lg font-bold">{L('Butiran kereta', 'Car details')}</h2>
           <p className="mb-3 text-sm text-muted">
             {L(
-              'Menukar jenis kereta, no. pendaftaran, tahun atau tarikh tamat dokumen menghantar kereta yang disenaraikan semula untuk semakan. Harga dan keterangan tidak.',
-              'Changing the car type, registration number, year or the papers\' expiry dates sends a listed car back for review. Price and wording do not.',
+              'Menukar jenis kereta, no. pendaftaran, tahun atau tarikh tamat dokumen menghantar kereta yang disenaraikan atau dijeda semula untuk semakan. Harga dan keterangan tidak.',
+              'Changing the car type, registration number, year or the papers\' expiry dates sends a listed or paused car back for review. Price and wording do not.',
             )}
           </p>
           <CarForm action={saveCarAction} hidden={{ vehicle_id: vehicle.id }} models={options} initial={carFormValues(vehicle, model.id)} submitLabel={L('Simpan', 'Save')} />

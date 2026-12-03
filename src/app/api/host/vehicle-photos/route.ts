@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { audit } from '@/lib/audit';
-import { getCarPhotos, resolveCarActor, touchVehicle } from '@/lib/host/listings';
+import { getSessionUser } from '@/lib/auth';
+import { getCarPhotos, resolveCarActor, revalidateCar, touchVehicle } from '@/lib/host/listings';
 import { MAX_LISTING_PHOTOS, MAX_LISTING_PHOTO_BYTES, hostCanEditListing } from '@/lib/host/rules';
 import { BUCKETS, removeObjects, sniffFile } from '@/lib/storage';
 import { createServiceClient } from '@/lib/supabase/server';
@@ -20,6 +21,9 @@ const fail = (error: ErrorKey, status: number) => NextResponse.json({ error }, {
 export async function POST(request: Request) {
   const declared = Number(request.headers.get('content-length') ?? 0);
   if (declared > MAX_LISTING_PHOTO_BYTES + 64 * 1024) return fail('errFileSize', 413);
+
+  // Who is asking is checked before the upload body is read.
+  if (!(await getSessionUser())) return fail('errUpload', 401);
 
   let form: FormData;
   try {
@@ -74,5 +78,6 @@ export async function POST(request: Request) {
     entityId: vehicle.id,
     metadata: { photo_id: created.id, size_bytes: bytes.length, mime_type: type.mime, by: role },
   });
+  revalidateCar(vehicle.id);
   return NextResponse.json({ ok: true, photo: { id: created.id } }, { headers: { 'Cache-Control': 'no-store' } });
 }

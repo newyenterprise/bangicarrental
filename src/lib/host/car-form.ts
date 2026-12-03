@@ -19,6 +19,9 @@ export type CarFormValues = {
   prep_buffer_minutes: string;
   road_tax_expiry: string;
   insurance_expiry: string;
+  /** Admin only. */
+  label: string;
+  notes: string;
 };
 
 const rm = (sen: number) => (sen > 0 ? (sen / 100).toFixed(2) : '');
@@ -42,6 +45,8 @@ export function carFormValues(vehicle: Vehicle | null, firstModelId: string): Ca
     prep_buffer_minutes: String(vehicle?.prep_buffer_minutes ?? 120),
     road_tax_expiry: vehicle?.road_tax_expiry ?? '',
     insurance_expiry: vehicle?.insurance_expiry ?? '',
+    label: vehicle?.label ?? '',
+    notes: vehicle?.notes ?? '',
   };
 }
 
