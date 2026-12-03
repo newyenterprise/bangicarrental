@@ -257,7 +257,8 @@ test.describe('host applications', () => {
     // --- Host: sends it for review; the admin is told once ---
     await host.getByRole('button', { name: 'Hantar untuk semakan' }).click();
     await host.getByRole('button', { name: 'Ya, teruskan' }).click();
-    await expect(host.getByText('Dihantar untuk semakan')).toBeVisible();
+    // The send form is gone once the car is waiting for review, so the outcome is read from the page.
+    await expect(host.getByTestId('car-review-note')).toContainText('Sedang disemak');
     await expect(host.getByTestId('car-status')).toContainText('Menunggu semakan');
     const { data: submitted } = await db.from('vehicles').select('listing_status, active').eq('id', vehicleId).single();
     expect(submitted).toMatchObject({ listing_status: 'pending_review', active: false });

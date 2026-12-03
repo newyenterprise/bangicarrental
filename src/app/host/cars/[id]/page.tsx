@@ -70,7 +70,7 @@ export default async function HostCarPage({ params }: PageProps<'/host/cars/[id]
         </div>
       )}
       {status === 'pending_review' && (
-        <div className="notice notice-warn" role="status">
+        <div className="notice notice-warn" role="status" data-testid="car-review-note">
           <strong>{L('Sedang disemak', 'Being reviewed')}</strong>
           <p className="mt-1 text-sm">{L('Kami akan emel keputusan. Anda masih boleh mengemas kini butiran.', 'We will email the decision. You can still update the details.')}</p>
         </div>
