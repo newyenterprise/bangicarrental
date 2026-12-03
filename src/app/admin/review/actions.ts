@@ -71,8 +71,16 @@ export async function decideDriverAction(_prev: FormState, form: FormData): Prom
     }
   }
 
+  // The decision is recorded first: if that fails, nothing has changed and the admin sees an error.
+  const { data: row, error } = await db
+    .from('verification_decisions')
+    .insert({ driver_id: driver.id, decision, reason: decision === 'correction_requested' ? reason : null, decided_by: actor.id })
+    .select('id')
+    .single();
+  if (error || !row) return { error: GENERIC_ERROR, values };
+
   const decidedAt = new Date().toISOString();
-  const { data: updated } = await db
+  const { data: updated, error: updateError } = await db
     .from('drivers')
     .update({
       status: decision,
@@ -86,26 +94,29 @@ export async function decideDriverAction(_prev: FormState, form: FormData): Prom
     .eq('status', driver.status)
     .eq('updated_at', driver.updated_at)
     .select('id');
-  if (!updated?.length) return { error: CHANGED, values };
-  const { data: row, error } = await db
-    .from('verification_decisions')
-    .insert({ driver_id: driver.id, decision, reason: decision === 'correction_requested' ? reason : null, decided_by: actor.id })
-    .select('id')
-    .single();
-  if (error || !row) return { error: GENERIC_ERROR, values };
+  if (updateError || !updated?.length) {
+    // The driver was not changed, so the decision did not happen.
+    await db.from('verification_decisions').delete().eq('id', row.id);
+    return { error: updateError ? GENERIC_ERROR : CHANGED, values };
+  }
   // The audit entry records who decided what, never the identity number or document contents.
   await audit({ actor, action: decision === 'approved' ? 'driver.approved' : 'driver.correction_requested', entityType: 'driver', entityId: driver.id });
 
-  // The renter hears about the driver on their account, not about one booking.
-  const contact = await ownerContact(driver.owner_id);
-  if (contact) {
-    await enqueueEmail({
-      dedupeKey: `${decision === 'approved' ? 'driver_approved' : 'correction'}:${row.id}`,
-      to: contact.email,
-      locale: contact.locale,
-      template: decision === 'approved' ? 'driver_approved' : 'correction_requested',
-      data: decision === 'approved' ? { driver: driver.full_name, driver_id: driver.id } : { driver: driver.full_name, driver_id: driver.id, reason },
-    });
+  // The renter hears about the driver on their account, not about one booking. A failed lookup or
+  // email must not stop the agreements below: the decision is already saved and cannot be retried.
+  try {
+    const contact = await ownerContact(driver.owner_id);
+    if (contact) {
+      await enqueueEmail({
+        dedupeKey: `${decision === 'approved' ? 'driver_approved' : 'correction'}:${row.id}`,
+        to: contact.email,
+        locale: contact.locale,
+        template: decision === 'approved' ? 'driver_approved' : 'correction_requested',
+        data: decision === 'approved' ? { driver: driver.full_name, driver_id: driver.id } : { driver: driver.full_name, driver_id: driver.id, reason },
+      });
+    }
+  } catch (err) {
+    console.error('[review] could not email the renter about a driver decision', decision, err instanceof Error ? err.message.slice(0, 80) : 'error');
   }
   refresh(driver.id);
 

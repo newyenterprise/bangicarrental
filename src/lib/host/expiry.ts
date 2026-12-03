@@ -111,23 +111,28 @@ export async function flagExpiredListings(): Promise<number> {
   const todayKey = klDateKey(new Date());
   let found = 0;
   for (const car of await listedCars()) {
-    for (const kind of expiredPapers(car, todayKey)) {
-      const expiry = (kind === 'road_tax' ? car.road_tax_expiry : car.insurance_expiry) as string;
-      found += 1;
-      await enqueueEmail({
-        dedupeKey: `expired:${car.id}:${kind}:${expiry}`,
-        to: 'admin',
-        locale: 'ms',
-        template: 'admin_listing_expired',
-        data: {
-          name: car.hosts?.display_name || car.hosts?.legal_name || '',
-          car: nameOf(car),
-          registration_no: car.registration_no,
-          paper: kind,
-          expiry,
-          vehicle_id: car.id,
-        },
-      });
+    try {
+      for (const kind of expiredPapers(car, todayKey)) {
+        const expiry = (kind === 'road_tax' ? car.road_tax_expiry : car.insurance_expiry) as string;
+        found += 1;
+        await enqueueEmail({
+          dedupeKey: `expired:${car.id}:${kind}:${expiry}`,
+          to: 'admin',
+          locale: 'ms',
+          template: 'admin_listing_expired',
+          data: {
+            name: car.hosts?.display_name || car.hosts?.legal_name || '',
+            car: nameOf(car),
+            registration_no: car.registration_no,
+            paper: kind,
+            expiry,
+            vehicle_id: car.id,
+          },
+        });
+      }
+    } catch (err) {
+      // One car's failure must not stop the others. No names or addresses in the log.
+      console.error('[expiry] could not flag an expired listing', err instanceof Error ? err.message : 'error');
     }
   }
   return found;

@@ -47,7 +47,9 @@ async function resolveHostEmail(
   db: ReturnType<typeof createServiceClient>,
   hostId: string,
 ): Promise<{ state: 'ok'; email: string | null } | { state: 'gone'; reason: string }> {
-  const { data: host } = await db.from('hosts').select('user_id').eq('id', hostId).maybeSingle();
+  const { data: host, error: hostError } = await db.from('hosts').select('user_id').eq('id', hostId).maybeSingle();
+  // A failed read is retried; only a host that is really not there is given up on.
+  if (hostError) throw new Error('host lookup failed');
   if (!host) return { state: 'gone', reason: 'Host no longer exists' };
   if (!host.user_id) return { state: 'ok', email: null };
   const { data, error } = await db.auth.admin.getUserById(host.user_id);
@@ -103,7 +105,9 @@ export async function processOutbox(limit = 20): Promise<{ sent: number; failed:
       // A driver or host-application email is queued without a booking; every other email is about one.
       let booking: Booking | null = null;
       if (row.booking_id) {
-        const { data } = await db.from('bookings').select('*').eq('id', row.booking_id).maybeSingle();
+        const { data, error: bookingError } = await db.from('bookings').select('*').eq('id', row.booking_id).maybeSingle();
+        // As for the host: a failed read is retried, not taken for a deleted booking.
+        if (bookingError) throw new Error('booking lookup failed');
         booking = (data as Booking | null) ?? null;
       }
       if (!booking && !(row.booking_id === null && BOOKINGLESS_TEMPLATES.has(row.template))) {

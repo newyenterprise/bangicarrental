@@ -228,7 +228,7 @@ describe('next action for the renter', () => {
 describe('document retention', () => {
   const now = new Date('2031-06-01T00:00:00Z');
   const days = 30;
-  const d = (over: Partial<RetentionDriver> = {}): RetentionDriver => ({ id: 'd1', owner_id: 'u1', licence_expiry: '2035-01-01', created_at: '2031-01-01T00:00:00Z', ...over });
+  const d = (over: Partial<RetentionDriver> = {}): RetentionDriver => ({ id: 'd1', owner_id: 'u1', licence_expiry: '2035-01-01', last_upload_at: '2031-01-01T00:00:00Z', ...over });
   const link = (driver_id: string, ends_at: string, rental_status = 'returned') => ({ driver_id, ends_at, rental_status });
 
   it('keeps documents while any booking of the account is in progress or ended recently', () => {
@@ -247,9 +247,22 @@ describe('document retention', () => {
     expect(retentionReason(d({ licence_expiry: '2031-05-31' }), [driving], [driving], now, days)).toBeNull();
   });
 
-  it('times a never-booked driver from when it was added', () => {
-    expect(retentionReason(d({ created_at: '2031-05-20T00:00:00Z' }), [], [link('d2', '2031-01-01T00:00:00Z')], now, days)).toBeNull();
-    expect(retentionReason(d({ created_at: '2031-04-01T00:00:00Z' }), [], [link('d2', '2031-05-30T00:00:00Z')], now, days)).toBe('retention_period_elapsed');
+  it("times a never-booked driver from the later of its newest upload and the account's last rental", () => {
+    expect(retentionReason(d({ last_upload_at: '2031-05-20T00:00:00Z' }), [], [link('d2', '2031-01-01T00:00:00Z')], now, days)).toBeNull();
+    // Uploaded long ago, but another driver of the account returned a car two days ago.
+    expect(retentionReason(d({ last_upload_at: '2031-04-01T00:00:00Z' }), [], [link('d2', '2031-05-30T00:00:00Z')], now, days)).toBeNull();
+    expect(retentionReason(d({ last_upload_at: '2031-04-01T00:00:00Z' }), [], [link('d2', '2031-03-01T00:00:00Z')], now, days)).toBe('retention_period_elapsed');
+    expect(retentionReason(d({ last_upload_at: '2031-04-01T00:00:00Z' }), [], [], now, days)).toBe('retention_period_elapsed');
+  });
+
+  it('restarts the clock when a returning renter uploads again before booking', () => {
+    const old = link('d1', '2031-01-10T00:00:00Z');
+    expect(retentionReason(d({ last_upload_at: '2031-05-25T00:00:00Z' }), [old], [old], now, days)).toBeNull();
+    expect(retentionReason(d({ last_upload_at: '2031-04-25T00:00:00Z' }), [old], [old], now, days)).toBe('retention_period_elapsed');
+  });
+
+  it('keeps a driver it knows nothing about', () => {
+    expect(retentionReason(d({ last_upload_at: null }), [], [], now, days)).toBeNull();
   });
 
   it('times a driver with no account by its own bookings', () => {

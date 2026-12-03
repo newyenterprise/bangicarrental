@@ -3,7 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 import { describeConflicts, findConflicts, loadBooking } from '@/lib/admin/data';
-import { INVALID_INPUT, dbError, echo, str, type FormState, type Msg } from '@/lib/admin/form';
+import { GENERIC_ERROR, INVALID_INPUT, dbError, echo, str, type FormState, type Msg } from '@/lib/admin/form';
 import { ensureAgreementCurrent } from '@/lib/agreements';
 import { audit } from '@/lib/audit';
 import { assertAdmin, type SessionUser } from '@/lib/auth';
@@ -55,6 +55,54 @@ export async function refundAction(_prev: FormState, form: FormData): Promise<Fo
   return result.status === 'succeeded'
     ? { ok: [`Bayaran balik ${formatRM(amount)} berjaya.`, `Refund of ${formatRM(amount)} succeeded.`] }
     : { ok: [`Bayaran balik ${formatRM(amount)} dihantar dan sedang diproses.`, `Refund of ${formatRM(amount)} submitted and processing.`] };
+}
+
+/**
+ * Records a cash payment for a booking that was added by hand before every booking went through the site
+ * (source 'manual'), confirmed and still unpaid, so it can be handed over. No new hand-made bookings can be
+ * created; this only lets the existing ones be completed. Any other booking is refused.
+ */
+export async function cashPaymentAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const actor = await admin();
+  if (!actor) return { error: FORBIDDEN };
+  const values = echo(form);
+  const id = bookingId(form);
+  const amount = parseRM(str(form, 'amount'));
+  const note = str(form, 'note').slice(0, 500);
+  if (!id) return { error: INVALID_INPUT, values };
+  if (!amount || amount <= 0) return { error: ['Masukkan jumlah dalam RM.', 'Enter an amount in RM.'], values };
+
+  const db = createServiceClient();
+  const { data: booking, error: readError } = await db.from('bookings').select('source').eq('id', id).maybeSingle();
+  if (readError) return { error: dbError(readError), values };
+  if (!booking) return { error: INVALID_INPUT, values };
+  if (booking.source !== 'manual') {
+    return { error: ['Bayaran tunai hanya boleh direkodkan untuk tempahan yang ditambah secara manual.', 'A cash payment can only be recorded for a booking that was added by hand.'], values };
+  }
+
+  const now = new Date().toISOString();
+  // The guards make a double submit a no-op and keep this to hand-made bookings.
+  const { data: updated, error } = await db
+    .from('bookings')
+    .update({ payment_status: 'paid', paid_at: now, updated_at: now })
+    .eq('id', id)
+    .eq('source', 'manual')
+    .eq('status', 'confirmed')
+    .eq('payment_status', 'unpaid')
+    .select('id');
+  if (error) return { error: dbError(error), values };
+  if (!updated?.length) return { warn: ['Tempahan ini bukan tempahan disahkan yang belum dibayar.', 'This booking is not a confirmed, unpaid booking.'] };
+  const { error: insertError } = await db
+    .from('payments')
+    .insert({ booking_id: id, provider: 'manual', amount_sen: amount, status: 'succeeded', method: 'cash', note: note || null, paid_at: now });
+  if (insertError) {
+    // Without its payment record the booking must not count as paid.
+    await db.from('bookings').update({ payment_status: 'unpaid', paid_at: null, updated_at: new Date().toISOString() }).eq('id', id).eq('paid_at', now);
+    return { error: GENERIC_ERROR, values };
+  }
+  await audit({ actor, action: 'payment.recorded_offline', bookingId: id, entityType: 'booking', entityId: id, metadata: { amount_sen: amount } });
+  refresh(id);
+  return { ok: [`Bayaran tunai ${formatRM(amount)} direkodkan.`, `Cash payment of ${formatRM(amount)} recorded.`] };
 }
 
 /** Security deposit ledger entry: collected, deduction (with reason) or returned. */

@@ -232,6 +232,8 @@ export async function confirmHandover(input: { bookingId: string; kind: Handover
     .from('bookings')
     .update({ rental_status: to, updated_at: now })
     .eq('id', bookingId)
+    // Still confirmed: a booking cancelled while the form was open is never handed over.
+    .eq('status', 'confirmed')
     .eq('rental_status', from)
     .select('id');
   if (moveError || !moved?.length) {
@@ -269,20 +271,24 @@ export async function refuseHandover(input: { bookingId: string; note: string },
   const { booking } = ctx;
   const already: FormState = { warn: ['Perkara ini sudah direkodkan.', 'This was already recorded.'] };
   if (booking.handover_refused_at) return already;
-  if (booking.status !== 'confirmed' || booking.rental_status !== 'not_started') {
-    return { error: ['Ini hanya boleh direkodkan sebelum kereta diambil.', 'This can only be recorded before the car is picked up.'] };
-  }
+  const notBeforePickup: FormState = { error: ['Ini hanya boleh direkodkan sebelum kereta diambil.', 'This can only be recorded before the car is picked up.'] };
+  if (booking.status !== 'confirmed' || booking.rental_status !== 'not_started') return notBeforePickup;
 
   const db = createServiceClient();
   const { data: updated, error } = await db
     .from('bookings')
     .update({ handover_refused_at: new Date().toISOString(), handover_refused_note: note, updated_at: new Date().toISOString() })
     .eq('id', booking.id)
+    .eq('status', 'confirmed')
     .eq('rental_status', 'not_started')
     .is('handover_refused_at', null)
     .select('id');
   if (error) return { error: dbError(error) };
-  if (!updated?.length) return already;
+  if (!updated?.length) {
+    // Either someone recorded it first, or the booking was cancelled or picked up meanwhile.
+    const { data: current } = await db.from('bookings').select('handover_refused_at').eq('id', booking.id).maybeSingle();
+    return current?.handover_refused_at ? already : notBeforePickup;
+  }
   await audit({ actor: actor.user, action: 'handover.refused', bookingId: booking.id, entityType: 'booking', entityId: booking.id, metadata: { by: actor.role } });
   await enqueueEmail({
     dedupeKey: `handover_refused:${booking.id}`,

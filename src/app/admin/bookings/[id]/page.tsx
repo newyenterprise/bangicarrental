@@ -28,6 +28,7 @@ import { formatDate, formatDateTime, klDateKey, toKlLocal } from '@/lib/time';
 import type { Vehicle } from '@/lib/types';
 import {
   cancelBookingAction,
+  cashPaymentAction,
   decideRequestAction,
   confirmHandoverAction,
   depositAction,
@@ -197,6 +198,28 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
             {p.receipt_url && <Row label={L('Resit', 'Receipt')}><a className="underline" href={p.receipt_url} target="_blank" rel="noreferrer">{L('Buka resit', 'Open receipt')}</a></Row>}
           </dl>
         ))}
+
+        {booking.source === 'manual' && booking.status === 'confirmed' && booking.payment_status === 'unpaid' && (
+          <Disclosure summary={L('Rekod bayaran tunai', 'Record cash payment')}>
+            <p className="field-hint">
+              {L(
+                'Hanya untuk tempahan yang ditambah secara manual sebelum semua tempahan dibuat melalui laman ini.',
+                'Only for a booking that was added by hand before every booking went through the site.',
+              )}
+            </p>
+            <AdminForm
+              action={cashPaymentAction}
+              hidden={hidden('cash')}
+              submitLabel={L('Rekod bayaran tunai', 'Record cash payment')}
+              confirm={L('Rekod bayaran sewa ini sebagai diterima secara tunai?', 'Record this rental payment as received in cash?')}
+              confirmFields={['amount']}
+              fields={[
+                { name: 'amount', label: L('Jumlah diterima (RM)', 'Amount received (RM)'), required: true, inputMode: 'decimal', defaultValue: (booking.rental_total_sen / 100).toFixed(2) },
+                { name: 'note', label: L('Nota', 'Note') },
+              ]}
+            />
+          </Disclosure>
+        )}
 
         <h3 className="mt-4 font-bold">{L('Bayaran balik', 'Refunds')}</h3>
         {refunds.length === 0 && <Empty>{L('Tiada bayaran balik.', 'No refunds.')}</Empty>}
