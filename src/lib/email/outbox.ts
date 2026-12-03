@@ -4,7 +4,7 @@ import { getSettings } from '../settings';
 import { createServiceClient } from '../supabase/server';
 import type { Locale } from '../i18n/config';
 import type { Booking } from '../types';
-import { renderEmail, type EmailTemplate } from './templates';
+import { DRIVER_TEMPLATES, renderEmail, type EmailTemplate } from './templates';
 
 type EnqueueInput = {
   /** Same key = same email. A replayed webhook or double click cannot send it twice. */
@@ -16,7 +16,8 @@ type EnqueueInput = {
   to: string;
   locale: Locale;
   template: EmailTemplate;
-  bookingId: string;
+  /** Left out for an email about a driver on the renter's account (see DRIVER_TEMPLATES). */
+  bookingId?: string | null;
   data?: Record<string, unknown>;
 };
 
@@ -28,7 +29,7 @@ export async function enqueueEmail(input: EnqueueInput): Promise<void> {
       to_email: input.to,
       locale: input.locale,
       template: input.template,
-      booking_id: input.bookingId,
+      booking_id: input.bookingId ?? null,
       data: input.data ?? {},
     },
     { onConflict: 'dedupe_key', ignoreDuplicates: true },
@@ -99,14 +100,23 @@ export async function processOutbox(limit = 20): Promise<{ sent: number; failed:
     };
 
     try {
-      const { data: booking } = await db.from('bookings').select('*').eq('id', row.booking_id).maybeSingle();
-      if (!booking) {
-        await fail('Booking no longer exists', true);
+      // A driver email is queued without a booking; every other email is about one.
+      let booking: Booking | null = null;
+      if (row.booking_id) {
+        const { data } = await db.from('bookings').select('*').eq('id', row.booking_id).maybeSingle();
+        booking = (data as Booking | null) ?? null;
+      }
+      if (!booking && !(row.booking_id === null && DRIVER_TEMPLATES.has(row.template))) {
+        await fail(row.booking_id ? 'Booking no longer exists' : 'Email has no booking', true);
         continue;
       }
       let to = row.to_email === 'admin' ? adminTo : row.to_email;
       if (row.to_email === 'host') {
-        const host = await resolveHostEmail(db, (booking as Booking).host_id);
+        if (!booking) {
+          await fail('Host email has no booking', true);
+          continue;
+        }
+        const host = await resolveHostEmail(db, booking.host_id);
         if (host.state === 'gone') {
           await fail(host.reason, true);
           continue;
@@ -117,9 +127,11 @@ export async function processOutbox(limit = 20): Promise<{ sent: number; failed:
         await fail('No admin alert email configured');
         continue;
       }
-      const { data: model } = await db.from('vehicle_models').select('name').eq('id', booking.model_id).maybeSingle();
+      const { data: model } = booking
+        ? await db.from('vehicle_models').select('name').eq('id', booking.model_id).maybeSingle()
+        : { data: null };
       const email = renderEmail(row.template, {
-        booking: booking as Booking,
+        booking,
         modelName: model?.name ?? '',
         settings,
         locale: row.locale,

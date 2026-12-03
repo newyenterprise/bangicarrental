@@ -20,7 +20,7 @@ import {
   REQUEST_STATUS,
 } from '@/lib/admin/labels';
 import { requireAdmin } from '@/lib/auth';
-import { isPaid, missingDocuments } from '@/lib/booking-state';
+import { isPaid, licenceCovers, missingDocuments } from '@/lib/booking-state';
 import { getLocale, pick } from '@/lib/i18n/server';
 import { formatRM } from '@/lib/money';
 import { createServiceClient } from '@/lib/supabase/server';
@@ -28,9 +28,7 @@ import { formatDate, formatDateTime, toKlLocal } from '@/lib/time';
 import type { Vehicle } from '@/lib/types';
 import {
   cancelBookingAction,
-  decideDriverAction,
   decideRequestAction,
-  deleteDocumentsAction,
   depositAction,
   handoverAction,
   moveBookingAction,
@@ -71,6 +69,9 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
   for (const d of drivers.filter((x) => x.status !== 'approved')) {
     missing.push(`${L('Pemandu belum diluluskan', 'Driver not approved')}: ${d.full_name || '-'}`);
   }
+  for (const d of drivers.filter((x) => x.status === 'approved' && !licenceCovers(x, booking.ends_at))) {
+    missing.push(`${L('Lesen tamat sebelum tarikh pulang', 'Licence ends before the return date')}: ${d.full_name || '-'}`);
+  }
   if (!currentAgreement) missing.push(L('Perjanjian belum dijana', 'Agreement not generated'));
   else if (currentAgreement.status !== 'signed') missing.push(L('Perjanjian semasa belum ditandatangani', 'Current agreement is not signed'));
 
@@ -96,7 +97,7 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
           <Row label={L('Tempahan', 'Booking')}><StatusTag status={booking.status} labels={BOOKING_STATUS} L={L} /></Row>
           <Row label={L('Bayaran sewa', 'Rental payment')}><StatusTag status={booking.payment_status} labels={PAYMENT_STATUS} L={L} /></Row>
           <Row label={L('Semakan pemandu', 'Driver verification')}>
-            {drivers.length === 0 ? '-' : state.allApproved ? <span className="tag tag-live">{L('Semua diluluskan', 'All approved')}</span> : <span className="tag tag-warn">{`${drivers.filter((d) => d.status === 'approved').length}/${drivers.length} ${L('diluluskan', 'approved')}`}</span>}
+            {drivers.length === 0 ? '-' : state.allApproved ? <span className="tag tag-live">{L('Semua diluluskan', 'All approved')}</span> : <span className="tag tag-warn">{`${drivers.filter((d) => d.status === 'approved' && licenceCovers(d, booking.ends_at)).length}/${drivers.length} ${L('diluluskan', 'approved')}`}</span>}
           </Row>
           <Row label={L('Perjanjian', 'Agreement')}>
             {currentAgreement ? <StatusTag status={currentAgreement.status} labels={AGREEMENT_STATUS} L={L} /> : <span className="tag">{L('Belum dijana', 'Not generated')}</span>}
@@ -228,80 +229,34 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
 
       <Section id="verification" title={L('Semakan pemandu', 'Driver verification')}>
         {drivers.length === 0 && <Empty>{L('Pemandu ditambah selepas bayaran disahkan.', 'Drivers are added once payment is confirmed.')}</Empty>}
+        <p className="field-hint">{L('Pemandu disemak sekali bagi setiap akaun. Buka pemandu untuk melihat dokumen dan membuat keputusan.', 'Drivers are checked once per account. Open a driver to see the documents and decide.')}</p>
         {drivers.map((driver) => {
-          const docs = documents.filter((doc) => doc.driver_id === driver.id && doc.status === 'active');
           const lacking = missingDocuments(driver.id, documents);
+          const shortLicence = !licenceCovers(driver, booking.ends_at);
           return (
-            <div key={driver.id} className="mt-3 rounded-xl border border-line-soft p-3 first:mt-0">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <strong>
+            <Link
+              key={driver.id}
+              href={`/admin/review/${driver.id}`}
+              className="flex min-h-14 flex-wrap items-center justify-between gap-2 border-b border-line-soft py-3 last:border-b-0 hover:bg-mist/50"
+            >
+              <span>
+                <strong className="block">
                   {driver.full_name || L('(tiada nama)', '(no name)')} {driver.is_primary && <span className="tag ml-1">{L('Utama', 'Main')}</span>}
                 </strong>
+                <span className="block text-sm text-muted">
+                  {L('Lesen tamat', 'Licence expires')} {driver.licence_expiry ? formatDate(`${driver.licence_expiry}T12:00:00+08:00`, locale) : '-'}
+                </span>
+              </span>
+              <span className="flex flex-wrap gap-1">
                 <StatusTag status={driver.status} labels={DRIVER_STATUS} L={L} />
-              </div>
-              <dl className="text-sm">
-                <Row label={driver.id_type === 'passport' ? L('Pasport', 'Passport') : 'MyKad'}>{driver.id_number || '-'}</Row>
-                <Row label={L('Tarikh lahir', 'Date of birth')}>{driver.date_of_birth ? formatDate(`${driver.date_of_birth}T12:00:00+08:00`, locale) : '-'}</Row>
-                <Row label={L('Telefon', 'Phone')}>{driver.phone || '-'}</Row>
-                {driver.is_primary && <Row label={L('Alamat', 'Address')}>{driver.address || '-'}</Row>}
-                <Row label={L('No. lesen', 'Licence no.')}>{driver.licence_number || '-'}</Row>
-                <Row label={L('Lesen tamat', 'Licence expires')}>{driver.licence_expiry ? formatDate(`${driver.licence_expiry}T12:00:00+08:00`, locale) : '-'}</Row>
-              </dl>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {docs.map((doc) => (
-                  <a key={doc.id} href={`/api/documents/${doc.id}`} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
-                    {L(...DOCUMENT_KIND[doc.kind])} ↗
-                  </a>
-                ))}
+                {shortLicence && <span className="tag tag-danger">{L('Lesen tamat sebelum pulang', 'Licence ends before return')}</span>}
                 {lacking.map((kind) => (
-                  <span key={kind} className="tag tag-warn self-center">{L('Tiada', 'Missing')}: {L(...DOCUMENT_KIND[kind])}</span>
+                  <span key={kind} className="tag tag-warn">{L('Tiada', 'Missing')}: {L(...DOCUMENT_KIND[kind])}</span>
                 ))}
-              </div>
-              <p className="field-hint">{L('Pautan dokumen sah selama 60 saat dan setiap bukaan direkodkan dalam audit.', 'Document links last 60 seconds and every view is recorded in the audit log.')}</p>
-              {driver.status === 'correction_requested' && driver.correction_reason && (
-                <p className="notice notice-warn mt-2 text-sm">{L('Pembetulan diminta', 'Correction requested')}: {driver.correction_reason}</p>
-              )}
-              {driver.status !== 'draft' && (
-                <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                  {driver.status !== 'approved' && (
-                    <AdminForm
-                      action={decideDriverAction}
-                      hidden={hidden(`approve-${driver.id}`, { driver_id: driver.id, decision: 'approved' })}
-                      compact
-                      fields={[]}
-                      submitLabel={L('Luluskan pemandu', 'Approve driver')}
-                      confirm={`${L('Luluskan', 'Approve')} ${driver.full_name}? ${L('Pastikan butiran sepadan dengan dokumen.', 'Make sure the details match the documents.')}`}
-                      disabled={lacking.length > 0}
-                    />
-                  )}
-                  <Disclosure summary={L('Minta pembetulan', 'Request correction')}>
-                    <AdminForm
-                      action={decideDriverAction}
-                      hidden={hidden(`correct-${driver.id}`, { driver_id: driver.id, decision: 'correction_requested' })}
-                      compact
-                      secondary
-                      submitLabel={L('Hantar permintaan', 'Send request')}
-                      fields={[{ name: 'reason', label: L('Apa yang perlu dibetulkan (penyewa akan nampak)', 'What needs correcting (the renter will see this)'), type: 'textarea', required: true, rows: 3 }]}
-                    />
-                  </Disclosure>
-                </div>
-              )}
-            </div>
+              </span>
+            </Link>
           );
         })}
-        {documents.length > 0 && (
-          <Disclosure summary={L('Padam dokumen pengenalan', 'Delete identity documents')}>
-            <p className="field-hint mb-3">{L('Memadam fail daripada storan secara kekal. Perjanjian bertandatangan dikekalkan.', 'Permanently removes the files from storage. Signed agreements are kept.')}</p>
-            <AdminForm
-              action={deleteDocumentsAction}
-              hidden={hidden('deldocs')}
-              danger
-              fields={[]}
-              submitLabel={L('Padam dokumen', 'Delete documents')}
-              confirm={L('Padam semua dokumen pengenalan dan lesen tempahan ini secara kekal?', 'Permanently delete all ID and licence documents for this booking?')}
-            />
-          </Disclosure>
-        )}
       </Section>
 
       <Section id="agreement" title={L('Perjanjian', 'Agreement')}>

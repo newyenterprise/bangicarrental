@@ -141,22 +141,34 @@ describe.skipIf(!enabled)('real Supabase project', () => {
     const b = await signIn('renter-b');
     await admin.from('bookings').update({ renter_id: a.id }).eq('id', bookingA);
     await admin.from('bookings').update({ renter_id: b.id }).eq('id', bookingB);
+    // A driver belongs to the account; claiming a guest booking gives its driver to the account.
+    const driverOf = async (id: string) => (await admin.from('booking_drivers').select('driver_id').eq('booking_id', id).eq('is_primary', true).single()).data!.driver_id as string;
+    const driverA = await driverOf(bookingA);
+    const driverB = await driverOf(bookingB);
+    await admin.from('drivers').update({ owner_id: a.id }).eq('id', driverA);
+    await admin.from('drivers').update({ owner_id: b.id }).eq('id', driverB);
 
     const { data: template } = await admin.from('agreement_templates').select('id').eq('locale', 'ms').limit(1).single();
     const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 74, 70, 73, 70, 0, 1]);
     const pdf = new TextEncoder().encode('%PDF-1.4\n% integration test\n');
-    for (const id of [bookingA, bookingB]) {
-      const { data: driver } = await admin.from('drivers').select('id').eq('booking_id', id).single();
-      const docPath = `${id}/${driver!.id}/licence-${run}.jpg`;
+    for (const [id, driverId, owner] of [[bookingA, driverA, a.id], [bookingB, driverB, b.id]] as const) {
+      const docPath = `${owner}/${driverId}/licence-${run}.jpg`;
       const pdfPath = `${id}/agreement-${run}.pdf`;
       expect((await admin.storage.from('renter-documents').upload(docPath, jpeg, { contentType: 'image/jpeg' })).error).toBeNull();
       expect((await admin.storage.from('agreements').upload(pdfPath, pdf, { contentType: 'application/pdf' })).error).toBeNull();
       objectPaths.push(`renter-documents:${docPath}`, `agreements:${pdfPath}`);
-      await admin.from('documents').insert({ booking_id: id, driver_id: driver!.id, kind: 'licence', storage_path: docPath, mime_type: 'image/jpeg', size_bytes: jpeg.length });
+      await admin.from('documents').insert({ driver_id: driverId, kind: 'licence', storage_path: docPath, mime_type: 'image/jpeg', size_bytes: jpeg.length });
       await admin.from('agreements').insert({ booking_id: id, version: 1, template_id: template!.id, locale: 'ms', title: 't', rendered_body: 'b', details_hash: 'h', status: 'signed', pdf_path: pdfPath });
     }
 
-    for (const table of ['bookings', 'drivers', 'documents', 'agreements', 'payments'] as const) {
+    for (const [table, column, own, other] of [['drivers', 'id', driverA, driverB], ['documents', 'driver_id', driverA, driverB]] as const) {
+      const mine = await a.client.from(table).select(column);
+      expect(mine.error, table).toBeNull();
+      expect(mine.data!.map((r) => (r as Record<string, string>)[column]), table).toEqual([own]);
+      const theirs = await a.client.from(table).select(column).eq(column, other);
+      expect(theirs.data ?? [], table).toHaveLength(0);
+    }
+    for (const table of ['bookings', 'agreements', 'payments'] as const) {
       const column = table === 'bookings' ? 'id' : 'booking_id';
       const mine = await a.client.from(table).select(column);
       expect(mine.error, table).toBeNull();
@@ -166,19 +178,19 @@ describe.skipIf(!enabled)('real Supabase project', () => {
     }
 
     // Direct storage access is closed to renters, even for their own files: only short-lived server links work.
-    const theirDoc = objectPaths.find((p) => p.startsWith(`renter-documents:${bookingB}`))!.split(':')[1];
+    const theirDoc = objectPaths.find((p) => p.startsWith(`renter-documents:${b.id}`))!.split(':')[1];
     const theirPdf = objectPaths.find((p) => p.startsWith(`agreements:${bookingB}`))!.split(':')[1];
     expect((await a.client.storage.from('renter-documents').download(theirDoc)).error).not.toBeNull();
     expect((await a.client.storage.from('agreements').download(theirPdf)).error).not.toBeNull();
     expect((await a.client.storage.from('renter-documents').createSignedUrl(theirDoc, 60)).error).not.toBeNull();
-    expect((await a.client.storage.from('renter-documents').list(bookingB)).data ?? []).toHaveLength(0);
+    expect((await a.client.storage.from('renter-documents').list(b.id)).data ?? []).toHaveLength(0);
     expect((await anon().storage.from('agreements').download(theirPdf)).error).not.toBeNull();
 
     // Renters cannot change roles, prices, payment state or decisions.
     const attempts = await Promise.all([
       a.client.from('profiles').update({ role: 'admin' }).eq('id', a.id).select('id'),
       a.client.from('bookings').update({ payment_status: 'refunded', rental_total_sen: 1 }).eq('id', bookingA).select('id'),
-      a.client.from('drivers').update({ status: 'approved' }).eq('booking_id', bookingA).select('id'),
+      a.client.from('drivers').update({ status: 'approved' }).eq('id', driverA).select('id'),
       a.client.from('vehicle_models').update({ daily_rate_sen: 1 }).eq('id', serena).select('id'),
     ]);
     for (const attempt of attempts) expect(attempt.data ?? []).toHaveLength(0);

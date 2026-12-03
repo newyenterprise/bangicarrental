@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { PDFDocument } from 'pdf-lib';
 import { computeBookingState, driverDetailsComplete, missingDocuments } from '@/lib/booking-state';
+import { driverEditable, licenceCovers } from '@/lib/drivers';
 import { renderEmail, type EmailTemplate } from '@/lib/email/templates';
 import { fmt } from '@/lib/i18n/config';
 import { en } from '@/lib/i18n/en';
 import { ms } from '@/lib/i18n/ms';
 import { formatRM, parseRM } from '@/lib/money';
 import { renderAgreementPdf } from '@/lib/pdf';
+import { retentionReason, type RetentionDriver } from '@/lib/retention';
 import { sniffFile } from '@/lib/storage';
 import { formatDateTime, klDateKey, parseKlLocal, rentalDays, toKlLocal } from '@/lib/time';
 import { parseRange, type Booking, type DocumentRow, type Driver, type Settings } from '@/lib/types';
@@ -120,8 +122,8 @@ const booking = (over: Partial<Booking> = {}): Booking => ({
 });
 const driver = (over: Partial<Driver> = {}): Driver => ({
   id: 'd1',
-  booking_id: 'b1',
-  is_primary: true,
+  owner_id: 'u1',
+  is_self: true,
   full_name: 'Aina Binti Ali',
   id_type: 'mykad',
   id_number: '900101-10-1234',
@@ -135,14 +137,14 @@ const driver = (over: Partial<Driver> = {}): Driver => ({
   submitted_at: null,
   reviewed_at: null,
   created_at: '2030-12-20T02:00:00Z',
+  updated_at: '2030-12-20T02:00:00Z',
   ...over,
 });
 const doc = (kind: 'identity' | 'licence', over: Partial<DocumentRow> = {}): DocumentRow => ({
   id: `doc-${kind}`,
-  booking_id: 'b1',
   driver_id: 'd1',
   kind,
-  storage_path: `b1/d1/${kind}.jpg`,
+  storage_path: `u1/d1/${kind}.jpg`,
   mime_type: 'image/jpeg',
   size_bytes: 1000,
   status: 'active',
@@ -150,6 +152,9 @@ const doc = (kind: 'identity' | 'licence', over: Partial<DocumentRow> = {}): Doc
   ...over,
 });
 const bothDocs = [doc('identity'), doc('licence')];
+const confirmed = (over: Partial<Booking> = {}) => booking({ status: 'confirmed', payment_status: 'paid', ...over });
+const approved = (over: Partial<Driver> = {}) => driver({ status: 'approved', ...over });
+const docsFor = (driverId: string) => [doc('identity', { id: `${driverId}-id`, driver_id: driverId }), doc('licence', { id: `${driverId}-lic`, driver_id: driverId })];
 
 describe('next action for the renter', () => {
   const next = (b: Booking, drivers: Driver[], documents: DocumentRow[], agreement: { status: 'pending_signature' | 'signed' } | null = null) =>
@@ -166,8 +171,8 @@ describe('next action for the renter', () => {
   });
 
   it('is only ready for pickup when paid, approved and signed', () => {
-    const approved = [driver({ status: 'approved' }), driver({ id: 'd2', is_primary: false, status: 'submitted' })];
-    expect(next(booking(), approved, bothDocs, { status: 'signed' }).readyForPickup).toBe(false);
+    const two = [driver({ status: 'approved' }), driver({ id: 'd2', is_self: false, status: 'submitted' })];
+    expect(next(booking(), two, bothDocs, { status: 'signed' }).readyForPickup).toBe(false);
     expect(next(booking({ payment_status: 'needs_attention' }), [driver({ status: 'approved' })], bothDocs, { status: 'signed' })).toMatchObject({
       next: 'payment_attention',
       readyForPickup: false,
@@ -179,8 +184,74 @@ describe('next action for the renter', () => {
     expect(next(booking({ rental_status: 'picked_up' }), [driver({ status: 'approved' })], bothDocs, { status: 'signed' }).next).toBe('active');
     expect(next(booking({ rental_status: 'returned' }), [driver({ status: 'approved' })], bothDocs, { status: 'signed' }).next).toBe('completed');
     expect(driverDetailsComplete(driver({ address: '' }))).toBe(false);
-    expect(driverDetailsComplete(driver({ is_primary: false, address: '' }))).toBe(true);
+    expect(driverDetailsComplete(driver({ is_self: false, address: '' }))).toBe(true);
     expect(missingDocuments('d1', [doc('identity'), doc('licence', { status: 'superseded' })])).toEqual(['licence']);
+  });
+
+  it("is not ready when an approved driver's licence ends before the return", () => {
+    const s = computeBookingState({ booking: confirmed({ ends_at: '2031-01-04T02:00:00Z' }), drivers: [approved({ id: 'd1', licence_expiry: '2031-01-03' })], documents: docsFor('d1'), agreement: { status: 'signed' } });
+    expect(s).toMatchObject({ next: 'licence', driverId: 'd1', readyForPickup: false, allApproved: false });
+  });
+
+  it('is ready with the same driver when the licence covers the return date', () => {
+    const s = computeBookingState({ booking: confirmed({ ends_at: '2031-01-04T02:00:00Z' }), drivers: [approved({ id: 'd1', licence_expiry: '2031-01-04' })], documents: docsFor('d1'), agreement: { status: 'signed' } });
+    expect(s).toMatchObject({ next: 'ready', readyForPickup: true });
+  });
+
+  it('compares the licence with the return date in Kuala Lumpur time', () => {
+    // 20:00 UTC on the 3rd is 04:00 on the 4th in Kuala Lumpur.
+    expect(licenceCovers({ licence_expiry: '2031-01-03' }, '2031-01-03T20:00:00Z')).toBe(false);
+    expect(licenceCovers({ licence_expiry: '2031-01-04' }, '2031-01-03T20:00:00Z')).toBe(true);
+    expect(licenceCovers({ licence_expiry: null }, '2031-01-03T20:00:00Z')).toBe(false);
+  });
+
+  it('checks every linked driver, not only the main one', () => {
+    const drivers = [approved({ id: 'd1' }), approved({ id: 'd2', is_self: false, licence_expiry: '2031-01-01' })];
+    const s = computeBookingState({ booking: confirmed(), drivers, documents: [...docsFor('d1'), ...docsFor('d2')], agreement: { status: 'signed' } });
+    expect(s).toMatchObject({ next: 'licence', driverId: 'd2', readyForPickup: false });
+  });
+
+  it('lets a driver be edited unless they are on a rental in progress', () => {
+    expect(driverEditable(approved({}), false)).toBe(true);
+    expect(driverEditable(approved({}), true)).toBe(false);
+  });
+
+  it('never lets a driver without an account be edited', () => {
+    expect(driverEditable(driver({ owner_id: null, is_self: false }), false)).toBe(false);
+  });
+});
+
+describe('document retention', () => {
+  const now = new Date('2031-06-01T00:00:00Z');
+  const days = 30;
+  const d = (over: Partial<RetentionDriver> = {}): RetentionDriver => ({ id: 'd1', owner_id: 'u1', licence_expiry: '2035-01-01', created_at: '2031-01-01T00:00:00Z', ...over });
+  const link = (driver_id: string, ends_at: string, rental_status = 'returned') => ({ driver_id, ends_at, rental_status });
+
+  it('keeps documents while any booking of the account is in progress or ended recently', () => {
+    const old = link('d1', '2031-03-01T00:00:00Z');
+    expect(retentionReason(d(), [old], [old], now, days)).toBe('retention_period_elapsed');
+    // Another driver of the same account has a booking that ended ten days ago.
+    expect(retentionReason(d(), [old], [old, link('d2', '2031-05-22T00:00:00Z')], now, days)).toBeNull();
+    expect(retentionReason(d(), [old], [old, link('d2', '2031-03-01T00:00:00Z', 'picked_up')], now, days)).toBeNull();
+    expect(retentionReason(d(), [old], [old, link('d2', '2031-07-01T00:00:00Z', 'not_started')], now, days)).toBeNull();
+  });
+
+  it('removes an expired licence, but never during a rental in progress', () => {
+    const upcoming = link('d1', '2031-07-01T00:00:00Z', 'not_started');
+    expect(retentionReason(d({ licence_expiry: '2031-05-31' }), [upcoming], [upcoming], now, days)).toBe('licence_expired');
+    const driving = link('d1', '2031-06-02T00:00:00Z', 'picked_up');
+    expect(retentionReason(d({ licence_expiry: '2031-05-31' }), [driving], [driving], now, days)).toBeNull();
+  });
+
+  it('times a never-booked driver from when it was added', () => {
+    expect(retentionReason(d({ created_at: '2031-05-20T00:00:00Z' }), [], [link('d2', '2031-01-01T00:00:00Z')], now, days)).toBeNull();
+    expect(retentionReason(d({ created_at: '2031-04-01T00:00:00Z' }), [], [link('d2', '2031-05-30T00:00:00Z')], now, days)).toBe('retention_period_elapsed');
+  });
+
+  it('times a driver with no account by its own bookings', () => {
+    const guest = d({ owner_id: null });
+    expect(retentionReason(guest, [link('d1', '2031-03-01T00:00:00Z')], [link('d1', '2031-03-01T00:00:00Z')], now, days)).toBe('retention_period_elapsed');
+    expect(retentionReason(guest, [link('d1', '2031-05-25T00:00:00Z')], [link('d1', '2031-05-25T00:00:00Z')], now, days)).toBeNull();
   });
 });
 
@@ -231,6 +302,23 @@ describe('emails', () => {
     expect(email.html).toContain('https://bangicarrental.my/bookings/b1');
     expect(email.html).not.toContain('<script>');
     expect(email.html).toContain('&lt;script&gt;');
+  });
+
+  it.each(['ms', 'en'] as const)('renders the driver emails in %s without a booking, linking to the driver', (locale) => {
+    const args = { booking: null, modelName: '', settings, locale, data: { driver: 'Aina', driver_id: 'd1', reason: 'Gambar lesen kabur' }, appUrl: 'https://x.test' };
+    const links = { correction_requested: 'https://x.test/account/drivers/d1', driver_approved: 'https://x.test/account/drivers', admin_documents_review: 'https://x.test/admin/review/d1' };
+    for (const [template, link] of Object.entries(links) as [EmailTemplate, string][]) {
+      const email = renderEmail(template, args);
+      expect(email.subject, template).toContain('Aina');
+      expect(email.html, template).toContain(link);
+      expect(email.html + email.text, template).not.toMatch(/\{\w+\}|undefined|BCR-/);
+    }
+    expect(renderEmail('driver_approved', args).subject).toContain(locale === 'ms' ? 'Pemandu diluluskan' : 'Driver approved');
+    expect(renderEmail('correction_requested', args).text).toContain('Gambar lesen kabur');
+  });
+
+  it('refuses to render a booking email without a booking', () => {
+    expect(() => renderEmail('payment_confirmed', { booking: null, modelName: '', settings, locale: 'ms', data: {}, appUrl: 'https://x.test' })).toThrow();
   });
 
   it('uses the renter language', () => {

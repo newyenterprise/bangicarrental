@@ -9,6 +9,7 @@ export type EmailTemplate =
   | 'payment_confirmed'
   | 'payment_attention'
   | 'correction_requested'
+  | 'driver_approved'
   | 'agreement_ready'
   | 'ready_for_pickup'
   | 'request_outcome'
@@ -22,8 +23,15 @@ export type EmailTemplate =
   | 'host_booking_paid'
   | 'admin_booking_on_unlisted_car';
 
+/**
+ * Emails about a driver on the renter's account rather than about one booking.
+ * They are queued without a booking and link to the account's driver pages.
+ */
+export const DRIVER_TEMPLATES: ReadonlySet<EmailTemplate> = new Set(['correction_requested', 'driver_approved', 'admin_documents_review']);
+
 type Context = {
-  booking: Booking;
+  /** Null for a driver email (see DRIVER_TEMPLATES), which is not about one booking. */
+  booking: Booking | null;
   modelName: string;
   settings: Settings;
   locale: Locale;
@@ -77,7 +85,9 @@ function layout(company: string, blocks: Block[], footer: string): { html: strin
 }
 
 export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmail {
-  const { booking, settings, locale, data, appUrl, modelName } = ctx;
+  const { booking } = ctx;
+  if (!booking) return renderDriverEmail(template, ctx);
+  const { settings, locale, data, appUrl, modelName } = ctx;
   const e = DICT[locale].email;
   const company = settings.display_name || 'Bangi Car Rental';
   const reference = booking.reference;
@@ -121,6 +131,9 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
         { button: [e.correctionCta, bookingUrl] },
         access,
       ]);
+    // Always about the account's driver, even if a booking was attached.
+    case 'driver_approved':
+      return renderDriverEmail(template, ctx);
     case 'agreement_ready':
       return done(fmt(e.agreementReadySubject, { reference }), [
         greeting,
@@ -202,5 +215,45 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
         { button: ['Buka tempahan / Open booking', adminUrl] },
       ]);
     }
+  }
+}
+
+/** A driver email with no booking: it is about the driver on the renter's account. */
+function renderDriverEmail(template: EmailTemplate, ctx: Context): RenderedEmail {
+  const { settings, locale, data, appUrl } = ctx;
+  const e = DICT[locale].email;
+  const company = settings.display_name || 'Bangi Car Rental';
+  const footer = fmt(e.footer, { company });
+  const str = (key: string) => (typeof data[key] === 'string' ? (data[key] as string) : '');
+  const driver = str('driver');
+  const driverId = str('driver_id');
+  const done = (subject: string, blocks: Block[]) => ({ subject, ...layout(company, blocks, footer) });
+  const greeting: Block = { p: e.greetingPlain };
+  const access: Block = { p: e.accessNote };
+
+  switch (template) {
+    case 'correction_requested':
+      return done(fmt(e.driverCorrectionSubject, { driver }), [
+        greeting,
+        { p: fmt(e.correctionBody, { driver }) },
+        { quote: str('reason') },
+        { button: [e.correctionCta, `${appUrl}/account/drivers/${driverId}`] },
+        access,
+      ]);
+    case 'driver_approved':
+      return done(fmt(e.driverApprovedSubject, { driver }), [
+        greeting,
+        { p: fmt(e.driverApprovedBody, { driver }) },
+        { button: [e.openDrivers, `${appUrl}/account/drivers`] },
+        access,
+      ]);
+    // Operator alert: bilingual in one message, links to the driver's review page.
+    case 'admin_documents_review':
+      return done(`Pemandu untuk disemak / Driver to review · ${driver}`, [
+        { p: `Pemandu ${driver} menunggu semakan. / Driver ${driver} is awaiting review.` },
+        { button: ['Semak sekarang / Review now', `${appUrl}/admin/review/${driverId}`] },
+      ]);
+    default:
+      throw new Error(`Email ${template} needs a booking`);
   }
 }

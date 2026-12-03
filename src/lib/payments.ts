@@ -1,5 +1,6 @@
 import 'server-only';
 import Stripe from 'stripe';
+import { ensureAgreementCurrent } from './agreements';
 import { audit } from './audit';
 import type { SessionUser } from './auth';
 import { enqueueEmail } from './email/outbox';
@@ -11,6 +12,19 @@ import { formatDateTime } from './time';
 import type { Booking } from './types';
 
 let stripeClient: Stripe | null = null;
+
+/**
+ * A renter whose drivers were already approved on an earlier booking can sign at
+ * once: the agreement is generated as soon as the payment is confirmed. Best effort;
+ * the booking and agreement pages generate it later if this fails.
+ */
+async function prepareAgreement(bookingId: string): Promise<void> {
+  try {
+    await ensureAgreementCurrent(bookingId);
+  } catch (err) {
+    console.error('[payments] agreement not prepared', err instanceof Error ? err.message : 'error');
+  }
+}
 
 export function getStripe(): Stripe {
   if (!env.stripeSecretKey) throw new Error('PAYMENT_UNAVAILABLE');
@@ -136,6 +150,7 @@ export async function applyBillplzBill(bill: BillplzBill): Promise<CheckoutOutco
     });
     if (error) throw new Error('record_payment_success failed');
     if (data === 'needs_attention') return 'needs_attention';
+    if (data === 'paid') await prepareAgreement(payment.booking_id);
     return data === 'not_found' ? 'not_found' : 'paid';
   }
   if (bill.state === 'deleted') {
@@ -204,6 +219,7 @@ export async function syncCheckoutSession(sessionId: string): Promise<CheckoutOu
     });
     if (error) throw new Error('record_payment_success failed');
     if (data === 'needs_attention') return 'needs_attention';
+    if (data === 'paid') await prepareAgreement(bookingId);
     return data === 'not_found' ? 'not_found' : 'paid';
   }
 

@@ -3,12 +3,13 @@ import { BookingLink, Empty, PageTitle, Section } from '@/components/admin/ui';
 import { PAYMENT_STATUS, REQUEST_KIND } from '@/lib/admin/labels';
 import { requireAdmin } from '@/lib/auth';
 import { computeBookingState } from '@/lib/booking-state';
+import { listDriversForBookings } from '@/lib/drivers';
 import { getLocale, pick } from '@/lib/i18n/server';
 import { formatRM } from '@/lib/money';
 import { getLaunchStatus, getSettings } from '@/lib/settings';
 import { createServiceClient } from '@/lib/supabase/server';
 import { formatDate, formatDateTime, formatTime, klDateKey, klDayStart } from '@/lib/time';
-import type { Agreement, Booking, DocumentRow, Driver } from '@/lib/types';
+import type { Agreement, Booking, DocumentRow } from '@/lib/types';
 
 type Joined<T> = T | T[] | null;
 const one = <T,>(value: Joined<T>): T | null => (Array.isArray(value) ? (value[0] ?? null) : value);
@@ -29,7 +30,7 @@ export default async function AdminTodayPage() {
   const [pickups, returns, awaiting, unsigned, attention, refundIssues, requests, failedEmails] = await Promise.all([
     db.from('bookings').select('*').eq('status', 'confirmed').eq('rental_status', 'not_started').gte('starts_at', range.from).lt('starts_at', range.to).order('starts_at'),
     db.from('bookings').select('*').eq('status', 'confirmed').neq('rental_status', 'returned').gte('ends_at', range.from).lt('ends_at', range.to).order('ends_at'),
-    db.from('drivers').select('id, full_name, submitted_at, bookings!drivers_booking_id_fkey!inner(id, reference, customer_name, status)').eq('status', 'submitted').eq('bookings.status', 'confirmed').order('submitted_at'),
+    db.from('drivers').select('id, full_name, submitted_at').eq('status', 'submitted').order('submitted_at'),
     db.from('agreements').select('id, version, created_at, bookings!inner(id, reference, customer_name, starts_at, status)').eq('status', 'pending_signature').eq('bookings.status', 'confirmed').order('created_at'),
     db.from('bookings').select('id, reference, customer_name, payment_status, rental_total_sen').in('payment_status', ['needs_attention', 'processing']).order('updated_at', { ascending: false }),
     db.from('refunds').select('id, amount_sen, status, bookings!inner(id, reference, customer_name)').in('status', ['failed', 'pending']).order('created_at', { ascending: false }),
@@ -40,18 +41,17 @@ export default async function AdminTodayPage() {
   // Ready-for-pickup needs drivers, documents and the current agreement for today's bookings.
   const todays = [...((pickups.data ?? []) as Booking[]), ...((returns.data ?? []) as Booking[])];
   const ids = [...new Set(todays.map((b) => b.id))];
-  const [driverRows, documentRows, agreementRows] = ids.length
-    ? await Promise.all([
-        db.from('drivers').select('*').in('booking_id', ids),
-        db.from('documents').select('*').in('booking_id', ids).eq('status', 'active'),
-        db.from('agreements').select('*').in('booking_id', ids).in('status', ['pending_signature', 'signed']),
-      ])
-    : [{ data: [] }, { data: [] }, { data: [] }];
+  const [driversByBooking, agreementRows] = await Promise.all([
+    listDriversForBookings(ids),
+    ids.length ? db.from('agreements').select('*').in('booking_id', ids).in('status', ['pending_signature', 'signed']) : Promise.resolve({ data: [] }),
+  ]);
+  const driverIds = [...new Set([...driversByBooking.values()].flat().map((d) => d.id))];
+  const { data: documentRows } = driverIds.length ? await db.from('documents').select('*').in('driver_id', driverIds).eq('status', 'active') : { data: [] };
   const ready = (booking: Booking) =>
     computeBookingState({
       booking,
-      drivers: ((driverRows.data ?? []) as Driver[]).filter((d) => d.booking_id === booking.id),
-      documents: ((documentRows.data ?? []) as DocumentRow[]).filter((d) => d.booking_id === booking.id),
+      drivers: driversByBooking.get(booking.id) ?? [],
+      documents: (documentRows ?? []) as DocumentRow[],
       agreement: ((agreementRows.data ?? []) as Agreement[]).find((a) => a.booking_id === booking.id) ?? null,
     }).readyForPickup;
 
@@ -138,12 +138,15 @@ export default async function AdminTodayPage() {
 
       <Section id="review" title={`${L('Dokumen menunggu semakan', 'Documents awaiting review')} (${awaiting.data?.length ?? 0})`}>
         {(awaiting.data ?? []).length === 0 && <Empty>{L('Tiada dokumen menunggu.', 'Nothing waiting for review.')}</Empty>}
-        {(awaiting.data ?? []).map((row) => {
-          const booking = one(row.bookings as Joined<Ref>);
-          return booking ? (
-            <BookingLink key={row.id} href={`/admin/bookings/${booking.id}#verification`} title={row.full_name || booking.customer_name} meta={`${booking.reference}${row.submitted_at ? ` · ${formatDateTime(row.submitted_at, locale)}` : ''}`} tags={<span className="tag tag-warn">{L('Semak', 'Review')}</span>} />
-          ) : null;
-        })}
+        {(awaiting.data ?? []).map((row) => (
+          <BookingLink
+            key={row.id}
+            href={`/admin/review/${row.id}`}
+            title={row.full_name || L('(tiada nama)', '(no name)')}
+            meta={row.submitted_at ? `${L('Dihantar', 'Submitted')} ${formatDateTime(row.submitted_at, locale)}` : '-'}
+            tags={<span className="tag tag-warn">{L('Semak', 'Review')}</span>}
+          />
+        ))}
       </Section>
 
       <Section id="unsigned" title={`${L('Perjanjian belum ditandatangani', 'Unsigned agreements')} (${unsigned.data?.length ?? 0})`}>

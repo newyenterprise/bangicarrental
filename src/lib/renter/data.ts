@@ -1,7 +1,7 @@
 import 'server-only';
 import { getSessionUser, type SessionUser } from '../auth';
 import { createServiceClient } from '../supabase/server';
-import type { Booking, Driver } from '../types';
+import type { Booking } from '../types';
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -17,24 +17,6 @@ export async function getOwnedBooking(bookingId: string): Promise<{ user: Sessio
   const { data } = await createServiceClient().from('bookings').select('*').eq('id', bookingId).eq('renter_id', user.id).maybeSingle();
   if (!data) return null;
   return { user, booking: data as Booking };
-}
-
-/** A driver on a booking owned by the signed-in user. */
-export async function getOwnedDriver(driverId: string): Promise<{ user: SessionUser; booking: Booking; driver: Driver } | null> {
-  if (!UUID.test(driverId)) return null;
-  const { data: driver } = await createServiceClient().from('drivers').select('*').eq('id', driverId).maybeSingle();
-  if (!driver) return null;
-  const owned = await getOwnedBooking(driver.booking_id);
-  if (!owned) return null;
-  return { ...owned, driver: driver as Driver };
-}
-
-export function driverEditable(booking: Booking, driver: Driver): boolean {
-  return (
-    booking.status === 'confirmed' &&
-    booking.rental_status === 'not_started' &&
-    (driver.status === 'draft' || driver.status === 'correction_requested')
-  );
 }
 
 /** Upcoming first (soonest on top); cancelled, returned and missed bookings count as past (latest on top). */

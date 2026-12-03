@@ -3,18 +3,15 @@
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 import { describeConflicts, findConflicts, loadBooking } from '@/lib/admin/data';
-import { GENERIC_ERROR, INVALID_INPUT, dbError, echo, str, type FormState, type Msg } from '@/lib/admin/form';
+import { INVALID_INPUT, dbError, echo, str, type FormState, type Msg } from '@/lib/admin/form';
 import { ensureAgreementCurrent } from '@/lib/agreements';
 import { audit } from '@/lib/audit';
 import { assertAdmin, type SessionUser } from '@/lib/auth';
-import { missingDocuments } from '@/lib/booking-state';
 import { enqueueEmail } from '@/lib/email/outbox';
 import { formatRM, parseRM } from '@/lib/money';
 import { issueRefund } from '@/lib/payments';
-import { deleteBookingDocuments } from '@/lib/retention';
 import { createServiceClient } from '@/lib/supabase/server';
 import { formatDateTime, parseKlLocal } from '@/lib/time';
-import type { DocumentRow } from '@/lib/types';
 
 const FORBIDDEN: Msg = ['Anda tidak dibenarkan melakukan tindakan ini.', 'You are not allowed to do this.'];
 const Uuid = z.string().uuid();
@@ -33,10 +30,6 @@ function bookingId(form: FormData): string | null {
 }
 
 const refresh = (id: string) => revalidatePath(`/admin/bookings/${id}`);
-const NO_TEMPLATE: Msg = [
-  'Pemandu diluluskan, tetapi tiada perjanjian diterbitkan. Terbitkan templat di Admin > Perjanjian supaya penyewa boleh menandatangani.',
-  'Driver approved, but no agreement is published. Publish a template in Admin > Agreement so the renter can sign.',
-];
 
 /** Full or partial refund with an explicit amount and reason. Idempotent per rendered form. */
 export async function refundAction(_prev: FormState, form: FormData): Promise<FormState> {
@@ -60,75 +53,6 @@ export async function refundAction(_prev: FormState, form: FormData): Promise<Fo
   return result.status === 'succeeded'
     ? { ok: [`Bayaran balik ${formatRM(amount)} berjaya.`, `Refund of ${formatRM(amount)} succeeded.`] }
     : { ok: [`Bayaran balik ${formatRM(amount)} dihantar dan sedang diproses.`, `Refund of ${formatRM(amount)} submitted and processing.`] };
-}
-
-/** Approve a driver, or ask for a correction with a reason the renter will see. */
-export async function decideDriverAction(_prev: FormState, form: FormData): Promise<FormState> {
-  const actor = await admin();
-  if (!actor) return { error: FORBIDDEN };
-  const values = echo(form);
-  const id = bookingId(form);
-  const driverId = Uuid.safeParse(form.get('driver_id'));
-  const decision = str(form, 'decision');
-  const reason = str(form, 'reason');
-  if (!id || !driverId.success || !['approved', 'correction_requested'].includes(decision)) return { error: INVALID_INPUT, values };
-  if (decision === 'correction_requested' && reason.length < 5) {
-    return { error: ['Tulis apa yang perlu dibetulkan. Penyewa akan nampak mesej ini.', 'Write what needs correcting. The renter will see this message.'], values };
-  }
-
-  const db = createServiceClient();
-  const { data: driver } = await db.from('drivers').select('id, booking_id, full_name, status').eq('id', driverId.data).maybeSingle();
-  if (!driver || driver.booking_id !== id) return { error: INVALID_INPUT, values };
-  if (driver.status === 'draft') return { error: ['Pemandu ini belum menghantar butiran.', 'This driver has not submitted their details yet.'], values };
-  if (driver.status === decision) return { warn: ['Keputusan ini sudah direkodkan.', 'This decision was already recorded.'] };
-  if (decision === 'approved') {
-    const { data: docs } = await db.from('documents').select('*').eq('driver_id', driver.id).eq('status', 'active');
-    if (missingDocuments(driver.id, (docs ?? []) as DocumentRow[]).length > 0) {
-      return { error: ['Pemandu ini belum memuat naik pengenalan dan lesen. Minta pembetulan.', 'This driver has not uploaded both ID and licence. Request a correction instead.'], values };
-    }
-  }
-
-  const { data: row, error } = await db
-    .from('verification_decisions')
-    .insert({ booking_id: id, driver_id: driver.id, decision, reason: decision === 'correction_requested' ? reason : null, decided_by: actor.id })
-    .select('id')
-    .single();
-  if (error || !row) return { error: GENERIC_ERROR, values };
-  await db
-    .from('drivers')
-    .update({
-      status: decision,
-      correction_reason: decision === 'correction_requested' ? reason : null,
-      reviewed_at: new Date().toISOString(),
-      reviewed_by: actor.id,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', driver.id);
-  // The audit entry records who decided what, never the identity number or document contents.
-  await audit({ actor, action: decision === 'approved' ? 'driver.approved' : 'driver.correction_requested', bookingId: id, entityType: 'driver', entityId: driver.id });
-
-  const { data: booking } = await db.from('bookings').select('customer_email, locale').eq('id', id).single();
-  refresh(id);
-  revalidatePath('/admin');
-  if (decision === 'correction_requested') {
-    if (booking) {
-      await enqueueEmail({
-        dedupeKey: `correction:${row.id}`,
-        to: booking.customer_email,
-        locale: booking.locale,
-        template: 'correction_requested',
-        bookingId: id,
-        data: { driver: driver.full_name, reason },
-      });
-    }
-    return { ok: ['Pembetulan diminta. Penyewa telah dimaklumkan melalui emel.', 'Correction requested. The renter has been emailed.'] };
-  }
-
-  const ensured = await ensureAgreementCurrent(id, actor);
-  if (ensured === 'no_template') return { warn: NO_TEMPLATE };
-  return ensured === 'created'
-    ? { ok: ['Diluluskan. Perjanjian dijana dan penyewa dimaklumkan untuk menandatangani.', 'Approved. The agreement was generated and the renter asked to sign.'] }
-    : { ok: ['Pemandu diluluskan.', 'Driver approved.'] };
 }
 
 /** Security deposit ledger entry: collected, deduction (with reason) or returned. */
@@ -350,15 +274,4 @@ export async function cancelBookingAction(_prev: FormState, form: FormData): Pro
   revalidatePath('/admin');
   revalidatePath('/admin/calendar');
   return { ok: ['Tempahan dibatalkan dan tarikh dilepaskan. Bayaran balik tidak dibuat secara automatik.', 'Booking cancelled and the dates released. No refund was made automatically.'] };
-}
-
-/** Authorised deletion of a booking's identity documents. */
-export async function deleteDocumentsAction(_prev: FormState, form: FormData): Promise<FormState> {
-  const actor = await admin();
-  if (!actor) return { error: FORBIDDEN };
-  const id = bookingId(form);
-  if (!id) return { error: INVALID_INPUT };
-  const count = await deleteBookingDocuments(id, actor, 'admin_request');
-  refresh(id);
-  return { ok: [`${count} dokumen dipadam secara kekal.`, `${count} document(s) permanently deleted.`] };
 }

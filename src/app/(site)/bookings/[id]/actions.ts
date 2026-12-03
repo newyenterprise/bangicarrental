@@ -2,56 +2,64 @@
 
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
+import { ensureAgreementCurrent } from '@/lib/agreements';
 import { audit } from '@/lib/audit';
+import { MAX_BOOKING_DRIVERS } from '@/lib/drivers';
 import { enqueueEmail } from '@/lib/email/outbox';
-import { getOwnedBooking, getOwnedDriver } from '@/lib/renter/data';
-import { BUCKETS, removeObjects } from '@/lib/storage';
+import { UUID, getOwnedBooking } from '@/lib/renter/data';
 import { createServiceClient } from '@/lib/supabase/server';
 import { parseKlLocal } from '@/lib/time';
 
-const MAX_DRIVERS = 4;
-
-/** Adds an empty additional driver, then opens its form. */
-export async function addDriver(bookingId: string): Promise<void> {
+/**
+ * Chooses who drives on a booking: 1 to MAX_BOOKING_DRIVERS of the renter's own
+ * drivers. The account holder is always included and is the main driver. Refused
+ * once the car has been picked up. Drivers who are not approved yet keep the
+ * booking from being ready until they are; a change to the drivers of a booking
+ * whose drivers are all approved asks the renter to sign a new agreement.
+ */
+export async function setBookingDrivers(bookingId: string, driverIds: string[]): Promise<void> {
   const owned = await getOwnedBooking(bookingId);
   if (!owned) redirect('/bookings');
   const { user, booking } = owned;
-  if (booking.status !== 'confirmed' || booking.rental_status !== 'not_started') redirect(`/bookings/${booking.id}`);
-  const db = createServiceClient();
-  const { count } = await db.from('booking_drivers').select('driver_id', { count: 'exact', head: true }).eq('booking_id', booking.id);
-  if ((count ?? 0) >= MAX_DRIVERS) redirect(`/bookings/${booking.id}`);
-  // The driver belongs to the renter's account and is linked to this booking.
-  const { data } = await db.from('drivers').insert({ booking_id: booking.id, owner_id: user.id, is_primary: false }).select('id').single();
-  if (!data) redirect(`/bookings/${booking.id}`);
-  const { error: linkError } = await db.from('booking_drivers').insert({ booking_id: booking.id, driver_id: data.id, is_primary: false });
-  if (linkError) {
-    await db.from('drivers').delete().eq('id', data.id);
-    redirect(`/bookings/${booking.id}`);
-  }
-  await audit({ actor: user, action: 'driver.added', bookingId: booking.id, entityType: 'driver', entityId: data.id });
-  redirect(`/bookings/${booking.id}/drivers/${data.id}`);
-}
+  const page = `/bookings/${booking.id}`;
+  if (booking.status !== 'confirmed' || booking.rental_status !== 'not_started') redirect(`${page}?drivers=closed#drivers`);
 
-/** Removes an additional driver that has not been submitted or approved. */
-export async function removeDriver(driverId: string): Promise<void> {
-  const owned = await getOwnedDriver(driverId);
-  if (!owned) redirect('/bookings');
-  const { user, booking, driver } = owned;
-  const removable =
-    !driver.is_primary &&
-    booking.status === 'confirmed' &&
-    booking.rental_status === 'not_started' &&
-    (driver.status === 'draft' || driver.status === 'correction_requested');
-  if (removable) {
-    const db = createServiceClient();
-    const { data: docs } = await db.from('documents').select('storage_path').eq('driver_id', driver.id);
-    if (docs?.length) await removeObjects(BUCKETS.documents, docs.map((x) => x.storage_path));
-    await db.from('booking_drivers').delete().eq('driver_id', driver.id);
-    await db.from('drivers').delete().eq('id', driver.id);
-    await audit({ actor: user, action: 'driver.removed', bookingId: booking.id, entityType: 'driver', entityId: driver.id });
+  const wanted = [...new Set((Array.isArray(driverIds) ? driverIds : []).map(String))];
+  if (wanted.length > MAX_BOOKING_DRIVERS + 1 || !wanted.every((id) => UUID.test(id))) redirect(`${page}?drivers=invalid#drivers`);
+
+  const db = createServiceClient();
+  // The main driver: the account holder, or (for an account without one) the booking's current main driver.
+  const [{ data: self }, { data: current }] = await Promise.all([
+    db.from('drivers').select('id').eq('owner_id', user.id).eq('is_self', true).maybeSingle(),
+    db.from('booking_drivers').select('driver_id, is_primary').eq('booking_id', booking.id),
+  ]);
+  const primaryId: string | undefined = self?.id ?? current?.find((l) => l.is_primary)?.driver_id;
+  if (!primaryId) redirect(`${page}?drivers=invalid#drivers`);
+  const chosen = [primaryId, ...wanted.filter((id) => id !== primaryId)];
+  if (chosen.length > MAX_BOOKING_DRIVERS) redirect(`${page}?drivers=invalid#drivers`);
+
+  // Every driver must belong to this account.
+  const { data: mine } = await db.from('drivers').select('id').eq('owner_id', user.id).in('id', chosen);
+  if ((mine ?? []).length !== chosen.length) redirect(`${page}?drivers=invalid#drivers`);
+
+  const before = new Set((current ?? []).map((l) => l.driver_id as string));
+  const removed = [...before].filter((id) => !chosen.includes(id));
+  const added = chosen.filter((id) => !before.has(id));
+  const primaryChanged = !(current ?? []).some((l) => l.driver_id === primaryId && l.is_primary);
+  if (removed.length || added.length || primaryChanged) {
+    if (removed.length) await db.from('booking_drivers').delete().eq('booking_id', booking.id).in('driver_id', removed);
+    // Only one main driver per booking: clear the flag before setting it on the new one.
+    await db.from('booking_drivers').update({ is_primary: false }).eq('booking_id', booking.id).neq('driver_id', primaryId);
+    const { error } = await db
+      .from('booking_drivers')
+      .upsert(chosen.map((id) => ({ booking_id: booking.id, driver_id: id, is_primary: id === primaryId })), { onConflict: 'booking_id,driver_id' });
+    if (error) redirect(`${page}?drivers=invalid#drivers`);
+    await audit({ actor: user, action: 'booking.drivers_changed', bookingId: booking.id, entityType: 'booking', entityId: booking.id, metadata: { added: added.length, removed: removed.length } });
+    // A changed driver list is a material change: a new agreement version when everyone is approved.
+    await ensureAgreementCurrent(booking.id, user);
   }
-  revalidatePath(`/bookings/${booking.id}`);
-  redirect(`/bookings/${booking.id}`);
+  revalidatePath(page);
+  redirect(`${page}?drivers=saved#drivers`);
 }
 
 export type RequestState = {

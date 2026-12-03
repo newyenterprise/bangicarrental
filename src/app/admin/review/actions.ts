@@ -1,0 +1,137 @@
+'use server';
+
+import { revalidatePath } from 'next/cache';
+import { z } from 'zod';
+import { GENERIC_ERROR, INVALID_INPUT, echo, str, type FormState, type Msg } from '@/lib/admin/form';
+import { ensureAgreementCurrent, type EnsureResult } from '@/lib/agreements';
+import { audit } from '@/lib/audit';
+import { assertAdmin, type SessionUser } from '@/lib/auth';
+import { missingDocuments } from '@/lib/booking-state';
+import { ownerContact, upcomingBookingsOfDriver } from '@/lib/drivers';
+import { enqueueEmail } from '@/lib/email/outbox';
+import { deleteDriverDocuments } from '@/lib/retention';
+import { createServiceClient } from '@/lib/supabase/server';
+import type { DocumentRow } from '@/lib/types';
+
+const FORBIDDEN: Msg = ['Anda tidak dibenarkan melakukan tindakan ini.', 'You are not allowed to do this.'];
+const Uuid = z.string().uuid();
+const NO_TEMPLATE: Msg = [
+  'Pemandu diluluskan, tetapi tiada perjanjian diterbitkan. Terbitkan templat di Admin > Perjanjian supaya penyewa boleh menandatangani.',
+  'Driver approved, but no agreement is published. Publish a template in Admin > Agreement so the renter can sign.',
+];
+const CHANGED: Msg = [
+  'Penyewa telah mengubah pemandu ini sejak halaman dibuka. Muat semula dan semak semula.',
+  'The renter changed this driver since the page was opened. Reload and check again.',
+];
+
+async function admin(): Promise<SessionUser | null> {
+  try {
+    return await assertAdmin();
+  } catch {
+    return null;
+  }
+}
+
+function refresh(driverId: string) {
+  revalidatePath('/admin/review');
+  revalidatePath(`/admin/review/${driverId}`);
+  revalidatePath('/admin');
+}
+
+/**
+ * Approve a driver, or ask for a correction with a reason the renter will see.
+ * The driver is checked once for the account: an approval makes every confirmed,
+ * not-started booking that uses the driver ready for its agreement. The form carries
+ * the driver's updated_at as seen on the page, so a change made by the renter
+ * after the page was opened is never approved unseen.
+ */
+export async function decideDriverAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const actor = await admin();
+  if (!actor) return { error: FORBIDDEN };
+  const values = echo(form);
+  const driverId = Uuid.safeParse(form.get('driver_id'));
+  const decision = str(form, 'decision');
+  const reason = str(form, 'reason').slice(0, 2000);
+  const seen = str(form, 'seen');
+  if (!driverId.success || !seen || !['approved', 'correction_requested'].includes(decision)) return { error: INVALID_INPUT, values };
+  if (decision === 'correction_requested' && reason.length < 5) {
+    return { error: ['Tulis apa yang perlu dibetulkan. Penyewa akan nampak mesej ini.', 'Write what needs correcting. The renter will see this message.'], values };
+  }
+
+  const db = createServiceClient();
+  const { data: driver } = await db.from('drivers').select('id, owner_id, full_name, status, updated_at').eq('id', driverId.data).maybeSingle();
+  if (!driver) return { error: INVALID_INPUT, values };
+  if (driver.status === 'draft') return { error: ['Pemandu ini belum menghantar butiran.', 'This driver has not submitted their details yet.'], values };
+  if (driver.status === decision) return { warn: ['Keputusan ini sudah direkodkan.', 'This decision was already recorded.'] };
+  if (new Date(driver.updated_at).getTime() !== new Date(seen).getTime()) return { error: CHANGED, values };
+  if (decision === 'approved') {
+    const { data: docs } = await db.from('documents').select('*').eq('driver_id', driver.id).eq('status', 'active');
+    if (missingDocuments(driver.id, (docs ?? []) as DocumentRow[]).length > 0) {
+      return { error: ['Pemandu ini belum memuat naik pengenalan dan lesen. Minta pembetulan.', 'This driver has not uploaded both ID and licence. Request a correction instead.'], values };
+    }
+  }
+
+  const decidedAt = new Date().toISOString();
+  const { data: updated } = await db
+    .from('drivers')
+    .update({
+      status: decision,
+      correction_reason: decision === 'correction_requested' ? reason : null,
+      reviewed_at: decidedAt,
+      reviewed_by: actor.id,
+      updated_at: decidedAt,
+    })
+    .eq('id', driver.id)
+    // Nothing may have changed since it was read (a save or an upload moves updated_at).
+    .eq('status', driver.status)
+    .eq('updated_at', driver.updated_at)
+    .select('id');
+  if (!updated?.length) return { error: CHANGED, values };
+  const { data: row, error } = await db
+    .from('verification_decisions')
+    .insert({ driver_id: driver.id, decision, reason: decision === 'correction_requested' ? reason : null, decided_by: actor.id })
+    .select('id')
+    .single();
+  if (error || !row) return { error: GENERIC_ERROR, values };
+  // The audit entry records who decided what, never the identity number or document contents.
+  await audit({ actor, action: decision === 'approved' ? 'driver.approved' : 'driver.correction_requested', entityType: 'driver', entityId: driver.id });
+
+  // The renter hears about the driver on their account, not about one booking.
+  const contact = await ownerContact(driver.owner_id);
+  if (contact) {
+    await enqueueEmail({
+      dedupeKey: `${decision === 'approved' ? 'driver_approved' : 'correction'}:${row.id}`,
+      to: contact.email,
+      locale: contact.locale,
+      template: decision === 'approved' ? 'driver_approved' : 'correction_requested',
+      data: decision === 'approved' ? { driver: driver.full_name, driver_id: driver.id } : { driver: driver.full_name, driver_id: driver.id, reason },
+    });
+  }
+  refresh(driver.id);
+
+  if (decision === 'correction_requested') {
+    return { ok: ['Pembetulan diminta. Penyewa telah dimaklumkan melalui emel.', 'Correction requested. The renter has been emailed.'] };
+  }
+
+  const results: EnsureResult[] = [];
+  for (const booking of await upcomingBookingsOfDriver(driver.id)) {
+    results.push(await ensureAgreementCurrent(booking.id, actor));
+    revalidatePath(`/admin/bookings/${booking.id}`);
+  }
+  if (results.includes('no_template')) return { warn: NO_TEMPLATE };
+  const created = results.filter((r) => r === 'created').length;
+  return created > 0
+    ? { ok: [`Diluluskan. ${created} perjanjian dijana dan penyewa diminta menandatangani.`, `Approved. ${created} agreement(s) generated and the renter asked to sign.`] }
+    : { ok: ['Pemandu diluluskan.', 'Driver approved.'] };
+}
+
+/** Authorised deletion of a driver's identity documents (the driver goes back to draft). */
+export async function deleteDriverDocumentsAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const actor = await admin();
+  if (!actor) return { error: FORBIDDEN };
+  const driverId = Uuid.safeParse(form.get('driver_id'));
+  if (!driverId.success) return { error: INVALID_INPUT };
+  const count = await deleteDriverDocuments(driverId.data, actor, 'admin_request');
+  refresh(driverId.data);
+  return { ok: [`${count} dokumen dipadam secara kekal.`, `${count} document(s) permanently deleted.`] };
+}

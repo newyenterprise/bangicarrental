@@ -1,15 +1,16 @@
 import 'server-only';
 import { computeBookingState, type BookingState } from '@/lib/booking-state';
+import { listBookingDrivers } from '@/lib/drivers';
 import { createServiceClient } from '@/lib/supabase/server';
 import { parseRange } from '@/lib/types';
 import type {
   Agreement,
   AuditEntry,
   Booking,
+  BookingDriver,
   BookingRequest,
   DepositTransaction,
   DocumentRow,
-  Driver,
   Handover,
   Payment,
   Refund,
@@ -98,7 +99,9 @@ export type BookingBundle = {
   booking: Booking;
   model: VehicleModel | null;
   vehicle: Vehicle | null;
-  drivers: Driver[];
+  /** The drivers linked to the booking, main driver first. */
+  drivers: BookingDriver[];
+  /** The linked drivers' documents that have not been deleted. */
   documents: DocumentRow[];
   agreements: Agreement[];
   currentAgreement: Agreement | null;
@@ -117,11 +120,10 @@ export async function loadBooking(id: string): Promise<BookingBundle | null> {
   const { data: booking } = await db.from('bookings').select('*').eq('id', id).maybeSingle();
   if (!booking) return null;
   const by = (table: string) => db.from(table).select('*').eq('booking_id', id);
-  const [model, vehicle, drivers, documents, agreements, payments, refunds, requests, handovers, photos, deposits, auditRows] = await Promise.all([
+  const [model, vehicle, driverRows, agreements, payments, refunds, requests, handovers, photos, deposits, auditRows] = await Promise.all([
     db.from('vehicle_models').select('*').eq('id', booking.model_id).maybeSingle(),
     db.from('vehicles').select('*').eq('id', booking.vehicle_id).maybeSingle(),
-    by('drivers').order('is_primary', { ascending: false }).order('created_at'),
-    by('documents').neq('status', 'deleted').order('created_at', { ascending: false }),
+    listBookingDrivers(id),
     by('agreements').order('version', { ascending: false }),
     by('payments').order('created_at', { ascending: false }),
     by('refunds').order('created_at', { ascending: false }),
@@ -133,8 +135,11 @@ export async function loadBooking(id: string): Promise<BookingBundle | null> {
   ]);
   const agreementRows = (agreements.data ?? []) as Agreement[];
   const currentAgreement = agreementRows.find((a) => a.status !== 'superseded') ?? null;
-  const driverRows = (drivers.data ?? []) as Driver[];
-  const documentRows = (documents.data ?? []) as DocumentRow[];
+  // Documents belong to the driver, not the booking.
+  const { data: documents } = driverRows.length
+    ? await db.from('documents').select('*').in('driver_id', driverRows.map((d) => d.id)).neq('status', 'deleted').order('created_at', { ascending: false })
+    : { data: [] };
+  const documentRows = (documents ?? []) as DocumentRow[];
   return {
     booking: booking as Booking,
     model: (model.data as VehicleModel) ?? null,

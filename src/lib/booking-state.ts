@@ -1,3 +1,4 @@
+import { klDateKey } from './time';
 import type { Agreement, Booking, DocumentKind, DocumentRow, Driver } from './types';
 
 export const REQUIRED_DOCUMENTS: DocumentKind[] = ['identity', 'licence'];
@@ -10,6 +11,7 @@ export type NextAction =
   | 'upload'
   | 'correct'
   | 'review'
+  | 'licence'
   | 'agreement_pending'
   | 'sign'
   | 'ready'
@@ -21,12 +23,14 @@ export type BookingState = {
   /** The driver the next action is about, when there is one. */
   driverId: string | null;
   driversComplete: boolean;
+  /** Every linked driver is approved and their licence is valid on the return date. */
   allApproved: boolean;
   agreementSigned: boolean;
   /** Payment confirmed + every driver approved + current agreement signed. */
   readyForPickup: boolean;
 };
 
+/** The account holder's own driver also gives an address; other drivers do not need one. */
 export function driverDetailsComplete(driver: Driver): boolean {
   const base =
     driver.full_name.trim() !== '' &&
@@ -35,7 +39,20 @@ export function driverDetailsComplete(driver: Driver): boolean {
     !!driver.licence_expiry &&
     !!driver.date_of_birth &&
     driver.phone.trim() !== '';
-  return driver.is_primary ? base && driver.address.trim() !== '' : base;
+  return driver.is_self ? base && driver.address.trim() !== '' : base;
+}
+
+/**
+ * The licence is still valid on the day the car is returned (Kuala Lumpur date),
+ * the same rule as booking_drivers_ready() in the database.
+ */
+export function licenceCovers(driver: Pick<Driver, 'licence_expiry'>, endsAt: string): boolean {
+  return !!driver.licence_expiry && driver.licence_expiry >= klDateKey(endsAt);
+}
+
+/** At least one driver, each approved and licensed until the return. */
+export function driversReady(booking: Pick<Booking, 'ends_at'>, drivers: Driver[]): boolean {
+  return drivers.length > 0 && drivers.every((d) => d.status === 'approved' && licenceCovers(d, booking.ends_at));
 }
 
 export function missingDocuments(driverId: string, documents: DocumentRow[]): DocumentKind[] {
@@ -53,13 +70,14 @@ export function isPaid(booking: Pick<Booking, 'payment_status'>): boolean {
  */
 export function computeBookingState(input: {
   booking: Booking;
+  /** The drivers linked to the booking. */
   drivers: Driver[];
   documents: DocumentRow[];
   /** The current (pending or signed) agreement, if any. */
   agreement: Pick<Agreement, 'status'> | null;
 }): BookingState {
   const { booking, drivers, documents, agreement } = input;
-  const allApproved = drivers.length > 0 && drivers.every((d) => d.status === 'approved');
+  const allApproved = driversReady(booking, drivers);
   const driversComplete =
     drivers.length > 0 && drivers.every((d) => driverDetailsComplete(d) && missingDocuments(d.id, documents).length === 0);
   const agreementSigned = agreement?.status === 'signed';
@@ -80,6 +98,10 @@ export function computeBookingState(input: {
   if (needsDetails) return { ...base, next: 'details', driverId: needsDetails.id };
   // details are complete but documents are missing or the driver was never submitted
   if (drafts[0]) return { ...base, next: 'upload', driverId: drafts[0].id };
+
+  // An approved driver whose licence runs out before the return: renew it or choose another driver.
+  const shortLicence = drivers.find((d) => d.status === 'approved' && !licenceCovers(d, booking.ends_at));
+  if (shortLicence) return { ...base, next: 'licence', driverId: shortLicence.id };
 
   if (!allApproved) return { ...base, next: 'review' };
   if (!agreement) return { ...base, next: 'agreement_pending' };

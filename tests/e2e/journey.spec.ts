@@ -7,7 +7,9 @@ import { businessSerenaId, expectNoHorizontalOverflow, serviceClient, setLanguag
  * The whole post-payment journey, through the real pages:
  * renter submits a licence -> admin requests a correction -> renter resubmits
  * -> admin approves -> renter signs -> both download the same signed PDF ->
- * admin records deposit, pickup and return.
+ * admin records deposit, pickup and return. Then the same renter books again:
+ * the approved driver is reused, and editing that driver withdraws the approval
+ * from every upcoming booking at once.
  *
  * The rental payment itself is simulated by calling the same database function
  * the Stripe webhook calls. All records use *@example.test and are removed afterwards.
@@ -21,6 +23,12 @@ test.describe('renter and admin journey', () => {
 
   let db: SupabaseClient;
   let bookingId = '';
+  let driverId = '';
+  let renterId = '';
+  let month = 0;
+  let renter: Page;
+  let admin: Page;
+  const bookingIds: string[] = [];
   let reference = '';
   let renterEmail = '';
   let adminEmail = '';
@@ -51,38 +59,59 @@ test.describe('renter and admin journey', () => {
       await db.from('agreement_templates').update({ status: 'published' }).in('id', publishedForTest);
     }
 
+    month = tag === 'phone' ? 3 : 5; // keep the two projects on different dates
+    // A guest booking, paid before the renter has an account: claiming it gives the driver to the account.
+    ({ id: bookingId, reference } = await paidBooking(1, null));
+  });
+
+  /** A booking of the business Serena on days `day`..`day + 2` of the test month, paid through the database function the webhook calls. */
+  async function paidBooking(day: number, renter: string | null): Promise<{ id: string; reference: string }> {
     const vehicleId = await businessSerenaId();
-    const month = tag === 'phone' ? 3 : 5; // keep the two projects on different dates
-    const start = new Date(Date.UTC(2033, month, 1, 2)).toISOString();
-    const end = new Date(Date.UTC(2033, month, 3, 2)).toISOString();
+    const start = new Date(Date.UTC(2033, month, day, 2)).toISOString();
+    const end = new Date(Date.UTC(2033, month, day + 2, 2)).toISOString();
     const { data: hold, error } = await db.rpc('create_vehicle_hold', {
       p_vehicle_id: vehicleId, p_starts_at: start, p_ends_at: end,
-      p_name: 'Aina Binti Ali', p_email: renterEmail, p_phone: '012-345 6789', p_locale: 'ms', p_renter_id: null,
+      p_name: 'Aina Binti Ali', p_email: renterEmail, p_phone: '012-345 6789', p_locale: 'ms', p_renter_id: renter,
     });
     if (error) throw new Error(`Could not create the test booking: ${error.message}`);
-    bookingId = hold.booking_id;
-    reference = hold.reference;
+    bookingIds.push(hold.booking_id);
     const paid = await db.rpc('record_payment_success', {
-      p_booking_id: bookingId, p_checkout_session_id: `cs_test_e2e_${bookingId}`, p_payment_intent_id: `pi_e2e_${bookingId}`, p_amount_sen: 70000,
+      p_booking_id: hold.booking_id, p_checkout_session_id: `cs_test_e2e_${hold.booking_id}`, p_payment_intent_id: `pi_e2e_${hold.booking_id}`, p_amount_sen: 70000,
     });
     expect(paid.data).toBe('paid');
-  });
+    return { id: hold.booking_id, reference: hold.reference };
+  }
+
+  /** Reads the agreement, ticks the box, draws a signature and signs. */
+  async function signAgreement(page: Page, url: string): Promise<void> {
+    await page.goto(`${url}/agreement`);
+    await page.locator('input[name="accept"]').check();
+    const pad = page.getByTestId('signature-pad');
+    await pad.scrollIntoViewIfNeeded();
+    const rect = (await pad.boundingBox())!;
+    await page.mouse.move(rect.x + 20, rect.y + rect.height / 2);
+    await page.mouse.down();
+    for (let i = 1; i <= 12; i += 1) await page.mouse.move(rect.x + 20 + i * 12, rect.y + rect.height / 2 + (i % 2 ? -18 : 18), { steps: 3 });
+    await page.mouse.up();
+    await page.getByRole('button', { name: 'Tandatangan perjanjian' }).click();
+    await expect(page.getByTestId('agreement-signed')).toBeVisible({ timeout: 45_000 });
+  }
 
   test.afterAll(async () => {
     if (!db) return;
-    if (bookingId) {
-      for (const bucket of ['renter-documents', 'agreements', 'handover-photos']) {
-        const walk = async (prefix: string) => {
-          const { data } = await db.storage.from(bucket).list(prefix, { limit: 100 });
-          for (const entry of data ?? []) {
-            if (entry.id === null) await walk(`${prefix}/${entry.name}`);
-            else await db.storage.from(bucket).remove([`${prefix}/${entry.name}`]);
-          }
-        };
-        await walk(bookingId);
+    const walk = async (bucket: string, prefix: string) => {
+      const { data } = await db.storage.from(bucket).list(prefix, { limit: 100 });
+      for (const entry of data ?? []) {
+        if (entry.id === null) await walk(bucket, `${prefix}/${entry.name}`);
+        else await db.storage.from(bucket).remove([`${prefix}/${entry.name}`]);
       }
-      await db.from('bookings').delete().eq('id', bookingId);
+    };
+    for (const id of bookingIds) {
+      for (const bucket of ['agreements', 'handover-photos']) await walk(bucket, id);
     }
+    // Identity documents are stored under the account that owns the driver.
+    for (const id of new Set(userIds)) await walk('renter-documents', id);
+    if (bookingIds.length) await db.from('bookings').delete().in('id', bookingIds);
     if (publishedForTest.length) await db.from('agreement_templates').update({ status: 'draft', published_at: null, published_by: null }).in('id', publishedForTest);
     for (const id of new Set(userIds)) await db.auth.admin.deleteUser(id);
   });
@@ -92,7 +121,8 @@ test.describe('renter and admin journey', () => {
     const bookingUrl = `/bookings/${bookingId}`;
 
     // --- Renter: sees the booking, completes details, uploads documents, submits ---
-    const renter = await newPage(browser, renterEmail);
+    renter = await newPage(browser, renterEmail);
+    renterId = userIds[userIds.length - 1];
     await renter.goto('/bookings');
     await expect(renter.getByText(reference)).toBeVisible();
     await renter.goto(bookingUrl);
@@ -101,9 +131,15 @@ test.describe('renter and admin journey', () => {
     await expect(renter.getByTestId('deposit-amount')).toHaveText('RM500');
     await expectNoHorizontalOverflow(renter, 'renter booking (ms)');
 
-    const { data: driver } = await db.from('drivers').select('id').eq('booking_id', bookingId).single();
-    const driverUrl = `${bookingUrl}/drivers/${driver!.id}`;
-    await renter.goto(driverUrl);
+    // The booking's main driver now belongs to the renter's account and is the renter themselves.
+    const { data: link } = await db.from('booking_drivers').select('driver_id').eq('booking_id', bookingId).eq('is_primary', true).single();
+    driverId = link!.driver_id;
+    const driver = { id: driverId };
+    await expect.poll(async () => (await db.from('drivers').select('owner_id, is_self').eq('id', driverId).single()).data).toEqual({ owner_id: renterId, is_self: true });
+    const driverUrl = `/account/drivers/${driverId}?booking=${bookingId}`;
+    // Old links to the booking's driver page open the driver on the account.
+    await renter.goto(`${bookingUrl}/drivers/${driverId}`);
+    await expect(renter).toHaveURL(new RegExp(`/account/drivers/${driverId}\\?booking=${bookingId}`));
     await renter.locator('#id_number').fill('900101-10-1234');
     await renter.locator('#date_of_birth').fill('1990-01-01');
     await renter.locator('#address').fill('1 Jalan Contoh, 43650 Bandar Baru Bangi');
@@ -121,19 +157,29 @@ test.describe('renter and admin journey', () => {
     await renter.reload();
     await renter.getByRole('button', { name: 'Hantar untuk semakan' }).click();
     await expect.poll(async () => (await db.from('drivers').select('status').eq('id', driver!.id).single()).data?.status).toBe('submitted');
-    await renter.goto(bookingUrl);
+    // Submitting from a booking goes back to that booking.
+    await expect(renter).toHaveURL(new RegExp(`${bookingUrl}$`));
     await expect(renter.getByTestId('next-review')).toBeVisible();
 
-    // --- Admin: asks for a correction with a reason the renter can see ---
-    const admin = await newPage(browser, adminEmail);
+    // --- Admin: finds the driver once in the review queue, asks for a correction the renter can see ---
+    admin = await newPage(browser, adminEmail);
     await db.from('profiles').update({ role: 'admin' }).eq('id', userIds[userIds.length - 1]);
     const adminUrl = `/admin/bookings/${bookingId}`;
+    const reviewUrl = `/admin/review/${driverId}`;
     await admin.goto('/admin');
     await expect(admin).toHaveURL(/\/admin$/);
     await expectNoHorizontalOverflow(admin, 'admin today (ms)');
+    await admin.goto('/admin/review');
+    await expect(admin.locator(`a[href="${reviewUrl}"]`)).toHaveCount(1);
+    await expect(admin.locator(`a[href="${reviewUrl}"]`)).toContainText(renterEmail);
+    await expect(admin.locator(`a[href="${reviewUrl}"]`)).toContainText(reference);
+    // The booking page shows the driver's status and links to the review; it has no decision form of its own.
     await admin.goto(adminUrl);
+    await expect(admin.locator('#verification').locator(`a[href="${reviewUrl}"]`)).toContainText('Aina Binti Ali');
+    await expect(admin.locator('#verification').getByRole('button', { name: 'Luluskan pemandu' })).toHaveCount(0);
+    await admin.goto(reviewUrl);
     const verification = admin.locator('#verification');
-    await expect(verification.getByText('Aina Binti Ali').first()).toBeVisible();
+    await expect(verification.getByText(renterEmail)).toBeVisible();
     await verification.getByText('Minta pembetulan').click();
     await verification.getByLabel(/Apa yang perlu dibetulkan/).fill('Gambar lesen kabur. Sila ambil semula.');
     await verification.getByRole('button', { name: 'Hantar permintaan' }).click();
@@ -152,7 +198,7 @@ test.describe('renter and admin journey', () => {
     await expect.poll(async () => (await db.from('drivers').select('status').eq('id', driver!.id).single()).data?.status).toBe('submitted');
 
     // --- Admin: opens a document privately, then approves ---
-    await admin.goto(adminUrl);
+    await admin.goto(reviewUrl);
     const { data: docs } = await db.from('documents').select('id').eq('driver_id', driver!.id).eq('status', 'active');
     const adminDoc = await admin.request.get(`/api/documents/${docs![0].id}`);
     expect(adminDoc.status()).toBe(200);
@@ -179,16 +225,7 @@ test.describe('renter and admin journey', () => {
     await expectNoHorizontalOverflow(renter, 'agreement (en)');
     await setLanguage(renter, 'ms');
 
-    await renter.locator('input[name="accept"]').check();
-    const pad = renter.getByTestId('signature-pad');
-    await pad.scrollIntoViewIfNeeded();
-    const rect = (await pad.boundingBox())!;
-    await renter.mouse.move(rect.x + 20, rect.y + rect.height / 2);
-    await renter.mouse.down();
-    for (let i = 1; i <= 12; i += 1) await renter.mouse.move(rect.x + 20 + i * 12, rect.y + rect.height / 2 + (i % 2 ? -18 : 18), { steps: 3 });
-    await renter.mouse.up();
-    await renter.getByRole('button', { name: 'Tandatangan perjanjian' }).click();
-    await expect(renter.getByTestId('agreement-signed')).toBeVisible({ timeout: 45_000 });
+    await signAgreement(renter, bookingUrl);
 
     const { data: agreement } = await db.from('agreements').select('id, status, signer_email, signed_at, pdf_path').eq('booking_id', bookingId).single();
     expect(agreement).toMatchObject({ status: 'signed', signer_email: renterEmail });
@@ -270,8 +307,15 @@ test.describe('renter and admin journey', () => {
     for (const row of [...ledger!, ...handovers!]) expect(row.recorded_by).toBe(adminId);
     const { data: auditRows } = await db.from('audit_log').select('action').eq('booking_id', bookingId);
     const actions = new Set(auditRows!.map((a) => a.action));
-    for (const action of ['document.uploaded', 'driver.submitted', 'driver.correction_requested', 'driver.approved', 'agreement.generated', 'agreement.signed', 'document.viewed', 'agreement.downloaded', 'handover.pickup', 'handover.return', 'deposit.collected', 'deposit.returned']) {
+    for (const action of ['agreement.generated', 'agreement.signed', 'agreement.downloaded', 'handover.pickup', 'handover.return', 'deposit.collected', 'deposit.returned']) {
       expect(actions, `audit entry ${action}`).toContain(action);
+    }
+    // The driver and their documents belong to the account, so their entries name the driver or document.
+    const { data: allDocs } = await db.from('documents').select('id').eq('driver_id', driverId);
+    const { data: driverAudit } = await db.from('audit_log').select('action').in('entity_id', [driverId, ...allDocs!.map((x) => x.id)]);
+    const driverActions = new Set(driverAudit!.map((a) => a.action));
+    for (const action of ['document.uploaded', 'driver.submitted', 'driver.correction_requested', 'driver.approved', 'document.viewed']) {
+      expect(driverActions, `audit entry ${action}`).toContain(action);
     }
 
     // --- Other admin screens and the finished renter view fit the screen in both languages ---
@@ -290,5 +334,54 @@ test.describe('renter and admin journey', () => {
     await expectNoHorizontalOverflow(renter, 'renter booking (en)');
     await renter.goto('/bookings');
     await expectNoHorizontalOverflow(renter, 'my bookings (en)');
+  });
+
+  test('a second booking reuses the approved driver and goes straight to signing', async () => {
+    test.setTimeout(120_000);
+    const { data: before } = await db.from('drivers').select('id', { count: 'exact' }).eq('owner_id', renterId);
+    const second = await paidBooking(10, renterId);
+    const url = `/bookings/${second.id}`;
+    await renter.goto('/bookings');
+    await setLanguage(renter, 'ms'); // the first journey ended in English
+
+    // The same account driver is linked: no new driver, no new review.
+    const { data: links } = await db.from('booking_drivers').select('driver_id, is_primary').eq('booking_id', second.id);
+    expect(links).toEqual([{ driver_id: driverId, is_primary: true }]);
+    expect((await db.from('drivers').select('id', { count: 'exact' }).eq('owner_id', renterId)).data).toHaveLength(before!.length);
+    expect((await db.from('drivers').select('status').eq('id', driverId).single()).data?.status).toBe('approved');
+
+    await renter.goto(url);
+    await expect(renter.getByTestId('next-sign')).toBeVisible();
+    await expect(renter.getByTestId(`booking-driver-${driverId}`)).toContainText('Diluluskan');
+    await signAgreement(renter, url);
+    await renter.goto(url);
+    await expect(renter.getByTestId('next-ready')).toBeVisible();
+  });
+
+  test('editing an approved driver who is on two upcoming bookings withdraws the approval, and neither booking is ready for pickup', async () => {
+    test.setTimeout(120_000);
+    const [second] = bookingIds.slice(1);
+    const third = await paidBooking(20, renterId);
+    await renter.goto(`/bookings/${third.id}`);
+    await expect(renter.getByTestId('next-sign')).toBeVisible();
+
+    // The renter changes the approved driver's phone number on the account.
+    await renter.goto(`/account/drivers/${driverId}`);
+    await expect(renter.getByTestId('approved-note')).toBeVisible();
+    await renter.locator('#phone').fill('013-999 8888');
+    await renter.getByRole('button', { name: 'Simpan butiran' }).click();
+    await expect(renter.getByText('Butiran disimpan.')).toBeVisible();
+    await expect.poll(async () => (await db.from('drivers').select('status').eq('id', driverId).single()).data?.status).toBe('draft');
+
+    for (const id of [second, third.id]) {
+      await renter.goto(`/bookings/${id}`);
+      await expect(renter.getByTestId('next-upload')).toBeVisible();
+      await expect(renter.getByText('Sedia untuk diambil')).toHaveCount(0);
+      await admin.goto(`/admin/bookings/${id}`);
+      await expect(admin.locator('#status').getByText('Sedia untuk diambil')).toHaveCount(0);
+      await expect(admin.locator('#handover').getByRole('button', { name: 'Rekod ambil kereta' })).toHaveCount(0);
+    }
+    const { data: audit } = await db.from('audit_log').select('action').eq('entity_id', driverId).eq('action', 'driver.approval_withdrawn');
+    expect(audit).toHaveLength(1);
   });
 });

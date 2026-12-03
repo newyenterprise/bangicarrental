@@ -4,12 +4,14 @@ import { notFound } from 'next/navigation';
 import { SiteHeader } from '@/components/SiteChrome';
 import { ensureAgreementCurrent } from '@/lib/agreements';
 import { requireUser } from '@/lib/auth';
+import { driversReady } from '@/lib/booking-state';
+import { listBookingDrivers } from '@/lib/drivers';
 import { fmt } from '@/lib/i18n/config';
 import { getI18n } from '@/lib/i18n/server';
 import { UUID } from '@/lib/renter/data';
 import { createUserClient } from '@/lib/supabase/server';
 import { formatDateTime } from '@/lib/time';
-import type { Agreement, Booking, Driver } from '@/lib/types';
+import type { Agreement, Booking } from '@/lib/types';
 import { SignForm } from './SignForm';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -58,13 +60,12 @@ export default async function AgreementPage({ params }: PageProps<'/bookings/[id
 
   const loadAgreements = async () =>
     ((await supabase.from('agreements').select('*').eq('booking_id', id).order('version', { ascending: false })).data ?? []) as Agreement[];
-  const { data: driverRows } = await supabase.from('drivers').select('*').eq('booking_id', id).order('is_primary', { ascending: false });
-  const drivers = (driverRows ?? []) as Driver[];
+  // Ownership is established above; the linked drivers are read with the service role.
+  const drivers = await listBookingDrivers(id);
 
   let agreements = await loadAgreements();
   let agreement = agreements.find((a) => a.status !== 'superseded') ?? null;
-  const allApproved = drivers.length > 0 && drivers.every((x) => x.status === 'approved');
-  if (!agreement && allApproved && booking.status === 'confirmed') {
+  if (!agreement && driversReady(booking, drivers) && booking.status === 'confirmed') {
     // Generated lazily in case it was not created at approval time (for example no template was published yet).
     await ensureAgreementCurrent(id);
     agreements = await loadAgreements();

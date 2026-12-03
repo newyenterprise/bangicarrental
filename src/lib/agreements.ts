@@ -2,6 +2,8 @@ import 'server-only';
 import { createHash } from 'node:crypto';
 import { audit } from './audit';
 import type { SessionUser } from './auth';
+import { driversReady } from './booking-state';
+import { listBookingDrivers } from './drivers';
 import { enqueueEmail } from './email/outbox';
 import type { Locale } from './i18n/config';
 import { formatRM } from './money';
@@ -10,7 +12,7 @@ import { getSettings, localized } from './settings';
 import { BUCKETS, uploadPrivate } from './storage';
 import { createServiceClient } from './supabase/server';
 import { formatDateTime } from './time';
-import type { Agreement, AgreementTemplate, Booking, Driver, Vehicle, VehicleModel } from './types';
+import type { Agreement, AgreementTemplate, Booking, BookingDriver, Vehicle, VehicleModel } from './types';
 
 export const AGREEMENT_PLACEHOLDERS = [
   'company_name',
@@ -45,19 +47,19 @@ export async function getCurrentAgreement(bookingId: string): Promise<Agreement 
   return (data as Agreement) ?? null;
 }
 
-type Loaded = { booking: Booking; drivers: Driver[]; model: VehicleModel; vehicle: Vehicle };
+type Loaded = { booking: Booking; drivers: BookingDriver[]; model: VehicleModel; vehicle: Vehicle };
 
 async function load(bookingId: string): Promise<Loaded | null> {
   const db = createServiceClient();
   const { data: booking } = await db.from('bookings').select('*').eq('id', bookingId).maybeSingle();
   if (!booking) return null;
-  const [{ data: drivers }, { data: model }, { data: vehicle }] = await Promise.all([
-    db.from('drivers').select('*').eq('booking_id', bookingId).order('is_primary', { ascending: false }).order('created_at'),
+  const [drivers, { data: model }, { data: vehicle }] = await Promise.all([
+    listBookingDrivers(bookingId),
     db.from('vehicle_models').select('*').eq('id', booking.model_id).single(),
     db.from('vehicles').select('*').eq('id', booking.vehicle_id).single(),
   ]);
   if (!model || !vehicle) return null;
-  return { booking: booking as Booking, drivers: (drivers ?? []) as Driver[], model: model as VehicleModel, vehicle: vehicle as Vehicle };
+  return { booking: booking as Booking, drivers, model: model as VehicleModel, vehicle: vehicle as Vehicle };
 }
 
 /** Fingerprint of everything material to the agreement. A change means a fresh signature. */
@@ -84,8 +86,7 @@ export async function ensureAgreementCurrent(bookingId: string, actor: SessionUs
   const loaded = await load(bookingId);
   if (!loaded) return 'not_ready';
   const { booking, drivers, model, vehicle } = loaded;
-  const allApproved = drivers.length > 0 && drivers.every((d) => d.status === 'approved');
-  if (booking.status !== 'confirmed' || !allApproved) return 'not_ready';
+  if (booking.status !== 'confirmed' || !driversReady(booking, drivers)) return 'not_ready';
 
   const hash = detailsHash(loaded);
   const current = await getCurrentAgreement(bookingId);

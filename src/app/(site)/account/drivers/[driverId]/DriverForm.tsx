@@ -11,13 +11,14 @@ import { saveDriver, type DriverState, type DriverValues } from './actions';
 export function DriverForm({
   driverId,
   initial,
-  isPrimary,
+  needsAddress,
   editable,
   minExpiry,
 }: {
   driverId: string;
   initial: DriverValues;
-  isPrimary: boolean;
+  /** The account holder's own driver also gives an address. */
+  needsAddress: boolean;
   editable: boolean;
   minExpiry: string;
 }) {
@@ -57,7 +58,7 @@ export function DriverForm({
       {input('id_number', d.driver.idNumber, { autoComplete: 'off', autoCapitalize: 'characters', required: true })}
       {input('date_of_birth', d.driver.dob, { type: 'date', autoComplete: 'bday', required: true })}
       {input('phone', d.driver.phone, { type: 'tel', inputMode: 'tel', autoComplete: 'tel', required: true })}
-      {isPrimary && (
+      {needsAddress && (
         <div>
           <label className="field-label" htmlFor="address">{d.driver.address}</label>
           <textarea

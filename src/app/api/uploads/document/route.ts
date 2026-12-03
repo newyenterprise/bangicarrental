@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { audit } from '@/lib/audit';
-import { driverEditable, getOwnedDriver } from '@/lib/renter/data';
+import { driverEditable, driverOnActiveRental, getOwnedDriver } from '@/lib/drivers';
 import { BUCKETS, MAX_UPLOAD_BYTES, removeObjects, sniffFile, uploadPrivate } from '@/lib/storage';
 import { createServiceClient } from '@/lib/supabase/server';
 
@@ -11,7 +11,7 @@ const fail = (error: 'errFileType' | 'errFileSize' | 'errUpload', status: number
   NextResponse.json({ error }, { status, headers: { 'Cache-Control': 'no-store' } });
 
 /**
- * Identity / licence upload for a renter's own driver. The file is checked
+ * Identity / licence upload for a driver on the renter's own account. The file is checked
  * here (size and real file signature) and stored privately by the server;
  * the browser never talks to storage. Nothing about the file contents or
  * name is logged.
@@ -33,8 +33,8 @@ export async function POST(request: Request) {
 
   const owned = await getOwnedDriver(String(form.get('driver_id') ?? ''));
   if (!owned) return fail('errUpload', 404);
-  const { user, booking, driver } = owned;
-  if (!driverEditable(booking, driver)) return fail('errUpload', 409);
+  const { user, driver } = owned;
+  if (!driverEditable(driver, await driverOnActiveRental(driver.id))) return fail('errUpload', 409);
 
   if (file.size === 0) return fail('errFileType', 415);
   if (file.size > MAX_UPLOAD_BYTES) return fail('errFileSize', 413);
@@ -42,7 +42,7 @@ export async function POST(request: Request) {
   const type = sniffFile(bytes);
   if (!type) return fail('errFileType', 415);
 
-  const path = `${booking.id}/${driver.id}/${kind}-${randomUUID()}.${type.ext}`;
+  const path = `${driver.owner_id}/${driver.id}/${kind}-${randomUUID()}.${type.ext}`;
   const db = createServiceClient();
   try {
     await uploadPrivate(BUCKETS.documents, path, bytes, type.mime);
@@ -53,7 +53,7 @@ export async function POST(request: Request) {
   const { data: previous } = await db.from('documents').select('id, storage_path').eq('driver_id', driver.id).eq('kind', kind).eq('status', 'active');
   const { data: created, error } = await db
     .from('documents')
-    .insert({ booking_id: booking.id, driver_id: driver.id, kind, storage_path: path, mime_type: type.mime, size_bytes: bytes.length, uploaded_by: user.id })
+    .insert({ driver_id: driver.id, kind, storage_path: path, mime_type: type.mime, size_bytes: bytes.length, uploaded_by: user.id })
     .select('id, kind')
     .single();
   if (error || !created) {
@@ -65,6 +65,22 @@ export async function POST(request: Request) {
     await removeObjects(BUCKETS.documents, previous.map((p) => p.storage_path));
   }
 
-  await audit({ actor: user, action: 'document.uploaded', bookingId: booking.id, entityType: 'document', entityId: created.id, metadata: { kind, size_bytes: bytes.length, mime_type: type.mime } });
+  // A new document means what was checked has changed: an approval or a pending review is
+  // withdrawn, exactly as when the details are saved. updated_at moves either way, so a review
+  // page opened before this upload can no longer approve the driver.
+  const now = new Date().toISOString();
+  const { data: withdrawn } = await db
+    .from('drivers')
+    .update({ status: 'draft', updated_at: now })
+    .eq('id', driver.id)
+    .in('status', ['approved', 'submitted'])
+    .select('id');
+  if (withdrawn?.length) {
+    await audit({ actor: user, action: driver.status === 'approved' ? 'driver.approval_withdrawn' : 'driver.submission_withdrawn', entityType: 'driver', entityId: driver.id });
+  } else {
+    await db.from('drivers').update({ updated_at: now }).eq('id', driver.id);
+  }
+
+  await audit({ actor: user, action: 'document.uploaded', entityType: 'document', entityId: created.id, metadata: { kind, size_bytes: bytes.length, mime_type: type.mime } });
   return NextResponse.json({ ok: true, document: created }, { headers: { 'Cache-Control': 'no-store' } });
 }

@@ -3,8 +3,10 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { SiteHeader } from '@/components/SiteChrome';
 import { DriverStatusTag, StatusTags } from '@/components/renter/StatusTags';
+import { ensureAgreementCurrent, getCurrentAgreement } from '@/lib/agreements';
 import { requireUser } from '@/lib/auth';
-import { computeBookingState, type NextAction } from '@/lib/booking-state';
+import { computeBookingState, licenceCovers, type NextAction } from '@/lib/booking-state';
+import { MAX_BOOKING_DRIVERS, listAccountDrivers, listBookingDrivers } from '@/lib/drivers';
 import { fmt } from '@/lib/i18n/config';
 import { getI18n } from '@/lib/i18n/server';
 import type { Dict } from '@/lib/i18n/ms';
@@ -13,8 +15,9 @@ import { UUID } from '@/lib/renter/data';
 import { getSettings, localized } from '@/lib/settings';
 import { createServiceClient, createUserClient } from '@/lib/supabase/server';
 import { formatDate, formatDateTime, toKlLocal } from '@/lib/time';
-import type { Agreement, Booking, BookingRequest, DepositTransaction, DocumentRow, Driver, Payment, Refund } from '@/lib/types';
-import { addDriver, removeDriver } from './actions';
+import type { Agreement, Booking, BookingRequest, DepositTransaction, DocumentRow, Payment, Refund } from '@/lib/types';
+import { createDriver } from '@/app/(site)/account/drivers/actions';
+import { DriverPicker } from './DriverPicker';
 import { RequestForms } from './RequestForms';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -32,6 +35,7 @@ function nextCopy(d: Dict, next: NextAction): { title: string; body: string; cta
     case 'upload': return { title: n.uploadTitle, body: n.uploadBody, cta: n.uploadCta, tone: 'action' };
     case 'correct': return { title: n.correctTitle, body: n.correctBody, cta: n.correctCta, tone: 'alert' };
     case 'review': return { title: n.reviewTitle, body: n.reviewBody, tone: 'wait' };
+    case 'licence': return { title: n.licenceTitle, body: n.licenceBody, cta: n.licenceCta, tone: 'alert' };
     case 'agreement_pending': return { title: n.agreementPendingTitle, body: n.agreementPendingBody, tone: 'wait' };
     case 'sign': return { title: n.signTitle, body: n.signBody, cta: n.signCta, tone: 'action' };
     case 'ready': return { title: n.readyTitle, body: n.readyBody, cta: n.readyCta, tone: 'done' };
@@ -40,8 +44,9 @@ function nextCopy(d: Dict, next: NextAction): { title: string; body: string; cta
   }
 }
 
-export default async function BookingPage({ params }: PageProps<'/bookings/[id]'>) {
+export default async function BookingPage({ params, searchParams }: PageProps<'/bookings/[id]'>) {
   const { id } = await params;
+  const driversNotice = (await searchParams).drivers;
   if (!UUID.test(id)) notFound();
   const user = await requireUser(`/bookings/${id}`);
   const { locale, d } = await getI18n();
@@ -52,9 +57,10 @@ export default async function BookingPage({ params }: PageProps<'/bookings/[id]'
   if (!bookingRow || bookingRow.renter_id !== user.id) notFound();
   const booking = bookingRow as Booking & { vehicle_models: { name: string; seats: number; transmission: string } | null };
 
-  const [drivers, documents, agreements, payments, refunds, requests, deposits, settings] = await Promise.all([
-    supabase.from('drivers').select('*').eq('booking_id', id).order('is_primary', { ascending: false }).order('created_at').then((r) => (r.data ?? []) as Driver[]),
-    supabase.from('documents').select('*').eq('booking_id', id).eq('status', 'active').then((r) => (r.data ?? []) as DocumentRow[]),
+  // Drivers belong to the account and are linked to the booking; read now that ownership is established.
+  const [drivers, accountDrivers, agreements, payments, refunds, requests, deposits, settings] = await Promise.all([
+    listBookingDrivers(id),
+    listAccountDrivers(user.id),
     supabase.from('agreements').select('*').eq('booking_id', id).order('version', { ascending: false }).then((r) => (r.data ?? []) as Agreement[]),
     supabase.from('payments').select('*').eq('booking_id', id).eq('status', 'succeeded').order('paid_at').then((r) => (r.data ?? []) as Payment[]),
     supabase.from('refunds').select('*').eq('booking_id', id).order('created_at').then((r) => (r.data ?? []) as Refund[]),
@@ -62,13 +68,23 @@ export default async function BookingPage({ params }: PageProps<'/bookings/[id]'
     supabase.from('deposit_transactions').select('*').eq('booking_id', id).order('created_at').then((r) => (r.data ?? []) as DepositTransaction[]),
     getSettings(),
   ]);
+  const { data: documentRows } = drivers.length
+    ? await supabase.from('documents').select('*').in('driver_id', drivers.map((x) => x.id)).eq('status', 'active')
+    : { data: [] };
+  const documents = (documentRows ?? []) as DocumentRow[];
 
-  const agreement = agreements.find((a) => a.status !== 'superseded') ?? null;
-  const state = computeBookingState({ booking, drivers, documents, agreement });
+  let agreement = agreements.find((a) => a.status !== 'superseded') ?? null;
+  let state = computeBookingState({ booking, drivers, documents, agreement });
+  if (state.next === 'agreement_pending') {
+    // Every driver is approved (for example, reused from an earlier booking) but no agreement exists yet.
+    await ensureAgreementCurrent(id);
+    agreement = await getCurrentAgreement(id);
+    state = computeBookingState({ booking, drivers, documents, agreement });
+  }
   const copy = nextCopy(d, state.next);
   const base = `/bookings/${id}`;
   const ctaHref =
-    state.next === 'sign' ? `${base}/agreement` : state.next === 'ready' ? '#pickup' : state.driverId ? `${base}/drivers/${state.driverId}` : null;
+    state.next === 'sign' ? `${base}/agreement` : state.next === 'ready' ? '#pickup' : state.driverId ? `/account/drivers/${state.driverId}?booking=${id}` : null;
   const open = booking.status === 'confirmed' && booking.rental_status === 'not_started';
   const deadline = new Date(new Date(booking.starts_at).getTime() - settings.verification_deadline_hours * 3600_000);
   const paid = booking.payment_status === 'paid' || booking.payment_status === 'partially_refunded' || booking.payment_status === 'refunded';
@@ -202,43 +218,54 @@ export default async function BookingPage({ params }: PageProps<'/bookings/[id]'
         </section>
 
         {booking.status === 'confirmed' && (
-          <section className="card" aria-labelledby="drivers-title">
+          <section id="drivers" className="card scroll-mt-4" aria-labelledby="drivers-title">
             <h2 id="drivers-title" className="text-lg font-bold">{d.bookings.drivers}</h2>
+            {driversNotice === 'saved' && <p role="status" className="notice mt-2 text-sm font-semibold">{d.bookings.driversSaved}</p>}
+            {driversNotice === 'invalid' && <p role="alert" className="notice notice-danger mt-2 text-sm">{fmt(d.bookings.errDrivers, { max: MAX_BOOKING_DRIVERS })}</p>}
+            {driversNotice === 'closed' && <p role="alert" className="notice notice-danger mt-2 text-sm">{d.bookings.errDriversClosed}</p>}
             <ul className="mt-2 space-y-3">
               {drivers.map((driver) => {
-                const editable = open && (driver.status === 'draft' || driver.status === 'correction_requested');
+                const changeable = open && (driver.status === 'draft' || driver.status === 'correction_requested');
                 return (
-                  <li key={driver.id} className="rounded-xl border border-line-soft p-3">
+                  <li key={driver.id} className="rounded-xl border border-line-soft p-3" data-testid={`booking-driver-${driver.id}`}>
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <p>
                         <strong>{driver.full_name || (driver.is_primary ? d.bookings.primaryDriver : d.bookings.additionalDriver)}</strong>
                         <span className="block text-sm text-muted">{driver.is_primary ? d.bookings.primaryDriver : d.bookings.additionalDriver}</span>
                       </p>
-                      <DriverStatusTag status={driver.status} d={d} />
+                      <span className="flex flex-wrap gap-1.5">
+                        <DriverStatusTag status={driver.status} d={d} />
+                        {driver.status === 'approved' && !licenceCovers(driver, booking.ends_at) && <span className="tag tag-danger">{d.bookings.licenceShort}</span>}
+                      </span>
                     </div>
                     {driver.status === 'correction_requested' && driver.correction_reason && (
                       <p className="notice notice-danger mt-2 text-sm whitespace-pre-line">{driver.correction_reason}</p>
                     )}
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      <Link href={`${base}/drivers/${driver.id}`} className={`btn btn-sm ${editable ? '' : 'btn-secondary'}`}>
-                        {editable ? d.bookings.editDriver : d.bookings.viewDriver}
-                      </Link>
-                      {editable && !driver.is_primary && (
-                        <form action={removeDriver.bind(null, driver.id)}>
-                          <button type="submit" className="btn btn-sm btn-secondary">{d.bookings.removeDriver}</button>
-                        </form>
-                      )}
-                    </div>
+                    <Link href={`/account/drivers/${driver.id}?booking=${id}`} className={`btn btn-sm mt-3 ${changeable ? '' : 'btn-secondary'}`}>
+                      {changeable ? d.bookings.editDriver : d.bookings.viewDriver}
+                    </Link>
                   </li>
                 );
               })}
             </ul>
-            {open && drivers.length < 4 && (
-              <form action={addDriver.bind(null, id)} className="mt-4">
-                <button type="submit" className="btn btn-secondary w-full sm:w-auto">+ {d.bookings.addDriver}</button>
-                <p className="field-hint">{d.bookings.addDriverNote}</p>
-              </form>
+            {open && (
+              <>
+                {/* Only worth showing once the account has someone besides the renter to choose. */}
+                {accountDrivers.length > 1 && (
+                  <DriverPicker
+                    bookingId={id}
+                    max={MAX_BOOKING_DRIVERS}
+                    selected={drivers.map((x) => x.id)}
+                    drivers={accountDrivers.map((x) => ({ id: x.id, name: x.full_name, isSelf: x.is_self, status: x.status }))}
+                  />
+                )}
+                <form action={createDriver} className="mt-3">
+                  <input type="hidden" name="booking" value={id} />
+                  <button type="submit" className="btn-plain text-sm underline">+ {d.bookings.newDriver}</button>
+                </form>
+              </>
             )}
+            <Link href="/account/drivers" className="btn-plain mt-2 text-sm underline">{d.bookings.myDrivers}</Link>
           </section>
         )}
 

@@ -220,10 +220,16 @@ export type Booking = {
   updated_at: string;
 };
 
+/**
+ * A driver belongs to a renter's account (owner_id) and is checked once; bookings link
+ * drivers through booking_drivers. owner_id is null only for a guest booking's driver
+ * whose booking has not been claimed by an account yet.
+ */
 export type Driver = {
   id: string;
-  booking_id: string;
-  is_primary: boolean;
+  owner_id: string | null;
+  /** The account holder themselves: always on, and the main driver of, their own bookings. */
+  is_self: boolean;
   full_name: string;
   id_type: 'mykad' | 'passport';
   id_number: string;
@@ -237,14 +243,14 @@ export type Driver = {
   submitted_at: string | null;
   reviewed_at: string | null;
   created_at: string;
-  /** Account-level drivers (Task 7). Absent from rows read before that migration. */
-  owner_id?: string | null;
-  is_self?: boolean;
+  updated_at: string;
 };
+
+/** A driver as linked to one booking; is_primary comes from booking_drivers. */
+export type BookingDriver = Driver & { is_primary: boolean };
 
 export type DocumentRow = {
   id: string;
-  booking_id: string;
   driver_id: string;
   kind: DocumentKind;
   storage_path: string;
