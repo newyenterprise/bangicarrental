@@ -115,13 +115,13 @@ describe('listings', () => {
     ]);
   });
 
-  it('shows the host first name and the first photo as the cover, and hides cars of hidden models', async () => {
+  it('shows a community host\'s first name, the business\'s whole name and the first photo as the cover, and hides cars of hidden models', async () => {
     await db.query("insert into vehicle_photos (vehicle_id, storage_path, sort_order) values ($1, 'a/second.jpg', 2), ($1, 'a/first.jpg', 1)", [listedCar]);
     const r = await asUser(db, null, () =>
       db.query('select id, host_first_name, cover_photo_path from public_vehicles order by host_first_name'),
     );
     expect(r.rows).toEqual([
-      { id: serenaUnit, host_first_name: 'Bangi', cover_photo_path: null },
+      { id: serenaUnit, host_first_name: 'Bangi Car Rental', cover_photo_path: null },
       { id: listedCar, host_first_name: 'Test', cover_photo_path: 'a/first.jpg' },
     ]);
     await db.query("update vehicle_models set status = 'hidden' where id = $1", [serena]);
@@ -258,6 +258,19 @@ describe('listings', () => {
     expect(handoversA.rows).toEqual([]);
     const handoversB = await asUser(db, userB, () => db.query('select id from handovers where id = $1', [h.id]));
     expect(handoversB.rows).toEqual([{ id: h.id }]);
+  });
+
+  it('blocks a moved booking\'s car for the car\'s own preparation time, not its type\'s', async () => {
+    await db.query('update vehicles set prep_buffer_minutes = 45 where id = $1', [listedCar]);
+    const id = await addBooking(listedCar, 'BCR-MOVE02', 'confirmed', at(40), at(41));
+    await db.query('select public.move_booking($1, $2, $3, $4, $5)', [id, listedCar, at(42), at(43), admin]);
+    const period = await one<{ lower: Date; upper: Date }>('select lower(period) as lower, upper(period) as upper from occupancy where booking_id = $1', [id]);
+    expect(period.lower.toISOString()).toBe(at(42));
+    // The car type (Serena) keeps its 120 minutes; the car's own 45 minutes apply.
+    expect((await one<{ prep_buffer_minutes: number }>('select prep_buffer_minutes from vehicle_models where id = $1', [serena])).prep_buffer_minutes).toBe(120);
+    expect(period.upper.toISOString()).toBe(new Date(new Date(at(43)).getTime() + 45 * 60_000).toISOString());
+    await db.query('delete from bookings where id = $1', [id]);
+    await db.query('update vehicles set prep_buffer_minutes = 120 where id = $1', [listedCar]);
   });
 
   it('deletes a car\'s photos with the car and links host documents to vehicles', async () => {

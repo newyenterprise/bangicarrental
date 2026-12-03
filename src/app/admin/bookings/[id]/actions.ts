@@ -137,7 +137,7 @@ export async function decideRequestAction(_prev: FormState, form: FormData): Pro
     const start = request.requested_starts_at ? new Date(request.requested_starts_at) : null;
     const end = request.requested_ends_at ? new Date(request.requested_ends_at) : null;
     if (!start || !end) return { error: INVALID_INPUT, values };
-    const buffer = (bundle.model?.prep_buffer_minutes ?? 0) * 60_000;
+    const buffer = (bundle.vehicle?.prep_buffer_minutes ?? 0) * 60_000;
     const conflicts = await findConflicts(bundle.booking.vehicle_id, start, new Date(end.getTime() + buffer), id);
     if (conflicts.length) return { error: describeConflicts(conflicts, formatDateTime), values };
     const { error } = await db.rpc('move_booking', {
@@ -189,10 +189,10 @@ export async function moveBookingAction(_prev: FormState, form: FormData): Promi
   if (end <= start) return { error: dbError({ message: 'INVALID_PERIOD' }), values };
 
   const db = createServiceClient();
-  const { data: vehicle } = await db.from('vehicles').select('id, vehicle_models(prep_buffer_minutes)').eq('id', vehicleId.data).maybeSingle();
+  const { data: vehicle } = await db.from('vehicles').select('id, prep_buffer_minutes').eq('id', vehicleId.data).maybeSingle();
   if (!vehicle) return { error: dbError({ message: 'VEHICLE_NOT_FOUND' }), values };
-  const model = Array.isArray(vehicle.vehicle_models) ? vehicle.vehicle_models[0] : vehicle.vehicle_models;
-  const buffer = ((model as { prep_buffer_minutes?: number } | null)?.prep_buffer_minutes ?? 0) * 60_000;
+  // The car's own turnaround time, as move_booking uses.
+  const buffer = (vehicle.prep_buffer_minutes ?? 0) * 60_000;
   const conflicts = await findConflicts(vehicle.id, start, new Date(end.getTime() + buffer), id);
   if (conflicts.length) return { error: describeConflicts(conflicts, formatDateTime), values };
 

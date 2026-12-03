@@ -48,7 +48,9 @@ create unique index booking_drivers_one_primary on public.booking_drivers (booki
 -- ---------------------------------------------------------------------------
 -- Backfill. A driver belongs to the account that rented the booking; a booking
 -- not yet claimed by an account leaves its driver without an owner, readable by
--- admins only. Each owner's most recent primary driver becomes their own driver.
+-- admins only. Each owner's own driver is their most recent approved primary
+-- driver, or their most recent primary driver when none is approved, so a
+-- renter whose newest booking was never verified keeps the approved driver.
 -- ---------------------------------------------------------------------------
 update public.drivers d
   set owner_id = b.renter_id
@@ -66,7 +68,7 @@ update public.drivers
     select distinct on (owner_id) id
     from public.drivers
     where owner_id is not null and is_primary
-    order by owner_id, created_at desc, id desc
+    order by owner_id, (status = 'approved') desc, created_at desc, id desc
   );
 
 -- ---------------------------------------------------------------------------

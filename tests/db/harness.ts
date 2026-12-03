@@ -28,18 +28,37 @@ grant usage on schema public, auth to anon, authenticated, service_role;
 
 export const MIGRATIONS_DIR = join(process.cwd(), 'supabase', 'migrations');
 
-/** `skip` leaves out migration files (by name), to test what one of them does to an older database. */
-export async function createTestDb(options: { skip?: string[] } = {}) {
-  const db = new PGlite({ extensions: { btree_gist } });
-  await db.exec(SHIM);
+type MigrationOptions = {
+  /** Leaves out migration files (by name), to test what one of them does to an older database. */
+  skip?: string[];
+  /** Applies only the files whose name sorts before this prefix (for example '20261203'). */
+  before?: string;
+  /** Applies only the files whose name sorts at or after this prefix. */
+  from?: string;
+};
+
+/**
+ * Runs the migration files in name order. With `before`, it stops short of a
+ * migration so a test can insert rows as an older database had them; calling
+ * it again with the same value as `from` applies the rest.
+ */
+export async function applyMigrations(db: PGlite, options: MigrationOptions = {}) {
   for (const file of readdirSync(MIGRATIONS_DIR).sort()) {
     if (options.skip?.includes(file)) continue;
+    if (options.before !== undefined && file >= options.before) continue;
+    if (options.from !== undefined && file < options.from) continue;
     try {
       await db.exec(readFileSync(join(MIGRATIONS_DIR, file), 'utf8'));
     } catch (error) {
       throw new Error(`Migration ${file} failed: ${(error as Error).message}`);
     }
   }
+}
+
+export async function createTestDb(options: Omit<MigrationOptions, 'from'> = {}) {
+  const db = new PGlite({ extensions: { btree_gist } });
+  await db.exec(SHIM);
+  await applyMigrations(db, options);
   return db;
 }
 

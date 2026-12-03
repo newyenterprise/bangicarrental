@@ -36,7 +36,10 @@ alter table public.vehicles
   add column updated_at timestamptz not null default now();
 
 -- Every existing car belongs to the business and carries its model's price,
--- the settings' pickup details, and is listed while it was active.
+-- the settings' pickup details, and is listed while it was active and its car
+-- type was bookable. Before this release only cars of bookable types could be
+-- booked; a 'preview' type now only changes how a type with no cars is shown,
+-- so an active car under a preview type starts paused rather than going public.
 update public.vehicles v
 set host_id = (select id from public.hosts where is_business),
     daily_rate_sen = m.daily_rate_sen,
@@ -45,7 +48,7 @@ set host_id = (select id from public.hosts where is_business),
     area = s.pickup_area,
     pickup_instructions_ms = s.pickup_instructions_ms,
     pickup_instructions_en = s.pickup_instructions_en,
-    listing_status = case when v.active then 'listed' else 'paused' end
+    listing_status = case when v.active and m.status = 'bookable' then 'listed' else 'paused' end
 from public.vehicle_models m, public.app_settings s
 where m.id = v.model_id and s.id = 1;
 
