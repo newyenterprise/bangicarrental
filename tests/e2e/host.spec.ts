@@ -230,8 +230,9 @@ test.describe('host applications', () => {
     await host.waitForURL(/\/host\/cars\/[0-9a-f-]{36}$/);
     vehicleId = host.url().split('/').pop()!;
     await expect(host.getByTestId('car-status')).toContainText('Draf');
-    const { data: draft } = await db.from('vehicles').select('listing_status, active, daily_rate_sen, host_id, registration_no').eq('id', vehicleId).single();
-    expect(draft).toMatchObject({ listing_status: 'draft', active: false, daily_rate_sen: 15000, host_id: listerHostId, registration_no: registration });
+    // The car type chosen before the refusal is still the one saved.
+    const { data: draft } = await db.from('vehicles').select('listing_status, active, daily_rate_sen, host_id, registration_no, model_id').eq('id', vehicleId).single();
+    expect(draft).toMatchObject({ listing_status: 'draft', active: false, daily_rate_sen: 15000, host_id: listerHostId, registration_no: registration, model_id: modelId });
     await expectNoHorizontalOverflow(host, 'host car (ms)');
 
     // The checklist names what is missing and the car cannot be sent yet.
