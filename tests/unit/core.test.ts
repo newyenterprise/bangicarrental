@@ -290,7 +290,7 @@ describe('emails', () => {
     'payment_confirmed', 'payment_attention', 'correction_requested', 'agreement_ready', 'ready_for_pickup', 'request_outcome',
     'booking_cancelled', 'refund_issued', 'admin_booking_paid', 'admin_documents_review', 'admin_payment_attention',
     'admin_request_received', 'admin_agreement_signed', 'host_booking_paid', 'admin_booking_on_unlisted_car',
-    'admin_return_problem', 'admin_handover_refused',
+    'admin_return_problem', 'admin_handover_refused', 'refund_bank_details_needed', 'admin_refund_pending',
   ];
   const data = { driver: 'Aina', reason: 'Gambar lesen kabur', kind: 'cancellation', status: 'approved', response: 'OK', amount_sen: 20000 };
 
@@ -301,6 +301,28 @@ describe('emails', () => {
       expect(email.html + email.text, template).not.toMatch(/\{\w+\}|undefined/);
       expect(email.text.length, template).toBeGreaterThan(40);
     }
+  });
+
+  it.each(['ms', 'en'] as const)('asks the renter in %s for bank details for a refund by transfer, naming the amount and what it is for', (locale) => {
+    const email = renderEmail('refund_bank_details_needed', {
+      booking: booking(), modelName: 'Nissan Serena', settings, locale, data: { amount_sen: 20000, purpose: 'deposit' }, appUrl: 'https://x.test',
+    });
+    expect(email.subject).toContain(locale === 'ms' ? 'Butiran bank' : 'Bank details');
+    expect(email.text).toContain('RM200');
+    expect(email.text).toContain('deposit');
+    expect(email.html).toContain('https://x.test/account/bank');
+  });
+
+  it('tells the admin a refund is waiting for a bank transfer, with its amount, purpose and reason', () => {
+    const email = renderEmail('admin_refund_pending', {
+      booking: booking(), modelName: 'Nissan Serena', settings, locale: 'ms',
+      data: { amount_sen: 1200, purpose: 'service_fee', reason: 'Dibatalkan <awal>' }, appUrl: 'https://x.test',
+    });
+    expect(email.subject).toContain('Refund waiting for a bank transfer');
+    expect(email.text).toContain('RM12');
+    expect(email.text).toContain('Caj perkhidmatan / Service fee');
+    expect(email.html).toContain('Dibatalkan &lt;awal&gt;');
+    expect(email.html).toContain('https://x.test/admin/bookings/b1');
   });
 
   it("puts the host's note in the return-problem and cannot-hand-over alerts, escaped", () => {

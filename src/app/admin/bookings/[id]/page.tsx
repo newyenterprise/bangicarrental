@@ -13,6 +13,7 @@ import {
   DOCUMENT_KIND,
   DRIVER_STATUS,
   PAYMENT_STATUS,
+  REFUND_PURPOSE,
   REFUND_STATUS,
   RENTAL_STATUS,
   REQUEST_KIND,
@@ -23,6 +24,7 @@ import { isPaid, licenceCovers, missingDocuments } from '@/lib/booking-state';
 import { PICKUP_BLOCKER_MESSAGE, expiredPapers } from '@/lib/handover-rules';
 import { getLocale, pick } from '@/lib/i18n/server';
 import { formatRM } from '@/lib/money';
+import { refundable } from '@/lib/refunds';
 import { createServiceClient } from '@/lib/supabase/server';
 import { formatDate, formatDateTime, klDateKey, toKlLocal } from '@/lib/time';
 import type { Vehicle } from '@/lib/types';
@@ -54,7 +56,19 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
 
   const paidTotal = payments.filter((p) => p.status === 'succeeded').reduce((sum, p) => sum + p.amount_sen, 0);
   const refundCommitted = refunds.filter((r) => r.status !== 'failed').reduce((sum, r) => sum + r.amount_sen, 0);
-  const refundable = Math.max(0, paidTotal - refundCommitted);
+  const refundedAll = refunds.filter((r) => r.status === 'succeeded').reduce((sum, r) => sum + r.amount_sen, 0);
+  // Each part of the payment is refunded on its own, and never more in all than was received.
+  const left = refundable(booking, refunds, deposits);
+  const refundLeft = Math.min(left.rental + left.serviceFee + left.deposit, Math.max(0, paidTotal - refundCommitted));
+  const purposeOptions = (
+    [
+      ['rental', left.rental],
+      ['service_fee', left.serviceFee],
+      ['deposit', left.deposit],
+    ] as const
+  )
+    .filter(([, sen]) => sen > 0)
+    .map(([purpose, sen]) => ({ value: purpose, label: `${L(...REFUND_PURPOSE[purpose])} (${L('maks', 'max')} ${formatRM(sen)})` }));
   const collected = deposits.filter((d) => d.kind === 'collected').reduce((s, d) => s + d.amount_sen, 0);
   const deducted = deposits.filter((d) => d.kind === 'deduction').reduce((s, d) => s + d.amount_sen, 0);
   const returned = deposits.filter((d) => d.kind === 'returned').reduce((s, d) => s + d.amount_sen, 0);
@@ -184,8 +198,8 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
           )}
           <Row label={L('Jumlah bayaran', 'Total payment')}>{formatRM(booking.total_sen)}</Row>
           <Row label={L('Diterima', 'Received')}>{formatRM(paidTotal)}</Row>
-          <Row label={L('Dipulangkan', 'Refunded')}>{formatRM(booking.refunded_sen)}</Row>
-          <Row label={L('Diterima bersih', 'Net received')}>{formatRM(paidTotal - booking.refunded_sen)}</Row>
+          <Row label={L('Dipulangkan', 'Refunded')}>{formatRM(refundedAll)}</Row>
+          <Row label={L('Diterima bersih', 'Net received')}>{formatRM(paidTotal - refundedAll)}</Row>
         </dl>
         <p className="field-hint">{L('Jumlah diterima termasuk caj perkhidmatan dan deposit. Deposit dipegang untuk penyewa dan direkodkan di bahagian Deposit di bawah.', 'The amount received includes the service fee and the deposit. The deposit is held for the renter and recorded in the Deposit section below.')}</p>
 
@@ -234,8 +248,9 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
         {refunds.map((r) => (
           <div key={r.id} className="row-line text-sm">
             <span>
-              {formatDateTime(r.created_at, locale)}
+              {formatDateTime(r.created_at, locale)} · {L(...(REFUND_PURPOSE[r.purpose] ?? REFUND_PURPOSE.rental))}
               <span className="block text-muted">{r.reason}</span>
+              {r.transfer_reference && <span className="block text-xs text-muted">{L('Rujukan pindahan', 'Transfer reference')}: {r.transfer_reference}</span>}
               {r.provider_refund_id && <code className="block text-xs break-all text-muted">{r.provider_refund_id}</code>}
               {r.failure_reason && <span className="block text-danger">{r.failure_reason}</span>}
             </span>
@@ -246,17 +261,24 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
             </span>
           </div>
         ))}
-        {refundable > 0 && (
-          <Disclosure summary={`${L('Buat bayaran balik', 'Issue a refund')} (${L('baki', 'up to')} ${formatRM(refundable)})`} open={booking.payment_status === 'needs_attention'}>
+        {refundLeft > 0 && purposeOptions.length > 0 && (
+          <Disclosure summary={`${L('Buat bayaran balik', 'Issue a refund')} (${L('baki', 'up to')} ${formatRM(refundLeft)})`} open={booking.payment_status === 'needs_attention'}>
             <AdminForm
               action={refundAction}
               hidden={hidden('refund', { idempotency_key: crypto.randomUUID() })}
               danger
               submitLabel={L('Semak bayaran balik', 'Review refund')}
               confirm={L('Wang akan dipulangkan kepada pelanggan. Tindakan ini tidak boleh dibatalkan.', 'Money will be returned to the customer. This cannot be undone.')}
-              confirmFields={['amount', 'reason']}
+              confirmFields={['purpose', 'amount', 'reason']}
               fields={[
-                { name: 'amount', label: L('Jumlah bayaran balik (RM)', 'Refund amount (RM)'), required: true, inputMode: 'decimal', hint: `${L('Maksimum', 'Maximum')} ${formatRM(refundable)}` },
+                { name: 'purpose', label: L('Bayaran balik untuk', 'Refund of'), type: 'select', required: true, defaultValue: purposeOptions[0].value, options: purposeOptions },
+                {
+                  name: 'amount',
+                  label: L('Jumlah bayaran balik (RM)', 'Refund amount (RM)'),
+                  required: true,
+                  inputMode: 'decimal',
+                  hint: L('Tidak melebihi baki bahagian yang dipilih. Bayaran Billplz atau tunai dipulangkan melalui pindahan bank.', 'No more than what is left of the part chosen. A Billplz or cash payment is returned by bank transfer.'),
+                },
                 { name: 'reason', label: L('Sebab (dipaparkan kepada penyewa)', 'Reason (shown to the renter)'), type: 'textarea', required: true, rows: 2 },
               ]}
             />

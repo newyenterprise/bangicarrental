@@ -88,6 +88,13 @@ export const REFUND_STATUS: Record<string, Msg> = {
   failed: ['Gagal', 'Failed'],
 };
 
+/** What a refund returns: one part of the booking's payment. */
+export const REFUND_PURPOSE: Record<string, Msg> = {
+  rental: ['Sewa', 'Rental'],
+  service_fee: ['Caj perkhidmatan', 'Service fee'],
+  deposit: ['Deposit', 'Deposit'],
+};
+
 export const REQUEST_STATUS: Record<string, Msg> = {
   pending: ['Menunggu keputusan', 'Awaiting decision'],
   approved: ['Diluluskan', 'Approved'],

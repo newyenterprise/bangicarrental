@@ -2,7 +2,6 @@ import 'server-only';
 import Stripe from 'stripe';
 import { ensureAgreementCurrent } from './agreements';
 import { audit } from './audit';
-import type { SessionUser } from './auth';
 import { enqueueEmail } from './email/outbox';
 import { billplzBaseUrl, createBill, deleteBill, getBill, type BillplzBill } from './billplz';
 import { env, type PaymentProvider } from './env';
@@ -349,7 +348,7 @@ export async function handleStripeEvent(event: Stripe.Event): Promise<string> {
   return outcome;
 }
 
-function mapRefundStatus(status: string | null): 'pending' | 'succeeded' | 'failed' {
+export function mapRefundStatus(status: string | null): 'pending' | 'succeeded' | 'failed' {
   if (status === 'succeeded') return 'succeeded';
   if (status === 'failed' || status === 'canceled') return 'failed';
   return 'pending';
@@ -398,11 +397,16 @@ async function applyStripeRefund(refund: Stripe.Refund): Promise<string | null> 
   }
 
   await db.rpc('sync_refund_totals', { p_booking_id: row.booking_id });
-  if (status === 'succeeded') await notifyRefund(row.booking_id, row.id, row.amount_sen, row.reason);
+  if (status === 'succeeded') {
+    // A deposit refund also goes into the deposit ledger as returned (once; skipped for other purposes).
+    await db.rpc('record_deposit_refund', { p_refund_id: row.id, p_actor: null });
+    await notifyRefund(row.booking_id, row.id, row.amount_sen, row.reason);
+  }
   return row.booking_id;
 }
 
-async function notifyRefund(bookingId: string, refundId: string, amountSen: number, reason: string): Promise<void> {
+/** Tells the renter a refund reached them. Queued once per refund. */
+export async function notifyRefund(bookingId: string, refundId: string, amountSen: number, reason: string): Promise<void> {
   const { data: booking } = await createServiceClient().from('bookings').select('customer_email, locale').eq('id', bookingId).maybeSingle();
   if (!booking) return;
   await enqueueEmail({
@@ -413,66 +417,4 @@ async function notifyRefund(bookingId: string, refundId: string, amountSen: numb
     bookingId,
     data: { amount_sen: amountSen, reason },
   });
-}
-
-export type RefundResult = { ok: true; duplicate: boolean; status: string } | { ok: false; code: string };
-
-/**
- * Admin refund with an explicit amount and reason. The idempotency key comes
- * from the rendered form, so a double click or a retry returns the first
- * result, and the same key is passed to Stripe.
- */
-export async function issueRefund(input: {
-  bookingId: string;
-  amountSen: number;
-  reason: string;
-  idempotencyKey: string;
-  actor: SessionUser;
-}): Promise<RefundResult> {
-  const db = createServiceClient();
-  const { data, error } = await db.rpc('request_refund', {
-    p_booking_id: input.bookingId,
-    p_amount_sen: input.amountSen,
-    p_reason: input.reason,
-    p_idempotency_key: input.idempotencyKey,
-    p_actor: input.actor.id,
-  });
-  if (error) return { ok: false, code: error.message.match(/[A-Z_]{4,}/)?.[0] ?? 'FAILED' };
-  const request = data as { refund_id: string; duplicate: boolean; status: string; provider?: string; payment_intent_id?: string | null };
-  if (request.duplicate) return { ok: true, duplicate: true, status: request.status };
-
-  if (request.provider !== 'stripe') {
-    // Paid offline or through Billplz (which has no refund API): the money is
-    // returned by the operator outside the app, and this records that it was.
-    await db.from('refunds').update({ status: 'succeeded', updated_at: new Date().toISOString() }).eq('id', request.refund_id);
-    await db.rpc('sync_refund_totals', { p_booking_id: input.bookingId });
-    await notifyRefund(input.bookingId, request.refund_id, input.amountSen, input.reason);
-    return { ok: true, duplicate: false, status: 'succeeded' };
-  }
-
-  try {
-    if (!request.payment_intent_id) throw new Error('missing payment intent');
-    const refund = await getStripe().refunds.create(
-      {
-        payment_intent: request.payment_intent_id,
-        amount: input.amountSen,
-        reason: 'requested_by_customer',
-        metadata: { refund_row_id: request.refund_id, booking_id: input.bookingId },
-      },
-      { idempotencyKey: `refund-${input.idempotencyKey}` },
-    );
-    const status = mapRefundStatus(refund.status);
-    await db
-      .from('refunds')
-      .update({ status, provider_refund_id: refund.id, failure_reason: refund.failure_reason ?? null, updated_at: new Date().toISOString() })
-      .eq('id', request.refund_id);
-    await db.rpc('sync_refund_totals', { p_booking_id: input.bookingId });
-    if (status === 'succeeded') await notifyRefund(input.bookingId, request.refund_id, input.amountSen, input.reason);
-    return { ok: true, duplicate: false, status };
-  } catch (err) {
-    const message = err instanceof Stripe.errors.StripeError ? (err.code ?? err.type) : 'refund_failed';
-    await db.from('refunds').update({ status: 'failed', failure_reason: message, updated_at: new Date().toISOString() }).eq('id', request.refund_id);
-    await audit({ actor: input.actor, action: 'refund.failed', bookingId: input.bookingId, entityType: 'refund', entityId: request.refund_id, metadata: { code: message } });
-    return { ok: false, code: 'PROVIDER_FAILED' };
-  }
 }

@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
 import type { Quote } from '@/lib/types';
-import { applyMigrations, createHost, createTestDb, createUser } from './harness';
+import { applyMigrations, asUser, createHost, createTestDb, createUser } from './harness';
 
 let db: PGlite;
 let serena: string;
@@ -190,6 +190,179 @@ describe('charging the total', () => {
       expect((await db.query('select 1 from deposit_transactions where booking_id = $1', [h.booking_id])).rows).toHaveLength(0);
     } finally {
       await db.query('update vehicles set deposit_sen = 20000 where id = $1', [listedCar]);
+    }
+  });
+});
+
+describe('refund purposes', () => {
+  let admin: string;
+  let renterA: string;
+  let renterB: string;
+  let paidBooking: string;
+  let oldPaidBooking: string;
+  let rentalRefundId: string;
+  let depositRefundId: string;
+
+  type RefundRequest = { refund_id: string; duplicate: boolean; status: string; provider?: string };
+  const refund = async (bookingId: string, purpose: string, amount: number, key = `key-${crypto.randomUUID()}`) =>
+    (
+      await one<{ r: RefundRequest }>('select public.request_booking_refund($1,$2,$3,$4,$5,$6) as r', [
+        bookingId, purpose, amount, 'Customer cancelled', key, admin,
+      ])
+    ).r;
+  // A Billplz payment of `amount`: the checkout row is made first, as the app does, then the payment confirmed.
+  const payByBillplz = async (bookingId: string, amount?: number) => {
+    const bill = `bill_${bookingId}`;
+    const { total_sen } = await one<{ total_sen: number }>('select total_sen from bookings where id = $1', [bookingId]);
+    await db.query("insert into payments (booking_id, provider, checkout_session_id, amount_sen, status) values ($1, 'billplz', $2, $3, 'open')", [bookingId, bill, total_sen]);
+    return (await one<{ r: string }>('select public.record_payment_success($1,$2,$3,$4) as r', [bookingId, bill, bill, amount ?? total_sen])).r;
+  };
+
+  beforeAll(async () => {
+    admin = await createUser(db, 'refund-admin@example.test', true);
+    renterA = await createUser(db, 'refund-renter-a@example.test');
+    renterB = await createUser(db, 'refund-renter-b@example.test');
+    // rental 24000, service fee 1200, deposit 20000, all paid online
+    paidBooking = (await hold(listedCar, at(22), at(24), 'paid@example.test')).booking_id;
+    expect(await payByBillplz(paidBooking)).toBe('paid');
+    // made before fees: the rental alone paid online, the deposit taken at pickup
+    oldPaidBooking = (await hold(listedCar, at(26), at(27), 'oldpaid@example.test')).booking_id;
+    await db.query(
+      'update bookings set total_sen = rental_total_sen, deposit_online = false, service_fee_sen = 0, service_fee_pct = 0 where id = $1',
+      [oldPaidBooking],
+    );
+    expect(await payByBillplz(oldPaidBooking)).toBe('paid');
+    await db.query(
+      `insert into renter_bank_details (user_id, bank_name, account_name, account_no)
+       values ($1, 'Maybank', 'Aina Test', '1234567890'), ($2, 'CIMB', 'Badrul Test', '9876543210')`,
+      [renterA, renterB],
+    );
+  });
+
+  it('caps each kind of refund at its own part of the payment', async () => {
+    // paidBooking: rental 24000, service fee 1200, deposit 20000, all paid online
+    await expect(refund(paidBooking, 'rental', 24001)).rejects.toThrow(/EXCEEDS_PAID/);
+    await expect(refund(paidBooking, 'service_fee', 1201)).rejects.toThrow(/EXCEEDS_PAID/);
+    await expect(refund(paidBooking, 'deposit', 20001)).rejects.toThrow(/EXCEEDS_PAID/);
+    await refund(paidBooking, 'deposit', 20000, 'k1');
+    await expect(refund(paidBooking, 'deposit', 1, 'k2')).rejects.toThrow(/EXCEEDS_PAID/);
+    depositRefundId = (await one<{ id: string }>("select id from refunds where idempotency_key = 'k1'")).id;
+  });
+
+  it('records the purpose and returns the first result for a repeated key', async () => {
+    const again = await refund(paidBooking, 'deposit', 20000, 'k1');
+    expect(again).toMatchObject({ refund_id: depositRefundId, duplicate: true, status: 'pending' });
+    expect(await one('select purpose, status from refunds where id = $1', [depositRefundId])).toEqual({ purpose: 'deposit', status: 'pending' });
+    await expect(refund(paidBooking, 'tip', 100)).rejects.toThrow(/INVALID_PURPOSE/);
+  });
+
+  it('returning the deposit does not mark the rental as refunded', async () => {
+    await db.query("select public.complete_manual_refund($1, 'TRX-1', $2)", [depositRefundId, admin]);
+    const b = await one('select payment_status, refunded_sen, deposit_status from bookings where id = $1', [paidBooking]);
+    expect(b).toEqual({ payment_status: 'paid', refunded_sen: 0, deposit_status: 'settled' });
+  });
+
+  it('records the returned deposit once, against the refund, with the transfer details on the refund', async () => {
+    const d = await db.query("select amount_sen, idempotency_key from deposit_transactions where booking_id = $1 and kind = 'returned'", [paidBooking]);
+    expect(d.rows).toEqual([{ amount_sen: 20000, idempotency_key: `deposit-refund:${depositRefundId}` }]);
+    const r = await one<{ status: string; transfer_reference: string; completed_by: string; done: boolean }>(
+      'select status, transfer_reference, completed_by, completed_at is not null as done from refunds where id = $1',
+      [depositRefundId],
+    );
+    expect(r).toEqual({ status: 'succeeded', transfer_reference: 'TRX-1', completed_by: admin, done: true });
+    expect(await one("select public.record_deposit_refund($1, $2) as r", [depositRefundId, admin])).toEqual({ r: 'duplicate' });
+  });
+
+  it('completes a manual refund once and needs a reference', async () => {
+    rentalRefundId = (await refund(paidBooking, 'rental', 24000)).refund_id;
+    await expect(db.query("select public.complete_manual_refund($1, '  ', $2)", [rentalRefundId, admin])).rejects.toThrow(/REFERENCE_REQUIRED/);
+    expect((await one("select public.complete_manual_refund($1, 'TRX-2', $2) as r", [rentalRefundId, admin])).r).toBe('completed');
+    expect((await one("select public.complete_manual_refund($1, 'TRX-2', $2) as r", [rentalRefundId, admin])).r).toBe('duplicate');
+    expect(await one('select payment_status, refunded_sen from bookings where id = $1', [paidBooking])).toEqual({
+      payment_status: 'partially_refunded',
+      refunded_sen: 24000,
+    });
+  });
+
+  it('marks the payment refunded once the rental and the service fee are both back', async () => {
+    const fee = (await refund(paidBooking, 'service_fee', 1200)).refund_id;
+    await db.query("select public.complete_manual_refund($1, 'TRX-3', $2)", [fee, admin]);
+    expect(await one('select payment_status, refunded_sen from bookings where id = $1', [paidBooking])).toEqual({
+      payment_status: 'refunded',
+      refunded_sen: 25200,
+    });
+  });
+
+  it('refuses a deposit refund on a booking whose deposit was taken at pickup', async () => {
+    await expect(refund(oldPaidBooking, 'deposit', 100)).rejects.toThrow(/NOT_ONLINE_DEPOSIT/);
+  });
+
+  it('caps a deposit refund at what is left after deductions', async () => {
+    const b = (await hold(listedCar, at(28), at(29), 'deducted@example.test')).booking_id;
+    expect(await payByBillplz(b)).toBe('paid');
+    await db.query("select public.record_deposit_transaction($1, 'deduction', 5000, null, 'Scratch on the door', 'deduct-1', $2)", [b, admin]);
+    await expect(refund(b, 'deposit', 15001)).rejects.toThrow(/EXCEEDS_PAID/);
+    const r = await refund(b, 'deposit', 15000);
+    await db.query("select public.complete_manual_refund($1, 'TRX-4', $2)", [r.refund_id, admin]);
+    expect(await one('select deposit_status from bookings where id = $1', [b])).toEqual({ deposit_status: 'settled' });
+  });
+
+  it('never refunds more than was received, and a full refund of it marks the payment refunded', async () => {
+    // Paid less than the total: the booking needs attention and only what came in can go back.
+    const b = (await hold(listedCar, at(30), at(31), 'short@example.test')).booking_id; // rental 12000, fee 600
+    expect(await payByBillplz(b, 10000)).toBe('needs_attention');
+    await expect(refund(b, 'rental', 10001)).rejects.toThrow(/EXCEEDS_PAID/);
+    const r = await refund(b, 'rental', 10000);
+    await expect(refund(b, 'service_fee', 1)).rejects.toThrow(/EXCEEDS_PAID/);
+    await db.query("select public.complete_manual_refund($1, 'TRX-5', $2)", [r.refund_id, admin]);
+    expect(await one('select payment_status, refunded_sen from bookings where id = $1', [b])).toEqual({ payment_status: 'refunded', refunded_sen: 10000 });
+  });
+
+  it('leaves a card refund to Stripe', async () => {
+    const h = await hold(listedCar, at(32), at(33), 'card@example.test');
+    const { total_sen } = await one<{ total_sen: number }>('select total_sen from bookings where id = $1', [h.booking_id]);
+    await db.query('select public.record_payment_success($1,$2,$3,$4)', [h.booking_id, `cs_${h.reference}`, `pi_${h.reference}`, total_sen]);
+    const r = await refund(h.booking_id, 'rental', 1000);
+    expect(r).toMatchObject({ provider: 'stripe', status: 'pending' });
+    await expect(db.query("select public.complete_manual_refund($1, 'TRX-6', $2)", [r.refund_id, admin])).rejects.toThrow(/NOT_MANUAL/);
+  });
+
+  it('lets a renter read only their own bank details', async () => {
+    const r = await asUser(db, renterA, () => db.query<{ user_id: string }>('select user_id from renter_bank_details'));
+    expect(r.rows.map((x) => x.user_id)).toEqual([renterA]);
+  });
+
+  it('lets a renter save and change only their own bank details, and an admin read them all', async () => {
+    const renterC = await createUser(db, 'refund-renter-c@example.test');
+    await asUser(db, renterC, async () => {
+      await db.query("insert into renter_bank_details (user_id, bank_name, account_name, account_no) values ($1, 'RHB', 'Chong Test', '5555555555')", [renterC]);
+      await db.query("update renter_bank_details set bank_name = 'Public Bank', updated_at = now() where user_id = $1", [renterC]);
+      await expect(
+        db.query("insert into renter_bank_details (user_id, bank_name, account_name, account_no) values ($1, 'X', 'X', '1')", [renterB]),
+      ).rejects.toThrow(/row-level security/);
+      const changed = await db.query("update renter_bank_details set bank_name = 'X' where user_id = $1", [renterA]);
+      expect(changed.affectedRows).toBe(0);
+      await expect(db.query('delete from renter_bank_details where user_id = $1', [renterC])).rejects.toThrow(/permission denied/);
+    });
+    expect(await one('select bank_name from renter_bank_details where user_id = $1', [renterC])).toEqual({ bank_name: 'Public Bank' });
+    const seen = await asUser(db, admin, () => db.query('select user_id from renter_bank_details'));
+    expect(seen.rows).toHaveLength(3);
+    const anon = await asUser(db, null, () => db.query('select user_id from renter_bank_details').catch((e: Error) => e));
+    expect(anon).toBeInstanceOf(Error);
+  });
+
+  it('keeps the refund functions to the server', async () => {
+    for (const fn of [
+      'public.request_booking_refund(uuid, text, int, text, text, uuid)',
+      'public.complete_manual_refund(uuid, text, uuid)',
+      'public.record_deposit_refund(uuid, uuid)',
+    ]) {
+      const p = await one(
+        `select has_function_privilege('anon', $1, 'execute') as anon, has_function_privilege('authenticated', $1, 'execute') as authed,
+                has_function_privilege('service_role', $1, 'execute') as service`,
+        [fn],
+      );
+      expect(p, fn).toEqual({ anon: false, authed: false, service: true });
     }
   });
 });

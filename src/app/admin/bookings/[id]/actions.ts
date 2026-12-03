@@ -11,7 +11,7 @@ import { enqueueEmail } from '@/lib/email/outbox';
 import { confirmHandover, readingsFromForm, saveHandoverReadings } from '@/lib/handover';
 import { isHandoverKind } from '@/lib/handover-rules';
 import { formatRM, parseRM } from '@/lib/money';
-import { issueRefund } from '@/lib/payments';
+import { isRefundPurpose, issueRefund } from '@/lib/refunds';
 import { createServiceClient } from '@/lib/supabase/server';
 import { formatDateTime, parseKlLocal } from '@/lib/time';
 
@@ -33,24 +33,38 @@ function bookingId(form: FormData): string | null {
 
 const refresh = (id: string) => revalidatePath(`/admin/bookings/${id}`);
 
-/** Full or partial refund with an explicit amount and reason. Idempotent per rendered form. */
+/**
+ * Full or partial refund of one part of the payment (rental, service fee or deposit) with an explicit amount
+ * and reason, capped at what is left of that part. Idempotent per rendered form.
+ */
 export async function refundAction(_prev: FormState, form: FormData): Promise<FormState> {
   const actor = await admin();
   if (!actor) return { error: FORBIDDEN };
   const values = echo(form);
   const id = bookingId(form);
   const key = Uuid.safeParse(form.get('idempotency_key'));
+  const purpose = str(form, 'purpose');
   const amount = parseRM(str(form, 'amount'));
   const reason = str(form, 'reason');
   if (!id || !key.success) return { error: INVALID_INPUT, values };
+  if (!isRefundPurpose(purpose)) return { error: dbError({ message: 'INVALID_PURPOSE' }), values };
   if (!amount || amount <= 0) return { error: ['Masukkan jumlah dalam RM, contohnya 350 atau 350.50.', 'Enter an amount in RM, for example 350 or 350.50.'], values };
   if (reason.length < 3) return { error: ['Nyatakan sebab bayaran balik.', 'Give a reason for the refund.'], values };
 
-  const result = await issueRefund({ bookingId: id, amountSen: amount, reason, idempotencyKey: key.data, actor });
+  const result = await issueRefund({ bookingId: id, purpose, amountSen: amount, reason, idempotencyKey: key.data, actor });
   refresh(id);
+  revalidatePath('/admin');
   if (!result.ok) return { error: dbError({ message: result.code }), values };
   if (result.duplicate) {
     return { warn: ['Bayaran balik ini sudah direkodkan. Tiada bayaran balik kedua dibuat.', 'This refund was already recorded. No second refund was made.'] };
+  }
+  if (result.byTransfer) {
+    return {
+      ok: [
+        `Bayaran balik ${formatRM(amount)} direkodkan dan menunggu pindahan bank. Buat pindahan kepada penyewa, kemudian rekodkan rujukannya.`,
+        `Refund of ${formatRM(amount)} recorded and waiting for a bank transfer. Make the transfer to the renter, then record its reference.`,
+      ],
+    };
   }
   return result.status === 'succeeded'
     ? { ok: [`Bayaran balik ${formatRM(amount)} berjaya.`, `Refund of ${formatRM(amount)} succeeded.`] }

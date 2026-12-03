@@ -342,15 +342,24 @@ export type Payment = {
   paid_at: string | null;
 };
 
+/** Which part of the booking's payment a refund returns. */
+export type RefundPurpose = 'rental' | 'service_fee' | 'deposit';
+
 export type Refund = {
   id: string;
   booking_id: string;
   payment_id: string;
+  purpose: RefundPurpose;
   amount_sen: number;
   reason: string;
+  /** A refund by bank transfer stays pending until the admin records the transfer. */
   status: 'pending' | 'succeeded' | 'failed';
   provider_refund_id: string | null;
   failure_reason: string | null;
+  /** The bank transfer's reference, for a refund of a Billplz or offline payment. */
+  transfer_reference: string | null;
+  completed_by: string | null;
+  completed_at: string | null;
   created_at: string;
 };
 

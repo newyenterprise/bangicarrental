@@ -15,9 +15,11 @@ export type EmailTemplate =
   | 'request_outcome'
   | 'booking_cancelled'
   | 'refund_issued'
+  | 'refund_bank_details_needed'
   | 'admin_booking_paid'
   | 'admin_documents_review'
   | 'admin_payment_attention'
+  | 'admin_refund_pending'
   | 'admin_request_received'
   | 'admin_agreement_signed'
   | 'host_booking_paid'
@@ -121,6 +123,13 @@ function priceRows(booking: Booking, [rental, serviceFee, deposit, total]: [stri
   return rows;
 }
 
+/** What a refund returns, for the operator's bilingual alerts. */
+const ADMIN_REFUND_PURPOSE: Record<string, string> = {
+  rental: 'Sewa / Rental',
+  service_fee: 'Caj perkhidmatan / Service fee',
+  deposit: 'Deposit / Deposit',
+};
+
 export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmail {
   const { booking } = ctx;
   if (!booking) return renderBookinglessEmail(template, ctx);
@@ -215,6 +224,17 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
       blocks.push({ rows: [[e.reference, reference]] }, { button: [e.openDashboard, bookingUrl] });
       return done(fmt(e.refundSubject, { reference }), blocks);
     }
+    // Never the account number: the renter enters it on the site, and only the admin refund queue shows it.
+    case 'refund_bank_details_needed': {
+      const amount = typeof data.amount_sen === 'number' ? formatRM(data.amount_sen) : '';
+      const purpose = e.refundPurpose[str('purpose') as keyof typeof e.refundPurpose] ?? e.refundPurpose.rental;
+      return done(fmt(e.refundBankSubject, { reference }), [
+        greeting,
+        { p: fmt(e.refundBankBody, { amount, purpose }) },
+        { rows: [[e.reference, reference]] },
+        { button: [e.refundBankCta, `${appUrl}/account/bank`] },
+      ]);
+    }
     // Operator alerts: short, bilingual in one message, link to the admin booking page.
     case 'admin_booking_paid':
       return done(`Tempahan baharu dibayar / New paid booking · ${reference}`, [
@@ -238,6 +258,17 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
         summary,
         { button: ['Buka tempahan / Open booking', adminUrl] },
       ]);
+    case 'admin_refund_pending': {
+      const amount = typeof data.amount_sen === 'number' ? formatRM(data.amount_sen) : '-';
+      return done(`Bayaran balik menunggu pindahan bank / Refund waiting for a bank transfer · ${reference}`, [
+        {
+          p: 'Bayaran ini tidak boleh dipulangkan secara automatik. Buat pindahan bank kepada penyewa, kemudian rekodkan rujukannya. / This payment cannot be refunded automatically. Make a bank transfer to the renter, then record its reference.',
+        },
+        { rows: [['Jumlah / Amount', amount], ['Untuk / For', ADMIN_REFUND_PURPOSE[str('purpose')] ?? ADMIN_REFUND_PURPOSE.rental], ['Sebab / Reason', str('reason') || '-']] },
+        summary,
+        { button: ['Buka tempahan / Open booking', adminUrl] },
+      ]);
+    }
     case 'admin_request_received':
       return done(`Permintaan pelanggan / Customer request · ${reference}`, [
         { p: `Permintaan baharu: ${str('kind')}. / New request: ${str('kind')}.` },
