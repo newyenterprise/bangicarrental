@@ -512,6 +512,9 @@ export const ms = {
     refundSubject: 'Bayaran balik · {reference}',
     refundBody: 'Bayaran balik sebanyak {amount} telah dikeluarkan ke kaedah bayaran asal anda. Ia biasanya mengambil masa 5 hingga 10 hari bekerja untuk dipaparkan.',
     refundReason: 'Sebab:',
+    hostBookingPaidSubject: 'Kereta anda ditempah · {reference}',
+    hostBookingPaidBody: 'Satu tempahan untuk kereta anda telah dibayar dan disahkan. Buka untuk melihat butiran.',
+    hostBookingPaidCta: 'Buka tempahan',
   },
 };
 

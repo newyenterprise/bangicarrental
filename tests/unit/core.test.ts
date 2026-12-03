@@ -95,6 +95,7 @@ const booking = (over: Partial<Booking> = {}): Booking => ({
   source: 'online',
   model_id: 'm1',
   vehicle_id: 'v1',
+  host_id: 'h1',
   starts_at: '2031-01-03T02:00:00Z',
   ends_at: '2031-01-05T02:00:00Z',
   status: 'confirmed',
@@ -193,7 +194,7 @@ describe('emails', () => {
   const templates: EmailTemplate[] = [
     'payment_confirmed', 'payment_attention', 'correction_requested', 'agreement_ready', 'ready_for_pickup', 'request_outcome',
     'booking_cancelled', 'refund_issued', 'admin_booking_paid', 'admin_documents_review', 'admin_payment_attention',
-    'admin_request_received', 'admin_agreement_signed',
+    'admin_request_received', 'admin_agreement_signed', 'host_booking_paid', 'admin_booking_on_unlisted_car',
   ];
   const data = { driver: 'Aina', reason: 'Gambar lesen kabur', kind: 'cancellation', status: 'approved', response: 'OK', amount_sen: 20000 };
 
@@ -204,6 +205,22 @@ describe('emails', () => {
       expect(email.html + email.text, template).not.toMatch(/\{\w+\}|undefined/);
       expect(email.text.length, template).toBeGreaterThan(40);
     }
+  });
+
+  it.each(['host_booking_paid', 'admin_booking_on_unlisted_car'] as const)('renders %s with a subject in both languages', (template) => {
+    const args = { booking: booking(), modelName: 'Nissan Serena', settings, data: { listing_status: 'paused', host_status: 'approved' }, appUrl: 'https://x.test' };
+    for (const locale of ['ms', 'en'] as const) {
+      expect(renderEmail(template, { ...args, locale }).subject.trim(), `${template} ${locale}`).not.toBe('');
+    }
+  });
+
+  it('sends the host to their own booking page and keeps the renter out of the host email', () => {
+    const email = renderEmail('host_booking_paid', {
+      booking: booking({ customer_name: 'Aina Binti Ali', customer_email: 'aina@example.test' }), modelName: 'Nissan Serena', settings, locale: 'en', data: {}, appUrl: 'https://x.test',
+    });
+    expect(email.html).toContain('https://x.test/host/bookings/b1');
+    expect(email.html + email.text).not.toMatch(/Aina|aina@example/);
+    expect(email.text).toContain('BCR-TEST22');
   });
 
   it('links back to the dashboard, never attaches documents, and escapes input', () => {

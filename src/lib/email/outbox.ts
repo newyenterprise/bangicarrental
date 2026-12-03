@@ -9,7 +9,10 @@ import { renderEmail, type EmailTemplate } from './templates';
 type EnqueueInput = {
   /** Same key = same email. A replayed webhook or double click cannot send it twice. */
   dedupeKey: string;
-  /** A real address, or 'admin' to resolve the operator's alert address when sending. */
+  /**
+   * A real address, 'admin' to resolve the operator's alert address when sending, or 'host'
+   * to resolve the email of the booking's host (the admin address for the business host).
+   */
   to: string;
   locale: Locale;
   template: EmailTemplate;
@@ -34,6 +37,23 @@ export async function enqueueEmail(input: EnqueueInput): Promise<void> {
 }
 
 const MAX_ATTEMPTS = 8;
+
+/**
+ * The address for a booking's host: their account email, or null for the business host
+ * (no account), whose mail goes to the admin alert address. 'gone' means retrying cannot help.
+ */
+async function resolveHostEmail(
+  db: ReturnType<typeof createServiceClient>,
+  hostId: string,
+): Promise<{ state: 'ok'; email: string | null } | { state: 'gone'; reason: string }> {
+  const { data: host } = await db.from('hosts').select('user_id').eq('id', hostId).maybeSingle();
+  if (!host) return { state: 'gone', reason: 'Host no longer exists' };
+  if (!host.user_id) return { state: 'ok', email: null };
+  const { data, error } = await db.auth.admin.getUserById(host.user_id);
+  if (error) throw new Error('host lookup failed');
+  if (!data.user?.email) return { state: 'gone', reason: 'Host has no email address' };
+  return { state: 'ok', email: data.user.email };
+}
 
 type OutboxRow = {
   id: string;
@@ -79,14 +99,22 @@ export async function processOutbox(limit = 20): Promise<{ sent: number; failed:
     };
 
     try {
-      const to = row.to_email === 'admin' ? adminTo : row.to_email;
-      if (!to) {
-        await fail('No admin alert email configured');
-        continue;
-      }
       const { data: booking } = await db.from('bookings').select('*').eq('id', row.booking_id).maybeSingle();
       if (!booking) {
         await fail('Booking no longer exists', true);
+        continue;
+      }
+      let to = row.to_email === 'admin' ? adminTo : row.to_email;
+      if (row.to_email === 'host') {
+        const host = await resolveHostEmail(db, (booking as Booking).host_id);
+        if (host.state === 'gone') {
+          await fail(host.reason, true);
+          continue;
+        }
+        to = host.email ?? adminTo;
+      }
+      if (!to) {
+        await fail('No admin alert email configured');
         continue;
       }
       const { data: model } = await db.from('vehicle_models').select('name').eq('id', booking.model_id).maybeSingle();

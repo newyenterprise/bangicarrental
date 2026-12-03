@@ -265,4 +265,22 @@ describe('listings', () => {
     await db.query('delete from vehicles where id = $1', [car]);
     expect((await one<{ n: number }>("select count(*)::int as n from vehicle_photos where storage_path = 'temp/p.jpg'")).n).toBe(0);
   });
+
+  it('gives a hold on a specific car to the host of that car and to the renter who made it', async () => {
+    const renter = await createUser(db, 'listing-renter@example.test');
+    await db.query('update app_settings set community_bookings_enabled = true');
+    const { rows } = await db.query<{ r: { booking_id: string; quote: { host_id: string; vehicle_id: string } } }>(
+      'select public.create_vehicle_hold($1,$2,$3,$4,$5,$6,$7,$8) as r',
+      [listedCar, at(40), at(41), 'Aina Test', 'vehicle-hold@example.test', '0123456789', 'en', renter],
+    );
+    await db.query('update app_settings set community_bookings_enabled = false');
+    const b = await one<{ host_id: string; renter_id: string; vehicle_id: string; model_id: string; daily_rate_sen: number; locale: string }>(
+      'select host_id, renter_id, vehicle_id, model_id, daily_rate_sen, locale from bookings where id = $1',
+      [rows[0].r.booking_id],
+    );
+    expect(b).toEqual({ host_id: hostA, renter_id: renter, vehicle_id: listedCar, model_id: serena, daily_rate_sen: 20000, locale: 'en' });
+    expect(rows[0].r.quote).toMatchObject({ host_id: hostA, vehicle_id: listedCar });
+    const seen = await asUser(db, userA, () => db.query('select id from host_bookings where id = $1', [rows[0].r.booking_id]));
+    expect(seen.rows).toEqual([{ id: rows[0].r.booking_id }]);
+  });
 });

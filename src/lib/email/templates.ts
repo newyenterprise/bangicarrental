@@ -18,7 +18,9 @@ export type EmailTemplate =
   | 'admin_documents_review'
   | 'admin_payment_attention'
   | 'admin_request_received'
-  | 'admin_agreement_signed';
+  | 'admin_agreement_signed'
+  | 'host_booking_paid'
+  | 'admin_booking_on_unlisted_car';
 
 type Context = {
   booking: Booking;
@@ -81,6 +83,7 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
   const reference = booking.reference;
   const bookingUrl = `${appUrl}/bookings/${booking.id}`;
   const adminUrl = `${appUrl}/admin/bookings/${booking.id}`;
+  const hostUrl = `${appUrl}/host/bookings/${booking.id}`;
   const footer = fmt(e.footer, { company });
   const greeting: Block = { p: fmt(e.greeting, { name: booking.customer_name.split(' ')[0] || booking.customer_name }) };
   const summary: Block = {
@@ -183,5 +186,21 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
         summary,
         { button: ['Buka tempahan / Open booking', adminUrl] },
       ]);
+    // To the host of the car: no renter details, those are shown in the host's own booking page.
+    case 'host_booking_paid':
+      return done(fmt(e.hostBookingPaidSubject, { reference }), [{ p: e.hostBookingPaidBody }, summary, { button: [e.hostBookingPaidCta, hostUrl] }]);
+    case 'admin_booking_on_unlisted_car': {
+      const rows: [string, string][] = [];
+      if (str('listing_status')) rows.push(['Status kereta / Car status', str('listing_status')]);
+      if (str('host_status')) rows.push(['Status hos / Host status', str('host_status')]);
+      return done(`Tempahan dibayar untuk kereta tidak disenaraikan / Paid booking on an unlisted car · ${reference}`, [
+        {
+          p: 'Satu tempahan telah dibayar untuk kereta yang tidak disenaraikan atau hosnya belum diluluskan. Tempahan ini disahkan; semak sama ada ia boleh diteruskan. / A booking was paid for a car that is not listed or whose host is not approved. The booking is confirmed; check whether it can go ahead.',
+        },
+        ...(rows.length ? [{ rows }] : []),
+        summary,
+        { button: ['Buka tempahan / Open booking', adminUrl] },
+      ]);
+    }
   }
 }

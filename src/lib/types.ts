@@ -88,6 +88,7 @@ export type Booking = {
   source: 'online' | 'manual';
   model_id: string;
   vehicle_id: string;
+  host_id: string;
   starts_at: string;
   ends_at: string;
   status: BookingStatus;

@@ -510,5 +510,8 @@ export const en: Dict = {
     refundSubject: 'Refund issued · {reference}',
     refundBody: 'A refund of {amount} has been issued to your original payment method. It usually takes 5 to 10 working days to appear.',
     refundReason: 'Reason:',
+    hostBookingPaidSubject: 'Your car was booked · {reference}',
+    hostBookingPaidBody: 'A booking on your car has been paid and is confirmed. Open it to see the details.',
+    hostBookingPaidCta: 'Open the booking',
   },
 };
