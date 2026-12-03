@@ -324,12 +324,12 @@ test.describe('host applications', () => {
 
     // --- Admin: the variant and internal label are the admin's, and the host never sees them ---
     await admin.goto(`/admin/listings/${vehicleId}`);
-    // Typing before the page is interactive is lost when it hydrates (the dev server compiles on first visit).
-    await admin.waitForLoadState('networkidle');
     await admin.locator('#car-label').fill('E2E Satu');
     await admin.locator('#car-notes').fill('Highway Star Hybrid');
     await admin.getByRole('button', { name: 'Simpan', exact: true }).click();
-    await expect(admin.getByText('Kereta disimpan').or(admin.getByText('Disimpan, tetapi perhatian'))).toBeVisible();
+    // Anchored: the form's own hint says "…harga di luar had jenis kereta disimpan dengan amaran", which a plain
+    // text match for "Kereta disimpan" finds before the save has finished.
+    await expect(admin.getByRole('status').filter({ hasText: /^(Kereta disimpan\.|Disimpan, tetapi perhatian)/ })).toBeVisible();
     const { data: variant } = await db.from('vehicles').select('label, notes').eq('id', vehicleId).single();
     expect(variant).toEqual({ label: 'E2E Satu', notes: 'Highway Star Hybrid' });
     await host.goto(`/host/cars/${vehicleId}`);
