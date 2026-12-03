@@ -161,6 +161,10 @@ export type HostBooking = {
   deposit_sen: number;
   customer_name: string;
   customer_phone: string | null;
+  /** Confirmed, paid, every driver approved and licensed until the return, agreement signed. */
+  ready_for_pickup: boolean;
+  handover_refused_at: string | null;
+  handover_refused_note: string | null;
 };
 
 /** A row of the host_booking_drivers view (added with account-level drivers): no ID number, only the licence tail. */
@@ -216,6 +220,9 @@ export type Booking = {
   paid_at: string | null;
   cancelled_at: string | null;
   cancellation_reason: string | null;
+  /** Set when the host (or an admin) recorded that the car could not be handed over. */
+  handover_refused_at: string | null;
+  handover_refused_note: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -339,6 +346,11 @@ export type Handover = {
   notes: string;
   recorded_by: string | null;
   recorded_at: string;
+  /** Set when the handover is confirmed (at least four photos); only then does the rental status change. */
+  completed_at: string | null;
+  /** A return the host or admin marked as having a problem (damage, fuel, late...). */
+  problem: boolean;
+  problem_note: string;
 };
 
 export type DepositTransaction = {

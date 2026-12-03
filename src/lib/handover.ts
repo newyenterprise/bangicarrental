@@ -1,0 +1,320 @@
+import 'server-only';
+import { revalidatePath } from 'next/cache';
+import { z } from 'zod';
+import { dbError, type FormState, type Msg } from './admin/form';
+import { audit } from './audit';
+import { getSessionUser, type SessionUser } from './auth';
+import { isPaid } from './booking-state';
+import { enqueueEmail } from './email/outbox';
+import {
+  MIN_HANDOVER_PHOTOS,
+  PICKUP_BLOCKER_MESSAGE,
+  hasEnoughPhotos,
+  photosNeededMessage,
+  pickupBlockers,
+  type HandoverKind,
+} from './handover-rules';
+import { UUID } from './renter/data';
+import { createServiceClient } from './supabase/server';
+import { klDateKey } from './time';
+import type { Booking, Handover } from './types';
+
+export { MIN_HANDOVER_PHOTOS };
+
+/**
+ * Who records a handover. 'admin' may act on any booking; 'host' only on a booking whose car belongs to their
+ * approved host account. An admin whose own host account owns the car acts as that host.
+ */
+export type HandoverActor = { user: SessionUser; role: 'admin' | 'host' };
+
+export const HANDOVER_FORBIDDEN: Msg = ['Anda tidak dibenarkan melakukan tindakan ini.', 'You are not allowed to do this.'];
+const READINGS_NEEDED: Msg = ['Masukkan bacaan odometer dan paras bahan api.', 'Enter the odometer reading and fuel level.'];
+const CHANGED: Msg = ['Tempahan ini berubah sejak halaman dibuka. Muat semula dan cuba lagi.', 'This booking changed since the page was opened. Reload and try again.'];
+
+type BookingRow = Pick<Booking, 'id' | 'host_id' | 'vehicle_id' | 'status' | 'payment_status' | 'rental_status' | 'handover_refused_at'>;
+type Context = { booking: BookingRow; handovers: Handover[] };
+
+/** True when this actor may record handovers for a booking of this host. Checked again on every write. */
+async function mayHandle(hostId: string, actor: HandoverActor): Promise<boolean> {
+  if (actor.role === 'admin') return actor.user.role === 'admin';
+  const { data } = await createServiceClient().from('hosts').select('id').eq('user_id', actor.user.id).eq('status', 'approved').maybeSingle();
+  return !!data && data.id === hostId;
+}
+
+async function loadContext(bookingId: string, actor: HandoverActor): Promise<Context | null> {
+  if (!UUID.test(bookingId)) return null;
+  const db = createServiceClient();
+  const { data: booking } = await db
+    .from('bookings')
+    .select('id, host_id, vehicle_id, status, payment_status, rental_status, handover_refused_at')
+    .eq('id', bookingId)
+    .maybeSingle();
+  if (!booking || !(await mayHandle(booking.host_id, actor))) return null;
+  const { data: handovers } = await db.from('handovers').select('*').eq('booking_id', bookingId);
+  return { booking: booking as BookingRow, handovers: (handovers ?? []) as Handover[] };
+}
+
+/**
+ * The signed-in person who may record handovers and photos for this booking, or null. Used by the photo
+ * upload, which is not tied to the admin or the host area.
+ */
+export async function resolveHandoverActor(bookingId: string): Promise<HandoverActor | null> {
+  if (!UUID.test(bookingId)) return null;
+  const user = await getSessionUser();
+  if (!user) return null;
+  const db = createServiceClient();
+  const { data: booking } = await db.from('bookings').select('host_id').eq('id', bookingId).maybeSingle();
+  if (!booking) return null;
+  const { data: host } = await db.from('hosts').select('user_id, status').eq('id', booking.host_id).maybeSingle();
+  if (host && host.user_id === user.id && host.status === 'approved') return { user, role: 'host' };
+  if (user.role === 'admin') return { user, role: 'admin' };
+  return null;
+}
+
+/**
+ * Paid, every linked driver approved with a licence valid until the return, and the current agreement signed:
+ * the same rule as computeBookingState().readyForPickup, read without the drivers' or documents' details.
+ */
+async function readyForPickup(booking: BookingRow): Promise<boolean> {
+  if (booking.status !== 'confirmed' || !isPaid(booking)) return false;
+  const db = createServiceClient();
+  const [drivers, signed] = await Promise.all([
+    db.rpc('booking_drivers_ready', { p_booking_id: booking.id }),
+    db.from('agreements').select('id').eq('booking_id', booking.id).eq('status', 'signed').limit(1),
+  ]);
+  if (drivers.error || signed.error) return false;
+  return drivers.data === true && (signed.data?.length ?? 0) > 0;
+}
+
+function refresh(bookingId: string): void {
+  revalidatePath(`/admin/bookings/${bookingId}`);
+  revalidatePath('/admin');
+  revalidatePath(`/host/bookings/${bookingId}`);
+  revalidatePath('/host/bookings');
+  revalidatePath(`/bookings/${bookingId}`);
+}
+
+async function queueReturnProblem(bookingId: string, note: string): Promise<void> {
+  await enqueueEmail({
+    dedupeKey: `return_problem:${bookingId}`,
+    to: 'admin',
+    locale: 'ms',
+    template: 'admin_return_problem',
+    bookingId,
+    data: { note },
+  });
+}
+
+const Readings = z.object({
+  bookingId: z.string().uuid(),
+  kind: z.enum(['pickup', 'return']),
+  mileageKm: z.number().int().min(0).max(2_000_000),
+  fuelEighths: z.number().int().min(0).max(8),
+  notes: z.string(),
+  problem: z.boolean().optional(),
+  problemNote: z.string().optional(),
+});
+
+/**
+ * Creates or corrects the readings of a pickup or return (odometer, fuel, notes; a return can be marked as
+ * having a problem). It never changes the rental status: that is confirmHandover. A confirmed record can
+ * still be corrected; the correction is audited and it stays confirmed.
+ */
+export async function saveHandoverReadings(
+  input: { bookingId: string; kind: HandoverKind; mileageKm: number; fuelEighths: number; notes: string; problem?: boolean; problemNote?: string },
+  actor: HandoverActor,
+): Promise<FormState> {
+  const parsed = Readings.safeParse(input);
+  if (!parsed.success) return { error: READINGS_NEEDED };
+  const { bookingId, kind, mileageKm, fuelEighths } = parsed.data;
+  const ctx = await loadContext(bookingId, actor);
+  if (!ctx) return { error: HANDOVER_FORBIDDEN };
+  const { booking, handovers } = ctx;
+
+  const problem = kind === 'return' && parsed.data.problem === true;
+  const problemNote = problem ? (parsed.data.problemNote ?? '').trim().slice(0, 2000) : '';
+  if (problem && problemNote.length < 3) {
+    return { error: ['Terangkan masalahnya supaya admin boleh bertindak.', 'Describe the problem so the admin can act on it.'] };
+  }
+  const pickup = handovers.find((h) => h.kind === 'pickup');
+  if (kind === 'return' && pickup?.mileage_km != null && mileageKm < pickup.mileage_km) {
+    return { error: ['Odometer pulang tidak boleh kurang daripada semasa ambil.', 'The return odometer cannot be lower than at pickup.'] };
+  }
+  const record = {
+    mileage_km: mileageKm,
+    fuel_eighths: fuelEighths,
+    notes: parsed.data.notes.trim().slice(0, 4000),
+    ...(kind === 'return' ? { problem, problem_note: problemNote } : {}),
+  };
+  const metadata = { mileage_km: mileageKm, fuel_eighths: fuelEighths, problem, by: actor.role };
+  const db = createServiceClient();
+
+  const existing = handovers.find((h) => h.kind === kind);
+  if (existing) {
+    const { error } = await db.from('handovers').update(record).eq('id', existing.id);
+    if (error) return { error: dbError(error) };
+    await audit({ actor: actor.user, action: `handover.${kind}_updated`, bookingId, entityType: 'handover', entityId: existing.id, metadata });
+    // A problem marked after the return was confirmed still reaches the admin (once).
+    if (problem && existing.completed_at) await queueReturnProblem(bookingId, problemNote);
+    refresh(bookingId);
+    return { ok: ['Bacaan dikemas kini.', 'Readings updated.'] };
+  }
+
+  if (kind === 'pickup') {
+    if (booking.status !== 'confirmed') return { error: ['Hanya tempahan yang disahkan boleh diserahkan.', 'Only a confirmed booking can be handed over.'] };
+    if (booking.rental_status !== 'not_started') return { error: ['Kereta ini sudah direkodkan sebagai diambil.', 'This car is already recorded as picked up.'] };
+  } else if (booking.rental_status !== 'picked_up') {
+    return { error: ['Sahkan pengambilan dahulu sebelum pemulangan.', 'Confirm the pickup before the return.'] };
+  }
+
+  const { data: created, error } = await db
+    .from('handovers')
+    .insert({ booking_id: bookingId, kind, ...record, recorded_by: actor.user.id })
+    .select('id')
+    .single();
+  // A unique violation means someone else saved this record a moment ago.
+  if (error || !created) return { error: error?.code === '23505' ? CHANGED : dbError(error) };
+  await audit({ actor: actor.user, action: `handover.${kind}_recorded`, bookingId, entityType: 'handover', entityId: created.id, metadata });
+  refresh(bookingId);
+  return {
+    ok: [
+      `Bacaan disimpan. Tambah sekurang-kurangnya ${MIN_HANDOVER_PHOTOS} gambar keadaan, kemudian sahkan.`,
+      `Readings saved. Add at least ${MIN_HANDOVER_PHOTOS} condition photos, then confirm.`,
+    ],
+  };
+}
+
+/**
+ * Confirms a recorded pickup or return: needs at least four photos on the record. A pickup also needs the
+ * booking ready (paid, drivers ready, agreement signed) and the car's road tax and insurance not expired today
+ * (Kuala Lumpur). Sets completed_at and moves the rental status. A return with a problem tells the admin.
+ */
+export async function confirmHandover(input: { bookingId: string; kind: HandoverKind }, actor: HandoverActor): Promise<FormState> {
+  const { bookingId, kind } = input;
+  if (kind !== 'pickup' && kind !== 'return') return { error: READINGS_NEEDED };
+  const ctx = await loadContext(bookingId, actor);
+  if (!ctx) return { error: HANDOVER_FORBIDDEN };
+  const { booking, handovers } = ctx;
+  const record = handovers.find((h) => h.kind === kind);
+  if (!record) return { error: ['Simpan bacaan dahulu.', 'Save the readings first.'] };
+  if (record.completed_at) return { warn: ['Ini sudah disahkan.', 'This is already confirmed.'] };
+
+  const db = createServiceClient();
+  const { count, error: countError } = await db.from('handover_photos').select('id', { count: 'exact', head: true }).eq('handover_id', record.id);
+  if (countError) return { error: dbError(countError) };
+  if (!hasEnoughPhotos(count ?? 0)) return { error: photosNeededMessage(count ?? 0) };
+
+  const from = kind === 'pickup' ? 'not_started' : 'picked_up';
+  const to = kind === 'pickup' ? 'picked_up' : 'returned';
+  if (booking.rental_status !== from) {
+    return {
+      error:
+        kind === 'pickup'
+          ? ['Kereta ini sudah direkodkan sebagai diambil.', 'This car is already recorded as picked up.']
+          : ['Sahkan pengambilan dahulu sebelum pemulangan.', 'Confirm the pickup before the return.'],
+    };
+  }
+  if (kind === 'pickup') {
+    const { data: vehicle } = await db.from('vehicles').select('road_tax_expiry, insurance_expiry').eq('id', booking.vehicle_id).maybeSingle();
+    if (!vehicle) return { error: dbError({ message: 'VEHICLE_NOT_FOUND' }) };
+    const blockers = pickupBlockers({ ready: await readyForPickup(booking), vehicle, todayKey: klDateKey(new Date()) });
+    if (blockers.length) {
+      const messages = blockers.map((b) => PICKUP_BLOCKER_MESSAGE[b]);
+      return { error: [messages.map((m) => m[0]).join('\n'), messages.map((m) => m[1]).join('\n')] };
+    }
+  }
+
+  const now = new Date().toISOString();
+  const { data: marked, error: markError } = await db.from('handovers').update({ completed_at: now }).eq('id', record.id).is('completed_at', null).select('id');
+  if (markError) return { error: dbError(markError) };
+  if (!marked?.length) return { warn: ['Ini sudah disahkan.', 'This is already confirmed.'] };
+  const { data: moved, error: moveError } = await db
+    .from('bookings')
+    .update({ rental_status: to, updated_at: now })
+    .eq('id', bookingId)
+    .eq('rental_status', from)
+    .select('id');
+  if (moveError || !moved?.length) {
+    // The booking moved on in the meantime: leave the record unconfirmed, as it was.
+    await db.from('handovers').update({ completed_at: null }).eq('id', record.id);
+    return { error: moveError ? dbError(moveError) : CHANGED };
+  }
+
+  await audit({
+    actor: actor.user,
+    action: `handover.${kind}`,
+    bookingId,
+    entityType: 'handover',
+    entityId: record.id,
+    metadata: { mileage_km: record.mileage_km, fuel_eighths: record.fuel_eighths, photos: count, problem: record.problem, by: actor.role },
+  });
+  if (kind === 'return' && record.problem) await queueReturnProblem(bookingId, record.problem_note);
+  refresh(bookingId);
+  if (kind === 'pickup') return { ok: ['Pengambilan disahkan. Kereta kini sedang disewa.', 'Pickup confirmed. The car is now on rental.'] };
+  return record.problem
+    ? { ok: ['Pemulangan disahkan. Admin dimaklumkan tentang masalah itu.', 'Return confirmed. The admin has been told about the problem.'] }
+    : { ok: ['Pemulangan disahkan.', 'Return confirmed.'] };
+}
+
+/**
+ * Records that the car cannot be handed over (for example the renter's licence does not match). Only before
+ * pickup and only once. It tells the admin and changes nothing else: cancelling or refunding is the admin's
+ * decision, with the booking page's own tools.
+ */
+export async function refuseHandover(input: { bookingId: string; note: string }, actor: HandoverActor): Promise<FormState> {
+  const note = input.note.trim().slice(0, 2000);
+  if (note.length < 3) return { error: ['Terangkan mengapa kereta tidak dapat diserahkan.', 'Explain why the car cannot be handed over.'] };
+  const ctx = await loadContext(input.bookingId, actor);
+  if (!ctx) return { error: HANDOVER_FORBIDDEN };
+  const { booking } = ctx;
+  const already: FormState = { warn: ['Perkara ini sudah direkodkan.', 'This was already recorded.'] };
+  if (booking.handover_refused_at) return already;
+  if (booking.status !== 'confirmed' || booking.rental_status !== 'not_started') {
+    return { error: ['Ini hanya boleh direkodkan sebelum kereta diambil.', 'This can only be recorded before the car is picked up.'] };
+  }
+
+  const db = createServiceClient();
+  const { data: updated, error } = await db
+    .from('bookings')
+    .update({ handover_refused_at: new Date().toISOString(), handover_refused_note: note, updated_at: new Date().toISOString() })
+    .eq('id', booking.id)
+    .eq('rental_status', 'not_started')
+    .is('handover_refused_at', null)
+    .select('id');
+  if (error) return { error: dbError(error) };
+  if (!updated?.length) return already;
+  await audit({ actor: actor.user, action: 'handover.refused', bookingId: booking.id, entityType: 'booking', entityId: booking.id, metadata: { by: actor.role } });
+  await enqueueEmail({
+    dedupeKey: `handover_refused:${booking.id}`,
+    to: 'admin',
+    locale: 'ms',
+    template: 'admin_handover_refused',
+    bookingId: booking.id,
+    data: { note, by: actor.role },
+  });
+  refresh(booking.id);
+  return {
+    ok: [
+      'Direkodkan. Admin dimaklumkan dan akan memutuskan langkah seterusnya; tempahan tidak dibatalkan secara automatik.',
+      'Recorded. The admin has been told and will decide what happens next; the booking is not cancelled automatically.',
+    ],
+  };
+}
+
+/** Turns a submitted handover form into the readings input. Missing numbers fail validation in saveHandoverReadings. */
+export function readingsFromForm(form: FormData, bookingId: string, kind: HandoverKind) {
+  const text = (name: string) => {
+    const value = form.get(name);
+    return typeof value === 'string' ? value.trim() : '';
+  };
+  const number = (name: string) => (text(name) === '' ? Number.NaN : Number(text(name)));
+  return {
+    bookingId,
+    kind,
+    mileageKm: number('mileage_km'),
+    fuelEighths: number('fuel_eighths'),
+    notes: text('notes'),
+    problem: form.get('problem') === 'on',
+    problemNote: text('problem_note'),
+  };
+}

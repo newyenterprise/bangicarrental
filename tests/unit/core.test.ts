@@ -116,6 +116,8 @@ const booking = (over: Partial<Booking> = {}): Booking => ({
   paid_at: '2030-12-20T02:00:00Z',
   cancelled_at: null,
   cancellation_reason: null,
+  handover_refused_at: null,
+  handover_refused_note: null,
   created_at: '2030-12-20T02:00:00Z',
   updated_at: '2030-12-20T02:00:00Z',
   ...over,
@@ -266,6 +268,7 @@ describe('emails', () => {
     'payment_confirmed', 'payment_attention', 'correction_requested', 'agreement_ready', 'ready_for_pickup', 'request_outcome',
     'booking_cancelled', 'refund_issued', 'admin_booking_paid', 'admin_documents_review', 'admin_payment_attention',
     'admin_request_received', 'admin_agreement_signed', 'host_booking_paid', 'admin_booking_on_unlisted_car',
+    'admin_return_problem', 'admin_handover_refused',
   ];
   const data = { driver: 'Aina', reason: 'Gambar lesen kabur', kind: 'cancellation', status: 'approved', response: 'OK', amount_sen: 20000 };
 
@@ -275,6 +278,15 @@ describe('emails', () => {
       expect(email.subject, template).toContain('BCR-TEST22');
       expect(email.html + email.text, template).not.toMatch(/\{\w+\}|undefined/);
       expect(email.text.length, template).toBeGreaterThan(40);
+    }
+  });
+
+  it("puts the host's note in the return-problem and cannot-hand-over alerts, escaped", () => {
+    for (const template of ['admin_return_problem', 'admin_handover_refused'] as const) {
+      const email = renderEmail(template, { booking: booking(), modelName: 'Nissan Serena', settings, locale: 'ms', data: { note: 'Calar <b>besar</b>' }, appUrl: 'https://x.test' });
+      expect(email.text, template).toContain('Calar <b>besar</b>');
+      expect(email.html, template).toContain('Calar &lt;b&gt;besar&lt;/b&gt;');
+      expect(email.html, template).toContain('https://x.test/admin/bookings/b1');
     }
   });
 

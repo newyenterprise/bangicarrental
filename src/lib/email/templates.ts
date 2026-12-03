@@ -22,6 +22,8 @@ export type EmailTemplate =
   | 'admin_agreement_signed'
   | 'host_booking_paid'
   | 'admin_booking_on_unlisted_car'
+  | 'admin_return_problem'
+  | 'admin_handover_refused'
   | 'admin_host_applied'
   | 'host_approved'
   | 'host_rejected'
@@ -240,6 +242,22 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
         { button: ['Buka tempahan / Open booking', adminUrl] },
       ]);
     }
+    case 'admin_return_problem':
+      return done(`Masalah semasa pemulangan / Problem at return · ${reference}`, [
+        { p: 'Kereta telah dipulangkan dengan masalah. Semak dan selesaikan deposit. / The car was returned with a problem. Review it and settle the deposit.' },
+        ...(str('note') ? [{ quote: str('note') }] : []),
+        summary,
+        { button: ['Buka tempahan / Open booking', adminUrl] },
+      ]);
+    case 'admin_handover_refused':
+      return done(`Kereta tidak dapat diserahkan / Car could not be handed over · ${reference}`, [
+        {
+          p: 'Kereta untuk tempahan ini tidak dapat diserahkan kepada penyewa. Tempahan belum dibatalkan dan tiada bayaran balik dibuat; putuskan langkah seterusnya. / The car for this booking could not be handed over to the renter. The booking is not cancelled and nothing was refunded; decide what happens next.',
+        },
+        ...(str('note') ? [{ quote: str('note') }] : []),
+        summary,
+        { button: ['Buka tempahan / Open booking', adminUrl] },
+      ]);
   }
 }
 

@@ -89,13 +89,27 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
   const deadline = new Date(new Date(booking.starts_at).getTime() - settings.verification_deadline_hours * 3600_000);
   const paid = booking.payment_status === 'paid' || booking.payment_status === 'partially_refunded' || booking.payment_status === 'refunded';
 
-  // Unit details are private; fetched with the service role only now that ownership is established.
-  let registration = '';
-  if (state.readyForPickup || booking.rental_status !== 'not_started') {
-    const { data: vehicle } = await createServiceClient().from('vehicles').select('registration_no').eq('id', booking.vehicle_id).maybeSingle();
-    registration = vehicle?.registration_no ?? '';
-  }
-  const instructions = localized(settings, 'pickup_instructions', locale);
+  // Car details are private; fetched with the service role only now that ownership is established. Before the
+  // booking is ready only the area is shown; the registration, exact address and instructions come after.
+  const service = createServiceClient();
+  const [{ data: car }, { data: handoverRows }, { data: photoRows }] = await Promise.all([
+    service.from('vehicles').select('registration_no, area, address, pickup_instructions_ms, pickup_instructions_en').eq('id', booking.vehicle_id).maybeSingle(),
+    supabase.from('handovers').select('id, kind').eq('booking_id', id),
+    service.from('handover_photos').select('id, handover_id').eq('booking_id', id).order('created_at'),
+  ]);
+  const pickupOpen = state.readyForPickup || booking.rental_status !== 'not_started';
+  const registration = pickupOpen ? (car?.registration_no ?? '') : '';
+  const address = pickupOpen ? (car?.address ?? '').trim() : '';
+  const carInstructions = (car?.[`pickup_instructions_${locale}`] || car?.[`pickup_instructions_${locale === 'ms' ? 'en' : 'ms'}`] || '').trim();
+  const instructions = carInstructions || localized(settings, 'pickup_instructions', locale);
+  const photosOf = (kind: 'pickup' | 'return') => {
+    const handover = (handoverRows ?? []).find((h) => h.kind === kind);
+    return handover ? (photoRows ?? []).filter((p) => p.handover_id === handover.id) : [];
+  };
+  const handoverPhotos = [
+    { kind: 'pickup' as const, label: d.bookings.pickupPhotos, photos: photosOf('pickup') },
+    { kind: 'return' as const, label: d.bookings.returnPhotos, photos: photosOf('return') },
+  ].filter((group) => group.photos.length > 0);
   const hours = localized(settings, 'operating_hours', locale);
 
   const toneClass = { action: 'bg-sage', wait: 'bg-mist', done: 'bg-live', alert: 'bg-warn-soft' }[copy.tone];
@@ -290,11 +304,12 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
 
         <section id="pickup" className="card scroll-mt-4" aria-labelledby="pickup-title">
           <h2 id="pickup-title" className="text-lg font-bold">{d.bookings.pickupTitle}</h2>
-          {state.readyForPickup || booking.rental_status !== 'not_started' ? (
+          {pickupOpen ? (
             <>
               <dl className="mt-1">
                 <div className="row-line"><dt>{d.book.pickupAt}</dt><dd>{formatDateTime(booking.starts_at, locale)}</dd></div>
                 {registration && <div className="row-line"><dt>{d.bookings.registration}</dt><dd>{registration}</dd></div>}
+                {address && <div className="row-line"><dt>{d.bookings.pickupAddress}</dt><dd className="whitespace-pre-line" data-testid="pickup-address">{address}</dd></div>}
                 {booking.deposit_sen > 0 && booking.deposit_status === 'due' && (
                   <div className="row-line"><dt>{d.bookings.deposit}<span className="block text-sm text-muted">{d.bookings.depositDue}</span></dt><dd>{formatRM(booking.deposit_sen)}</dd></div>
                 )}
@@ -302,7 +317,14 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
               <p className="mt-3 leading-relaxed whitespace-pre-line">{instructions || d.bookings.pickupNone}</p>
             </>
           ) : (
-            <p className="mt-2 leading-relaxed text-muted">{d.bookings.pickupLocked}</p>
+            <>
+              {car?.area && (
+                <dl className="mt-1">
+                  <div className="row-line"><dt>{d.bookings.pickupArea}</dt><dd data-testid="pickup-area">{car.area}</dd></div>
+                </dl>
+              )}
+              <p className="mt-2 leading-relaxed text-muted">{d.bookings.pickupLocked}</p>
+            </>
           )}
           {hours && (
             <p className="mt-3 text-sm">
@@ -318,6 +340,24 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
             </p>
           )}
         </section>
+
+        {handoverPhotos.length > 0 && (
+          <section className="card" aria-labelledby="handover-photos-title">
+            <h2 id="handover-photos-title" className="text-lg font-bold">{d.bookings.handoverPhotos}</h2>
+            {handoverPhotos.map((group) => (
+              <div key={group.kind} className="mt-2">
+                <h3 className="text-sm font-bold">{group.label}</h3>
+                <div className="mt-1 flex flex-wrap gap-2">
+                  {group.photos.map((photo, index) => (
+                    <a key={photo.id} href={`/api/handover-photos/${photo.id}`} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm" data-testid={`renter-${group.kind}-photo`}>
+                      {fmt(d.bookings.photoN, { n: index + 1 })} ↗
+                    </a>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </section>
+        )}
 
         {(open || requests.length > 0) && (
           <section className="card" aria-labelledby="requests-title">

@@ -198,7 +198,8 @@ describe('listings', () => {
     expect(Object.keys(cols.rows[0] as object).sort()).toEqual(
       [
         'id', 'reference', 'vehicle_id', 'starts_at', 'ends_at', 'status', 'payment_status', 'rental_status', 'days',
-        'rental_total_sen', 'deposit_sen', 'customer_name', 'customer_phone',
+        'rental_total_sen', 'deposit_sen', 'customer_name', 'customer_phone', 'ready_for_pickup', 'handover_refused_at',
+        'handover_refused_note',
       ].sort(),
     );
   });
@@ -290,5 +291,57 @@ describe('listings', () => {
     expect(rows[0].r.quote).toMatchObject({ host_id: hostA, vehicle_id: listedCar });
     const seen = await asUser(db, userA, () => db.query('select id from host_bookings where id = $1', [rows[0].r.booking_id]));
     expect(seen.rows).toEqual([{ id: rows[0].r.booking_id }]);
+  });
+
+  it('lets a host read handovers and photos for their own cars only', async () => {
+    const mine = await asUser(db, userA, () => db.query<{ booking_id: string }>('select booking_id from handovers'));
+    expect(mine.rows.map((r) => r.booking_id)).toEqual([confirmedBooking]);
+    // Host B has a handover of their own (the moved booking) but never sees host A's photos.
+    const theirs = await asUser(db, userB, () => db.query<{ booking_id: string }>('select booking_id from handover_photos'));
+    expect(theirs.rows.map((r) => r.booking_id)).not.toContain(confirmedBooking);
+    const photos = await asUser(db, userA, () => db.query<{ booking_id: string }>('select booking_id from handover_photos'));
+    expect(photos.rows.map((r) => r.booking_id)).toEqual([confirmedBooking]);
+  });
+
+  it('starts a handover unconfirmed with no problem, and a booking with no refusal', async () => {
+    const id = await addBooking(listedCar, 'BCR-STEP01', 'confirmed', at(50), at(51));
+    const h = await one("insert into handovers (booking_id, kind, mileage_km, fuel_eighths) values ($1, 'return', 100, 8) returning completed_at, problem, problem_note", [id]);
+    expect(h).toEqual({ completed_at: null, problem: false, problem_note: '' });
+    const b = await one('select handover_refused_at, handover_refused_note from bookings where id = $1', [id]);
+    expect(b).toEqual({ handover_refused_at: null, handover_refused_note: null });
+    await expect(asUser(db, userA, () => db.query("update handovers set completed_at = now() where booking_id = $1", [id]))).rejects.toThrow(/permission denied/);
+  });
+
+  it('tells the host when a booking is ready for pickup, and shows their refusal', async () => {
+    const id = await addBooking(listedCar, 'BCR-STEP02', 'confirmed', at(60), at(61));
+    const ready = async () =>
+      (await asUser(db, userA, () => db.query<{ ready_for_pickup: boolean }>('select ready_for_pickup from host_bookings where id = $1', [id]))).rows[0]
+        .ready_for_pickup;
+    expect(await ready()).toBe(false);
+    await db.query("update bookings set payment_status = 'paid' where id = $1", [id]);
+    const renter = await createUser(db, 'listing-ready@example.test');
+    const driver = (await one<{ id: string }>(
+      "insert into drivers (owner_id, full_name, licence_number, licence_expiry, status) values ($1, 'Ready Driver', 'D1234567', '2031-03-02', 'approved') returning id",
+      [renter],
+    )).id;
+    await db.query('insert into booking_drivers (booking_id, driver_id, is_primary) values ($1, $2, true)', [id, driver]);
+    expect(await ready()).toBe(false); // no signed agreement yet
+    const template = (await one<{ id: string }>("select id from agreement_templates where locale = 'ms'")).id;
+    await db.query(
+      "insert into agreements (booking_id, version, template_id, locale, title, rendered_body, details_hash, status) values ($1, 1, $2, 'ms', 't', 'b', 'h', 'signed')",
+      [id, template],
+    );
+    expect(await ready()).toBe(true);
+    // The licence must still be valid on the Kuala Lumpur return date (2 March 2031).
+    await db.query("update drivers set licence_expiry = '2031-03-01' where id = $1", [driver]);
+    expect(await ready()).toBe(false);
+    await db.query("update drivers set licence_expiry = '2031-03-02' where id = $1", [driver]);
+    expect(await ready()).toBe(true);
+
+    await db.query("update bookings set handover_refused_at = now(), handover_refused_note = 'Lesen tidak sepadan' where id = $1", [id]);
+    const refused = await asUser(db, userA, () => db.query('select handover_refused_note from host_bookings where id = $1', [id]));
+    expect(refused.rows).toEqual([{ handover_refused_note: 'Lesen tidak sepadan' }]);
+    const other = await asUser(db, userB, () => db.query('select 1 from host_bookings where id = $1', [id]));
+    expect(other.rows).toEqual([]);
   });
 });

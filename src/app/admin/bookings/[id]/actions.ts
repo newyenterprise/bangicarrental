@@ -8,6 +8,8 @@ import { ensureAgreementCurrent } from '@/lib/agreements';
 import { audit } from '@/lib/audit';
 import { assertAdmin, type SessionUser } from '@/lib/auth';
 import { enqueueEmail } from '@/lib/email/outbox';
+import { confirmHandover, readingsFromForm, saveHandoverReadings } from '@/lib/handover';
+import { isHandoverKind } from '@/lib/handover-rules';
 import { formatRM, parseRM } from '@/lib/money';
 import { issueRefund } from '@/lib/payments';
 import { createServiceClient } from '@/lib/supabase/server';
@@ -84,67 +86,26 @@ export async function depositAction(_prev: FormState, form: FormData): Promise<F
   return { ok: [`Direkodkan: ${formatRM(amount)}.`, `Recorded: ${formatRM(amount)}.`] };
 }
 
-/** Pickup or return record: mileage, fuel, notes and who recorded it. */
-export async function handoverAction(_prev: FormState, form: FormData): Promise<FormState> {
+/** Pickup or return readings (odometer, fuel, notes, a return's problem). Does not change the rental status. */
+export async function saveHandoverAction(_prev: FormState, form: FormData): Promise<FormState> {
   const actor = await admin();
   if (!actor) return { error: FORBIDDEN };
   const values = echo(form);
   const id = bookingId(form);
-  const kind = str(form, 'kind');
-  const parsed = z
-    .object({ mileage: z.coerce.number().int().min(0).max(2_000_000), fuel: z.coerce.number().int().min(0).max(8) })
-    .safeParse({ mileage: str(form, 'mileage_km'), fuel: str(form, 'fuel_eighths') });
-  if (!id || !['pickup', 'return'].includes(kind) || !parsed.success || str(form, 'mileage_km') === '') {
-    return { error: ['Masukkan bacaan odometer dan paras bahan api.', 'Enter the odometer reading and fuel level.'], values };
-  }
+  const kind = form.get('kind');
+  if (!id || !isHandoverKind(kind)) return { error: INVALID_INPUT, values };
+  const result = await saveHandoverReadings(readingsFromForm(form, id, kind), { user: actor, role: 'admin' });
+  return result.error ? { ...result, values } : result;
+}
 
-  const bundle = await loadBooking(id);
-  if (!bundle) return { error: INVALID_INPUT, values };
-  const { booking, state, handovers } = bundle;
-  const existing = handovers.find((h) => h.kind === kind);
-  const db = createServiceClient();
-  const record = { mileage_km: parsed.data.mileage, fuel_eighths: parsed.data.fuel, notes: str(form, 'notes').slice(0, 4000) };
-
-  if (existing) {
-    // Correcting an earlier record keeps the status as it is; the change is audited.
-    await db.from('handovers').update(record).eq('id', existing.id);
-    await audit({ actor, action: `handover.${kind}_updated`, bookingId: id, entityType: 'handover', entityId: existing.id, metadata: record });
-    refresh(id);
-    return { ok: ['Rekod dikemas kini.', 'Record updated.'], values };
-  }
-
-  if (kind === 'pickup') {
-    if (booking.rental_status !== 'not_started') return { error: ['Kereta ini sudah direkodkan sebagai diambil.', 'This car is already recorded as picked up.'], values };
-    if (!state.readyForPickup) {
-      return {
-        error: [
-          'Belum sedia untuk diambil: bayaran mesti disahkan, semua pemandu diluluskan dan perjanjian semasa ditandatangani.',
-          'Not ready for pickup: payment must be confirmed, every driver approved and the current agreement signed.',
-        ],
-        values,
-      };
-    }
-  } else {
-    if (booking.rental_status !== 'picked_up') return { error: ['Rekod ambil kereta dahulu sebelum pemulangan.', 'Record the pickup before the return.'], values };
-    const pickup = handovers.find((h) => h.kind === 'pickup');
-    if (pickup?.mileage_km != null && parsed.data.mileage < pickup.mileage_km) {
-      return { error: ['Odometer pulang tidak boleh kurang daripada semasa ambil.', 'The return odometer cannot be lower than at pickup.'], values };
-    }
-  }
-
-  const { data: created, error } = await db.from('handovers').insert({ booking_id: id, kind, ...record, recorded_by: actor.id }).select('id').single();
-  if (error || !created) return { error: dbError(error), values };
-  await db
-    .from('bookings')
-    .update({ rental_status: kind === 'pickup' ? 'picked_up' : 'returned', updated_at: new Date().toISOString() })
-    .eq('id', id)
-    .eq('rental_status', kind === 'pickup' ? 'not_started' : 'picked_up');
-  await audit({ actor, action: `handover.${kind}`, bookingId: id, entityType: 'handover', entityId: created.id, metadata: { mileage_km: record.mileage_km, fuel_eighths: record.fuel_eighths } });
-  refresh(id);
-  revalidatePath('/admin');
-  return kind === 'pickup'
-    ? { ok: ['Ambil kereta direkodkan. Tambah gambar keadaan di bawah.', 'Pickup recorded. Add condition photos below.'] }
-    : { ok: ['Pemulangan direkodkan. Selesaikan deposit di bahagian Deposit.', 'Return recorded. Settle the deposit in the Deposit section.'] };
+/** Confirms a pickup or return once it has its photos; a pickup also needs the booking ready and the car's papers valid. */
+export async function confirmHandoverAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const actor = await admin();
+  if (!actor) return { error: FORBIDDEN };
+  const id = bookingId(form);
+  const kind = form.get('kind');
+  if (!id || !isHandoverKind(kind)) return { error: INVALID_INPUT };
+  return confirmHandover({ bookingId: id, kind }, { user: actor, role: 'admin' });
 }
 
 /** Admin decision on a renter's cancellation or date-change request. Never refunds by itself. */

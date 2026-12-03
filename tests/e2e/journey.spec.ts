@@ -7,9 +7,10 @@ import { businessSerenaId, expectNoHorizontalOverflow, serviceClient, setLanguag
  * The whole post-payment journey, through the real pages:
  * renter submits a licence -> admin requests a correction -> renter resubmits
  * -> admin approves -> renter signs -> both download the same signed PDF ->
- * admin records deposit, pickup and return. Then the same renter books again:
- * the approved driver is reused, and editing that driver withdraws the approval
- * from every upcoming booking at once.
+ * admin records the deposit, then the pickup and the return (readings, four
+ * photos, confirm). Then the same renter books again: the approved driver
+ * is reused, and editing that driver withdraws the approval from every
+ * upcoming booking at once.
  *
  * The rental payment itself is simulated by calling the same database function
  * the Stripe webhook calls. All records use *@example.test and are removed afterwards.
@@ -209,7 +210,7 @@ test.describe('renter and admin journey', () => {
 
     // Recording pickup is refused until the agreement is signed.
     await admin.goto(adminUrl);
-    await expect(admin.locator('#handover').getByRole('button', { name: 'Rekod ambil kereta' })).toHaveCount(0);
+    await expect(admin.locator('#handover').getByRole('button', { name: 'Simpan bacaan ambil' })).toHaveCount(0);
 
     // --- Renter: reads the full agreement, accepts and signs ---
     await renter.goto(bookingUrl);
@@ -270,22 +271,31 @@ test.describe('renter and admin journey', () => {
     await recordDeposit('collected');
     await expect.poll(async () => (await db.from('bookings').select('deposit_status').eq('id', bookingId).single()).data?.deposit_status).toBe('collected');
 
-    await admin.goto(adminUrl);
-    const handover = admin.locator('#handover');
-    await handover.getByLabel('Odometer (km)').first().fill('45210');
-    await handover.getByRole('button', { name: 'Rekod ambil kereta' }).click();
-    await admin.getByRole('button', { name: 'Ya, teruskan' }).click();
-    await expect.poll(async () => (await db.from('bookings').select('rental_status').eq('id', bookingId).single()).data?.rental_status).toBe('picked_up');
+    // Each handover is two steps: save the readings, add at least four photos, then confirm.
+    const rentalStatus = async () => (await db.from('bookings').select('rental_status').eq('id', bookingId).single()).data?.rental_status;
+    const handOver = async (kind: 'pickup' | 'return', mileage: string, save: string, confirm: string) => {
+      await admin.goto(adminUrl);
+      const section = admin.locator(`#handover-${kind}`);
+      await section.getByLabel('Odometer (km)').fill(mileage);
+      await section.getByRole('button', { name: save }).click();
+      await expect(admin.getByTestId(`handover-${kind}-status`)).toContainText('Belum disahkan');
+      await section.locator('input[type="file"]').setInputFiles([1, 2, 3, 4].map((n) => photo(`${kind}-${n}.jpg`)));
+      await expect(admin.getByTestId(`handover-${kind}-photo`)).toHaveCount(4);
+      await section.getByRole('button', { name: confirm }).click();
+      await admin.getByRole('button', { name: 'Ya, teruskan' }).click();
+    };
+    await handOver('pickup', '45210', 'Simpan bacaan ambil', 'Sahkan ambil kereta');
+    await expect.poll(rentalStatus).toBe('picked_up');
 
     await renter.goto(bookingUrl);
     await expect(renter.getByTestId('next-active')).toBeVisible();
+    // The renter sees the condition photos of their own booking.
+    await expect(renter.getByTestId('renter-pickup-photo')).toHaveCount(4);
+    const { data: pickupPhotos } = await db.from('handover_photos').select('id').eq('booking_id', bookingId);
+    expect((await renter.request.get(`/api/handover-photos/${pickupPhotos![0].id}`, { maxRedirects: 0 })).status()).toBe(302);
 
-    await admin.goto(adminUrl);
-    await handover.getByRole('button', { name: 'Rekod pemulangan' }).scrollIntoViewIfNeeded();
-    await handover.getByLabel('Odometer (km)').last().fill('45630');
-    await handover.getByRole('button', { name: 'Rekod pemulangan' }).click();
-    await admin.getByRole('button', { name: 'Ya, teruskan' }).click();
-    await expect.poll(async () => (await db.from('bookings').select('rental_status').eq('id', bookingId).single()).data?.rental_status).toBe('returned');
+    await handOver('return', '45630', 'Simpan bacaan pulang', 'Sahkan pemulangan');
+    await expect.poll(rentalStatus).toBe('returned');
 
     await admin.goto(adminUrl);
     await recordDeposit('returned');
@@ -301,13 +311,14 @@ test.describe('renter and admin journey', () => {
     expect(payments).toEqual([{ amount_sen: 70000, status: 'succeeded' }]);
     const { data: ledger } = await db.from('deposit_transactions').select('kind, amount_sen, recorded_by').eq('booking_id', bookingId).order('created_at');
     expect(ledger!.map((l) => [l.kind, l.amount_sen])).toEqual([['collected', 50000], ['returned', 50000]]);
-    const { data: handovers } = await db.from('handovers').select('kind, mileage_km, recorded_by').eq('booking_id', bookingId).order('recorded_at');
+    const { data: handovers } = await db.from('handovers').select('kind, mileage_km, recorded_by, completed_at').eq('booking_id', bookingId).order('recorded_at');
     expect(handovers!.map((h) => [h.kind, h.mileage_km])).toEqual([['pickup', 45210], ['return', 45630]]);
+    for (const h of handovers!) expect(h.completed_at, `${h.kind} confirmed`).not.toBeNull();
     const adminId = userIds[1];
     for (const row of [...ledger!, ...handovers!]) expect(row.recorded_by).toBe(adminId);
     const { data: auditRows } = await db.from('audit_log').select('action').eq('booking_id', bookingId);
     const actions = new Set(auditRows!.map((a) => a.action));
-    for (const action of ['agreement.generated', 'agreement.signed', 'agreement.downloaded', 'handover.pickup', 'handover.return', 'deposit.collected', 'deposit.returned']) {
+    for (const action of ['agreement.generated', 'agreement.signed', 'agreement.downloaded', 'handover.pickup_recorded', 'handover.pickup', 'handover.return_recorded', 'handover.return', 'handover.photo_added', 'deposit.collected', 'deposit.returned']) {
       expect(actions, `audit entry ${action}`).toContain(action);
     }
     // The driver and their documents belong to the account, so their entries name the driver or document.
@@ -379,7 +390,7 @@ test.describe('renter and admin journey', () => {
       await expect(renter.getByText('Sedia untuk diambil')).toHaveCount(0);
       await admin.goto(`/admin/bookings/${id}`);
       await expect(admin.locator('#status').getByText('Sedia untuk diambil')).toHaveCount(0);
-      await expect(admin.locator('#handover').getByRole('button', { name: 'Rekod ambil kereta' })).toHaveCount(0);
+      await expect(admin.locator('#handover').getByRole('button', { name: 'Simpan bacaan ambil' })).toHaveCount(0);
     }
     const { data: audit } = await db.from('audit_log').select('action').eq('entity_id', driverId).eq('action', 'driver.approval_withdrawn');
     expect(audit).toHaveLength(1);

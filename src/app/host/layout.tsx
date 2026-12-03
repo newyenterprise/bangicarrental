@@ -19,8 +19,10 @@ export default async function HostLayout({ children }: { children: React.ReactNo
       <TestModeBanner />
       <SiteHeader />
       {approved && (
-        <nav aria-label={L('Menu hos', 'Host menu')} className="container-narrow flex gap-1">
+        <nav aria-label={L('Menu hos', 'Host menu')} className="container-narrow flex flex-wrap gap-1">
           <Link href="/host" className="btn-plain text-sm">{L('Kereta saya', 'My cars')}</Link>
+          <Link href="/host/bookings" className="btn-plain text-sm">{L('Tempahan', 'Bookings')}</Link>
+          <Link href="/host/calendar" className="btn-plain text-sm">{L('Kalendar', 'Calendar')}</Link>
           <Link href="/host/settings" className="btn-plain text-sm">{L('Tetapan', 'Settings')}</Link>
         </nav>
       )}

@@ -1,8 +1,8 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { AdminForm } from '@/components/admin/AdminForm';
-import { FileUpload } from '@/components/admin/FileUpload';
 import { Disclosure, Empty, PageTitle, Row, Section, StatusTag } from '@/components/admin/ui';
+import { HandoverPanel } from '@/components/HandoverPanel';
 import { actorEmails, loadBooking } from '@/lib/admin/data';
 import {
   AGREEMENT_STATUS,
@@ -12,7 +12,6 @@ import {
   DEPOSIT_STATUS,
   DOCUMENT_KIND,
   DRIVER_STATUS,
-  FUEL_OPTIONS,
   PAYMENT_STATUS,
   REFUND_STATUS,
   RENTAL_STATUS,
@@ -21,18 +20,20 @@ import {
 } from '@/lib/admin/labels';
 import { requireAdmin } from '@/lib/auth';
 import { isPaid, licenceCovers, missingDocuments } from '@/lib/booking-state';
+import { PICKUP_BLOCKER_MESSAGE, expiredPapers } from '@/lib/handover-rules';
 import { getLocale, pick } from '@/lib/i18n/server';
 import { formatRM } from '@/lib/money';
 import { createServiceClient } from '@/lib/supabase/server';
-import { formatDate, formatDateTime, toKlLocal } from '@/lib/time';
+import { formatDate, formatDateTime, klDateKey, toKlLocal } from '@/lib/time';
 import type { Vehicle } from '@/lib/types';
 import {
   cancelBookingAction,
   decideRequestAction,
+  confirmHandoverAction,
   depositAction,
-  handoverAction,
   moveBookingAction,
   refundAction,
+  saveHandoverAction,
 } from './actions';
 
 export default async function AdminBookingPage({ params }: PageProps<'/admin/bookings/[id]'>) {
@@ -57,8 +58,6 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
   const deducted = deposits.filter((d) => d.kind === 'deduction').reduce((s, d) => s + d.amount_sen, 0);
   const returned = deposits.filter((d) => d.kind === 'returned').reduce((s, d) => s + d.amount_sen, 0);
   const held = collected - deducted - returned;
-  const pickup = handovers.find((h) => h.kind === 'pickup');
-  const ret = handovers.find((h) => h.kind === 'return');
   const hidden = (form: string, extra: Record<string, string> = {}) => ({ booking_id: booking.id, form_id: `${form}-`, ...extra });
 
   // Exactly what still blocks handing over the keys.
@@ -74,9 +73,9 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
   }
   if (!currentAgreement) missing.push(L('Perjanjian belum dijana', 'Agreement not generated'));
   else if (currentAgreement.status !== 'signed') missing.push(L('Perjanjian semasa belum ditandatangani', 'Current agreement is not signed'));
+  for (const paper of vehicle ? expiredPapers(vehicle, klDateKey(new Date())) : []) missing.push(L(...PICKUP_BLOCKER_MESSAGE[paper]));
 
   const canChange = booking.status === 'confirmed' && booking.rental_status === 'not_started';
-  const fuel = (n: number | null) => (n == null ? '-' : `${n}/8`);
 
   return (
     <div className="mx-auto max-w-3xl space-y-4">
@@ -89,6 +88,13 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
       {booking.payment_status === 'needs_attention' && (
         <p role="alert" className="notice notice-danger font-semibold">
           {booking.attention_reason && ATTENTION_REASON[booking.attention_reason] ? L(...ATTENTION_REASON[booking.attention_reason]) : L('Bayaran perlu perhatian.', 'This payment needs attention.')}
+        </p>
+      )}
+
+      {booking.handover_refused_at && (
+        <p role="alert" className="notice notice-danger font-semibold">
+          {L('Kereta tidak dapat diserahkan kepada penyewa.', 'The car could not be handed over to the renter.')}{' '}
+          <a href="#handover" className="underline">{L('Lihat sebab dan putuskan langkah seterusnya.', 'See why and decide what happens next.')}</a>
         </p>
       )}
 
@@ -363,70 +369,19 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
           </p>
         )}
 
-        {[
-          { kind: 'pickup' as const, record: pickup, title: L('Ambil kereta', 'Pickup'), allowed: booking.rental_status === 'not_started' ? missing.length === 0 : !!pickup },
-          { kind: 'return' as const, record: ret, title: L('Pulang kereta', 'Return'), allowed: booking.rental_status === 'picked_up' || !!ret },
-        ].map(({ kind, record, title, allowed }) => (
-          <div key={kind} className="mt-4">
-            <h3 className="font-bold">{title}</h3>
-            {record ? (
-              <>
-                <dl className="text-sm">
-                  <Row label={L('Odometer', 'Odometer')}>{record.mileage_km?.toLocaleString('en-MY') ?? '-'} km</Row>
-                  <Row label={L('Bahan api', 'Fuel')}>{fuel(record.fuel_eighths)}</Row>
-                  <Row label={L('Nota', 'Notes')}>{record.notes || '-'}</Row>
-                  <Row label={L('Direkod oleh', 'Recorded by')}>{who(record.recorded_by)} · {formatDateTime(record.recorded_at, locale)}</Row>
-                </dl>
-                <div className="mt-2 flex flex-wrap items-center gap-2">
-                  {handoverPhotos
-                    .filter((p) => p.handover_id === record.id)
-                    .map((p, index) => (
-                      <a key={p.id} href={`/api/admin/handover-photos/${p.id}`} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
-                        {L('Gambar', 'Photo')} {index + 1} ↗
-                      </a>
-                    ))}
-                  <FileUpload
-                    url="/api/admin/handover-photos"
-                    fields={{ handover_id: record.id }}
-                    label={L('+ Gambar keadaan', '+ Condition photo')}
-                    accept="image/jpeg,image/png,image/webp,image/heic,image/heif"
-                    multiple
-                    capture
-                  />
-                </div>
-                <Disclosure summary={L('Betulkan rekod ini', 'Correct this record')}>
-                  <AdminForm
-                    action={handoverAction}
-                    hidden={hidden(`${kind}-edit`, { kind })}
-                    compact
-                    secondary
-                    submitLabel={L('Simpan pembetulan', 'Save correction')}
-                    fields={[
-                      { name: 'mileage_km', label: L('Odometer (km)', 'Odometer (km)'), type: 'number', required: true, min: 0, inputMode: 'numeric', defaultValue: String(record.mileage_km ?? '') },
-                      { name: 'fuel_eighths', label: L('Paras bahan api', 'Fuel level'), type: 'select', required: true, options: FUEL_OPTIONS, defaultValue: String(record.fuel_eighths ?? 8) },
-                      { name: 'notes', label: L('Nota keadaan', 'Condition notes'), type: 'textarea', defaultValue: record.notes },
-                    ]}
-                  />
-                </Disclosure>
-              </>
-            ) : allowed ? (
-              <AdminForm
-                action={handoverAction}
-                hidden={hidden(kind, { kind })}
-                submitLabel={kind === 'pickup' ? L('Rekod ambil kereta', 'Record pickup') : L('Rekod pemulangan', 'Record return')}
-                confirm={kind === 'pickup' ? L('Sahkan kunci diserahkan kepada penyewa?', 'Confirm the keys were handed to the renter?') : L('Sahkan kereta telah dipulangkan?', 'Confirm the car has been returned?')}
-                confirmFields={['mileage_km', 'fuel_eighths']}
-                fields={[
-                  { name: 'mileage_km', label: L('Odometer (km)', 'Odometer (km)'), type: 'number', required: true, min: 0, inputMode: 'numeric' },
-                  { name: 'fuel_eighths', label: L('Paras bahan api', 'Fuel level'), type: 'select', required: true, options: FUEL_OPTIONS, defaultValue: '8' },
-                  { name: 'notes', label: L('Nota keadaan (calar, kebersihan…)', 'Condition notes (scratches, cleanliness…)'), type: 'textarea' },
-                ]}
-              />
-            ) : (
-              <Empty>{kind === 'pickup' ? L('Boleh direkod apabila tempahan sedia untuk diambil.', 'Can be recorded once the booking is ready for pickup.') : L('Boleh direkod selepas kereta diambil.', 'Can be recorded after the car is picked up.')}</Empty>
-            )}
-          </div>
-        ))}
+        <HandoverPanel
+          bookingId={booking.id}
+          bookingConfirmed={booking.status === 'confirmed'}
+          rentalStatus={booking.rental_status}
+          canStartPickup={missing.length === 0}
+          handovers={handovers}
+          photos={handoverPhotos}
+          refusal={booking.handover_refused_at ? { at: booking.handover_refused_at, note: booking.handover_refused_note } : null}
+          actions={{ save: saveHandoverAction, confirm: confirmHandoverAction }}
+          recordedBy={who}
+          L={L}
+          locale={locale}
+        />
       </Section>
 
       <Section id="requests" title={L('Permintaan pelanggan', 'Customer requests')}>

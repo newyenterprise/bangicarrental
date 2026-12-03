@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { expectNoHorizontalOverflow, klLocal, RUN, serviceClient, signIn, testEmail } from './helpers';
+import { createCommunityCar, expectNoHorizontalOverflow, klLocal, RUN, serviceClient, signIn, testEmail } from './helpers';
 
 /**
  * Becoming a host, through the real pages: a person applies with a MyKad and proof of address,
@@ -356,5 +356,144 @@ test.describe('host applications', () => {
     await expect(host.getByText('perlu disemak semula')).toBeVisible();
     const { data: identityBack } = await db.from('vehicles').select('listing_status, active').eq('id', vehicleId).single();
     expect(identityBack).toMatchObject({ listing_status: 'pending_review', active: false });
+  });
+});
+
+/**
+ * A host hands their own car over: the booking is paid, its driver approved and the agreement signed (set up
+ * directly), then the host records the readings, cannot confirm with three photos, and confirms with four.
+ * The host sees the driver's name and the last four licence characters, never the renter's papers.
+ */
+test.describe('host handover', () => {
+  test.describe.configure({ mode: 'serial' });
+
+  let db: SupabaseClient;
+  let car: Awaited<ReturnType<typeof createCommunityCar>> | null = null;
+  let bookingId = '';
+  const ID_NUMBER = '900101145555';
+  const LICENCE = 'D98765432';
+
+  test.beforeAll(() => {
+    db = serviceClient();
+  });
+
+  test.afterAll(async () => {
+    if (!db) return;
+    if (bookingId) {
+      const { data: photos } = await db.from('handover_photos').select('storage_path').eq('booking_id', bookingId);
+      if (photos?.length) await db.storage.from('handover-photos').remove(photos.map((p) => p.storage_path as string));
+      await db.from('email_outbox').delete().eq('booking_id', bookingId);
+      await db.from('audit_log').delete().eq('booking_id', bookingId);
+      await db.from('bookings').delete().eq('id', bookingId);
+    }
+    if (car) await car.remove();
+  });
+
+  test('a host cannot confirm a pickup with 3 photos, confirms it with 4, and sees the driver\'s name and last four licence characters but no document links', async ({ browser }, testInfo) => {
+    test.setTimeout(180_000);
+    const tag = `handover${testInfo.project.name}`;
+    car = await createCommunityCar(tag);
+    const { data: vehicle } = await db.from('vehicles').select('model_id, host_id').eq('id', car.id).single();
+    const { data: hostRow } = await db.from('hosts').select('user_id').eq('id', vehicle!.host_id).single();
+
+    // --- Arrange: a paid booking on the host's car, ready for pickup ---
+    const renterEmail = testEmail(`handover-renter-${testInfo.project.name}`);
+    const { data: booking, error: bookingError } = await db
+      .from('bookings')
+      .insert({
+        reference: `BCR-H${RUN}${testInfo.project.name}`.slice(0, 20).toUpperCase(),
+        customer_name: 'Aina Binti Ali',
+        customer_email: renterEmail,
+        customer_phone: '012-345 6789',
+        model_id: vehicle!.model_id,
+        vehicle_id: car.id,
+        starts_at: new Date(Date.now() - 3600_000).toISOString(),
+        ends_at: new Date(Date.now() + 2 * 86_400_000).toISOString(),
+        status: 'confirmed',
+        payment_status: 'paid',
+        days: 2,
+        daily_rate_sen: 20000,
+        rental_total_sen: 40000,
+        deposit_sen: 30000,
+      })
+      .select('id, reference')
+      .single();
+    expect(bookingError).toBeNull();
+    bookingId = booking!.id as string;
+    const { data: dates } = await db.from('bookings').select('starts_at, ends_at').eq('id', bookingId).single();
+    const { error: occupancyError } = await db
+      .from('occupancy')
+      .insert({ vehicle_id: car.id, period: `[${dates!.starts_at},${dates!.ends_at})`, kind: 'booking', booking_id: bookingId });
+    expect(occupancyError).toBeNull();
+    const { data: driver } = await db
+      .from('drivers')
+      .insert({ full_name: 'Aina Binti Ali', id_number: ID_NUMBER, licence_number: LICENCE, licence_expiry: '2099-12-31', phone: '0123456789', status: 'approved' })
+      .select('id')
+      .single();
+    await db.from('booking_drivers').insert({ booking_id: bookingId, driver_id: driver!.id, is_primary: true });
+    const { data: template } = await db.from('agreement_templates').select('id').eq('locale', 'ms').limit(1).single();
+    await db.from('agreements').insert({
+      booking_id: bookingId, version: 1, template_id: template!.id, locale: 'ms', title: 'E2E', rendered_body: 'E2E', details_hash: 'e2e', status: 'signed', signed_at: new Date().toISOString(),
+    });
+
+    // --- Host: finds the booking and sees only what a host may see ---
+    const host = await (await browser.newContext()).newPage();
+    await signIn(host, testEmail(`host-${tag}`));
+    await host.goto('/host/bookings');
+    await expectNoHorizontalOverflow(host, 'host bookings (ms)');
+    await host.locator(`a[href="/host/bookings/${bookingId}"]`).click();
+    await expect(host.getByTestId('host-booking-reference')).toHaveText(booking!.reference as string);
+    await expectNoHorizontalOverflow(host, 'host booking (ms)');
+    const driverRow = host.getByTestId('host-driver');
+    await expect(driverRow).toContainText('Aina Binti Ali');
+    await expect(driverRow).toContainText('5432');
+    await expect(driverRow).toContainText('Disahkan');
+    const page = await host.content();
+    for (const secret of [ID_NUMBER, LICENCE, renterEmail]) expect(page, 'nothing private on the host page').not.toContain(secret);
+    await expect(host.locator('a[href^="/api/documents/"]')).toHaveCount(0);
+    await expect(host.getByRole('link', { name: '012-345 6789' })).toBeVisible();
+
+    // --- Host: readings first; they do not hand the car over by themselves ---
+    const pickup = host.locator('#handover-pickup');
+    await pickup.getByLabel('Odometer (km)').fill('32100');
+    await pickup.getByRole('button', { name: 'Simpan bacaan ambil' }).click();
+    await expect(host.getByTestId('handover-pickup-status')).toContainText('Belum disahkan');
+    expect((await db.from('bookings').select('rental_status').eq('id', bookingId).single()).data?.rental_status).toBe('not_started');
+
+    // --- Three photos are not enough ---
+    await pickup.locator('input[type="file"]').setInputFiles([photo('1.jpg'), photo('2.jpg'), photo('3.jpg')]);
+    await expect(host.getByTestId('handover-pickup-photo')).toHaveCount(3);
+    await pickup.getByRole('button', { name: 'Sahkan ambil kereta' }).click();
+    await host.getByRole('button', { name: 'Ya, teruskan' }).click();
+    await expect(host.getByRole('alert').filter({ hasText: 'sekurang-kurangnya 4 gambar' })).toBeVisible();
+    expect((await db.from('bookings').select('rental_status').eq('id', bookingId).single()).data?.rental_status).toBe('not_started');
+
+    // --- The fourth photo lets the pickup be confirmed ---
+    await pickup.locator('input[type="file"]').setInputFiles(photo('4.jpg'));
+    await expect(host.getByTestId('handover-pickup-photo')).toHaveCount(4);
+    await pickup.getByRole('button', { name: 'Sahkan ambil kereta' }).click();
+    await host.getByRole('button', { name: 'Ya, teruskan' }).click();
+    await expect.poll(async () => (await db.from('bookings').select('rental_status').eq('id', bookingId).single()).data?.rental_status).toBe('picked_up');
+    const { data: record } = await db.from('handovers').select('mileage_km, recorded_by, completed_at').eq('booking_id', bookingId).eq('kind', 'pickup').single();
+    expect(record).toMatchObject({ mileage_km: 32100, recorded_by: hostRow!.user_id });
+    expect(record!.completed_at).not.toBeNull();
+    await host.reload();
+    await expect(host.getByTestId('handover-pickup-status')).toContainText('Disahkan');
+
+    // --- The photos are private: the host opens one, a stranger cannot ---
+    const { data: photos } = await db.from('handover_photos').select('id').eq('booking_id', bookingId);
+    expect(photos).toHaveLength(4);
+    expect((await host.request.get(`/api/handover-photos/${photos![0].id}`, { maxRedirects: 0 })).status()).toBe(302);
+    const stranger = await (await browser.newContext()).newPage();
+    const strangerId = await signIn(stranger, testEmail(`handover-stranger-${testInfo.project.name}`));
+    expect((await stranger.request.get(`/api/handover-photos/${photos![0].id}`, { maxRedirects: 0 })).status()).toBe(404);
+    await stranger.context().close();
+    await db.auth.admin.deleteUser(strangerId);
+
+    // --- The host's calendar shows the booking by reference only ---
+    await host.goto(`/host/calendar?month=${klLocal(0).slice(0, 7)}`);
+    await expectNoHorizontalOverflow(host, 'host calendar (ms)');
+    await expect(host.locator(`a[href="/host/bookings/${bookingId}"]`)).toHaveText(booking!.reference as string);
+    await expect(host.getByText('Aina Binti Ali')).toHaveCount(0);
   });
 });

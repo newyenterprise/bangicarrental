@@ -4,7 +4,7 @@ import { useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useL } from '@/lib/i18n/client';
 
-/** Admin-only upload (condition photos, model images) with progress, via an authenticated route. */
+/** Upload with progress through an authenticated route (condition photos, model images); the route checks who may upload. */
 export function FileUpload({
   url,
   fields,
