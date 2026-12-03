@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import { audit } from '@/lib/audit';
 import { getSessionUser } from '@/lib/auth';
 import { getCarPhotos, resolveCarActor, revalidateCar, touchVehicle } from '@/lib/host/listings';
+import { stripImageMetadata } from '@/lib/image-metadata';
 import { MAX_LISTING_PHOTOS, MAX_LISTING_PHOTO_BYTES, hostCanEditListing } from '@/lib/host/rules';
 import { BUCKETS, removeObjects, sniffFile } from '@/lib/storage';
 import { createServiceClient } from '@/lib/supabase/server';
@@ -17,6 +18,8 @@ const fail = (error: ErrorKey, status: number) => NextResponse.json({ error }, {
  * A photo of a car, for its host or for any admin. Images only (JPEG, PNG or WebP), at most 5 MB each and
  * at most 10 per car. The photo goes to the public listing-photos bucket under the car's id and a random name,
  * so the path says nothing about the host. The file type is read from its first bytes, not from its name.
+ * The photo's metadata (Exif with GPS coordinates, XMP, IPTC, text) is removed before it is stored, so a
+ * published photo cannot reveal where it was taken; a file that cannot be read that far is refused.
  */
 export async function POST(request: Request) {
   const declared = Number(request.headers.get('content-length') ?? 0);
@@ -45,13 +48,20 @@ export async function POST(request: Request) {
   const type = sniffFile(bytes, false);
   // The public bucket only takes web image formats.
   if (!type || type.mime === 'image/heic') return fail('errFileType', 415);
+  let clean: Uint8Array;
+  try {
+    clean = stripImageMetadata(bytes, type.mime);
+  } catch {
+    return fail('errFileType', 415);
+  }
 
   const existing = await getCarPhotos(vehicle.id);
   if (existing.length >= MAX_LISTING_PHOTOS) return fail('errPhotoLimit', 409);
 
   const db = createServiceClient();
   const path = `${vehicle.id}/${randomUUID()}.${type.ext}`;
-  const { error: uploadError } = await db.storage.from(BUCKETS.listingPhotos).upload(path, bytes, { contentType: type.mime, upsert: false, cacheControl: '31536000' });
+  // A short cache lifetime, so a photo the host removes stops being served soon after.
+  const { error: uploadError } = await db.storage.from(BUCKETS.listingPhotos).upload(path, clean, { contentType: type.mime, upsert: false, cacheControl: '3600' });
   if (uploadError) return fail('errUpload', 502);
 
   const sortOrder = existing.length ? Math.max(...existing.map((p) => p.sort_order)) + 1 : 0;
@@ -76,7 +86,7 @@ export async function POST(request: Request) {
     action: 'vehicle_photo.added',
     entityType: 'vehicle',
     entityId: vehicle.id,
-    metadata: { photo_id: created.id, size_bytes: bytes.length, mime_type: type.mime, by: role },
+    metadata: { photo_id: created.id, size_bytes: clean.length, mime_type: type.mime, by: role },
   });
   revalidateCar(vehicle.id);
   return NextResponse.json({ ok: true, photo: { id: created.id } }, { headers: { 'Cache-Control': 'no-store' } });
