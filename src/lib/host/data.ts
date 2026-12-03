@@ -28,8 +28,10 @@ export async function listHostBookings(): Promise<HostBooking[]> {
 export async function getHostBooking(id: string): Promise<{ booking: HostBooking; drivers: HostBookingDriver[] } | null> {
   if (!UUID.test(id)) return null;
   const supabase = await createUserClient();
-  const { data: booking } = await supabase.from('host_bookings').select('*').eq('id', id).maybeSingle();
+  const { data: booking, error } = await supabase.from('host_bookings').select('*').eq('id', id).maybeSingle();
+  if (error) throw new Error('Could not load booking');
   if (!booking) return null;
+  // The error is ignored on purpose: the view does not exist until Task 7, which removes this ignore.
   const { data: drivers } = await supabase
     .from('host_booking_drivers')
     .select('*')
