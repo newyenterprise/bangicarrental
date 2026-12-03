@@ -14,9 +14,12 @@ import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parse } from 'dotenv';
+import { assertLocalOrAllowed, isLocalSupabaseUrl } from './local-guard.mjs';
+
+export { assertLocalOrAllowed, isLocalSupabaseUrl };
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const ENV_FILE = '.env.rehearsal';
@@ -24,16 +27,6 @@ const PORT = 3100;
 const APP_URL = `http://localhost:${PORT}`;
 // Services the tests do not need. Auth, Storage, the REST API, the database and the mail catcher stay.
 const EXCLUDED = 'studio,imgproxy,logflare,vector,edge-runtime,realtime,supavisor,postgres-meta';
-
-/** True only for a Supabase URL that points at this machine (localhost or 127.0.0.1). */
-export function isLocalSupabaseUrl(value) {
-  try {
-    const { protocol, hostname } = new URL(value ?? '');
-    return (protocol === 'http:' || protocol === 'https:') && (hostname === 'localhost' || hostname === '127.0.0.1');
-  } catch {
-    return false;
-  }
-}
 
 function fail(message) {
   console.error(message);
@@ -79,14 +72,27 @@ function startStack() {
   console.log(`\nWrote ${ENV_FILE} for the local stack at ${new URL(url).host}. Run \`pnpm test:local\` next.`);
 }
 
+/** Env files Next.js loads in development (besides .env.rehearsal, which the script passes in itself). */
+const NEXT_ENV_FILES = ['.env.example', '.env.local', '.env', '.env.development', '.env.development.local'];
+
+/** The variable names (never the values) found in the given env files; a missing file counts as empty. */
+function namesInEnvFiles(files) {
+  return files.flatMap((file) => {
+    const path = resolve(ROOT, file);
+    return existsSync(path) ? Object.keys(parse(readFileSync(path))) : [];
+  });
+}
+
 /**
- * The environment for the dev server and the tests: this process's environment, every setting named in
- * .env.example blanked, then the values of the rehearsal file. Next.js reads .env.local too, but it never
- * replaces a value that is already set (even an empty one), so nothing of the real project gets through.
+ * The environment for the dev server and the tests: this process's environment, then every name found in
+ * .env.example, .env.local, .env, .env.development and .env.development.local set to an empty string, then
+ * the values of the rehearsal file, then the app's own address. Next.js reads those files too, but it never
+ * replaces a value that is already set (even an empty one), so nothing of the real project gets through,
+ * not even a variable that was added to .env.local and never to .env.example.
  */
-export function rehearsalEnv(fileValues) {
-  const names = Object.keys(parse(readFileSync(new URL('../.env.example', import.meta.url))));
-  return { ...process.env, ...Object.fromEntries(names.map((name) => [name, ''])), ...fileValues, ENV_FILE, NODE_ENV: 'development' };
+export function rehearsalEnv(fileValues, files = NEXT_ENV_FILES) {
+  const blank = Object.fromEntries(namesInEnvFiles(files).map((name) => [name, '']));
+  return { ...process.env, ...blank, ...fileValues, APP_URL, E2E_BASE_URL: APP_URL, ENV_FILE, NODE_ENV: 'development' };
 }
 
 /** Resolves true when nothing is listening on the port (an unknown server must never be reused). */
@@ -169,9 +175,9 @@ async function runLocalTests() {
   process.exit(failed ? 1 : 0);
 }
 
-const command = process.argv[2];
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const command = process.argv[2];
   if (command === 'start') startStack();
-  else if (command === 'test') await runLocalTests();
+  else if (command === 'test') runLocalTests().catch((error) => fail(String(error?.message ?? error)));
   else fail('Usage: node scripts/local-stack.mjs <start|test>');
 }

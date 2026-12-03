@@ -1,8 +1,11 @@
 import { defineConfig, devices } from '@playwright/test';
 import { config } from 'dotenv';
+import { assertLocalOrAllowed } from './scripts/local-guard.mjs';
 
 // ENV_FILE picks the settings file: .env.local by default, .env.rehearsal for the local stack (pnpm test:local).
 config({ path: process.env.ENV_FILE || '.env.local', quiet: true });
+// The browser tests create accounts, bookings and files: only against a local stack unless ALLOW_REMOTE_TESTS=1.
+assertLocalOrAllowed(process.env.SUPABASE_URL, 'playwright.config.ts');
 
 const baseURL = process.env.E2E_BASE_URL || 'http://localhost:3000';
 

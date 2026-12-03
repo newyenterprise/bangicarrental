@@ -29,7 +29,7 @@
 // with a non-zero code.
 import { config } from 'dotenv';
 import { createClient } from '@supabase/supabase-js';
-import { isLocalSupabaseUrl } from './local-stack.mjs';
+import { isLocalSupabaseUrl } from './local-guard.mjs';
 
 config({ path: process.env.ENV_FILE || '.env.local', quiet: true });
 config({ quiet: true });

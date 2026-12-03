@@ -1,13 +1,14 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { config } from 'dotenv';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { assertLocalOrAllowed } from '../../scripts/local-guard.mjs';
 
 /**
  * Runs against a real Supabase stack. It covers what the embedded database cannot:
  * true concurrency over separate connections, real Auth sessions and Storage.
  *
  *   pnpm test:local                              against the local Docker stack (the normal way)
- *   RUN_SUPABASE_TESTS=1 pnpm test:integration   against the project in .env.local
+ *   ALLOW_REMOTE_TESTS=1 RUN_SUPABASE_TESTS=1 pnpm test:integration   against the project in .env.local
  *
  * Uses SUPABASE_URL / SUPABASE_ANON_KEY / SUPABASE_SERVICE_ROLE_KEY from the file named
  * by ENV_FILE (default .env.local). All records use *@example.test and are removed afterwards.
@@ -18,6 +19,8 @@ const url = process.env.SUPABASE_URL ?? '';
 const anonKey = process.env.SUPABASE_ANON_KEY ?? '';
 const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY ?? '';
 const enabled = process.env.RUN_SUPABASE_TESTS === '1' && !!url && !!anonKey && !!serviceKey;
+// These tests create accounts and files: only against a local stack unless ALLOW_REMOTE_TESTS=1.
+if (enabled) assertLocalOrAllowed(url, 'tests/integration/supabase.test.ts');
 
 const run = Date.now().toString(36);
 const email = (name: string) => `it-${run}-${name}@example.test`;
