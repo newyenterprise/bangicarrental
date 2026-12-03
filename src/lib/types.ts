@@ -8,6 +8,8 @@ export type DepositStatus = 'due' | 'collected' | 'settled' | 'not_required';
 export type DriverStatus = 'draft' | 'submitted' | 'approved' | 'correction_requested';
 export type DocumentKind = 'identity' | 'licence';
 export type AgreementStatus = 'pending_signature' | 'signed' | 'superseded';
+export type HostStatus = 'applied' | 'approved' | 'rejected' | 'suspended';
+export type ListingStatus = 'draft' | 'pending_review' | 'listed' | 'paused' | 'rejected' | 'suspended';
 
 export type Settings = {
   id: 1;
@@ -34,6 +36,12 @@ export type Settings = {
   deposit_confirmed: boolean;
   live_payments_enabled: boolean;
   payment_provider: 'billplz' | 'stripe';
+  community_bookings_enabled: boolean;
+  host_postcodes: string[];
+  host_terms_version: number;
+  host_terms_ms: string;
+  host_terms_en: string;
+  max_vehicle_age_years: number;
   updated_at: string;
 };
 
@@ -51,23 +59,122 @@ export type VehicleModel = {
   prep_buffer_minutes: number;
   status: ModelStatus;
   sort_order: number;
+  min_daily_rate_sen: number | null;
+  max_daily_rate_sen: number | null;
+  max_deposit_sen: number | null;
 };
 
 export type Vehicle = {
   id: string;
   model_id: string;
+  host_id: string;
   label: string;
   registration_no: string;
   model_year: number | null;
   colour: string;
   notes: string;
   active: boolean;
+  daily_rate_sen: number;
+  deposit_sen: number;
+  prep_buffer_minutes: number;
+  description_ms: string;
+  description_en: string;
+  area: string;
+  address: string;
+  postcode: string;
+  pickup_instructions_ms: string;
+  pickup_instructions_en: string;
+  listing_status: ListingStatus;
+  review_note: string | null;
+  road_tax_expiry: string | null;
+  insurance_expiry: string | null;
   created_at: string;
+  updated_at: string;
+};
+
+export type Host = {
+  id: string;
+  user_id: string | null;
+  is_business: boolean;
+  legal_name: string;
+  id_number: string;
+  display_name: string;
+  phone: string;
+  address: string;
+  postcode: string;
+  bank_name: string;
+  bank_account_name: string;
+  bank_account_no: string;
+  commission_pct: number | null;
+  status: HostStatus;
+  decision_note: string;
+  terms_version: number | null;
+  terms_accepted_at: string | null;
+  decided_at: string | null;
+  decided_by: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type VehiclePhoto = {
+  id: string;
+  vehicle_id: string;
+  storage_path: string;
+  sort_order: number;
+  created_at: string;
+};
+
+/** A row of the public_vehicles view: what a visitor may see of a listed car. */
+export type PublicVehicle = {
+  id: string;
+  model_id: string;
+  model_name: string;
+  model_slug: string;
+  seats: number;
+  transmission: 'automatic' | 'manual';
+  model_year: number | null;
+  colour: string;
+  description_ms: string;
+  description_en: string;
+  area: string;
+  daily_rate_sen: number;
+  deposit_sen: number;
+  host_first_name: string;
+  cover_photo_path: string | null;
+  sort_order: number;
+};
+
+/** A row of the host_bookings view. The phone is only filled in once the booking is confirmed. */
+export type HostBooking = {
+  id: string;
+  reference: string;
+  vehicle_id: string;
+  starts_at: string;
+  ends_at: string;
+  status: BookingStatus;
+  payment_status: PaymentStatus;
+  rental_status: RentalStatus;
+  days: number;
+  rental_total_sen: number;
+  deposit_sen: number;
+  customer_name: string;
+  customer_phone: string | null;
+};
+
+/** A row of the host_booking_drivers view (added with account-level drivers): no ID number, only the licence tail. */
+export type HostBookingDriver = {
+  booking_id: string;
+  full_name: string;
+  is_primary: boolean;
+  verified: boolean;
+  licence_last4: string;
 };
 
 export type Quote = {
   model_id: string;
   model_name: string;
+  vehicle_id: string;
+  host_id: string;
   starts_at: string;
   ends_at: string;
   days: number;
@@ -128,6 +235,9 @@ export type Driver = {
   submitted_at: string | null;
   reviewed_at: string | null;
   created_at: string;
+  /** Account-level drivers (Task 7). Absent from rows read before that migration. */
+  owner_id?: string | null;
+  is_self?: boolean;
 };
 
 export type DocumentRow = {
