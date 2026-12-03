@@ -186,6 +186,7 @@ test.describe('renter and admin journey', () => {
     await verification.getByLabel(/Apa yang perlu dibetulkan/).fill('Gambar lesen kabur. Sila ambil semula.');
     await verification.getByRole('button', { name: 'Hantar permintaan' }).click();
     await expect.poll(async () => (await db.from('drivers').select('status').eq('id', driver!.id).single()).data?.status).toBe('correction_requested');
+    await expect(verification.getByTestId('driver-decision')).toContainText('Pembetulan diminta');
 
     // --- Renter: sees exactly what to fix, replaces the licence, resubmits ---
     await renter.goto(bookingUrl);
@@ -207,6 +208,7 @@ test.describe('renter and admin journey', () => {
     await verification.getByRole('button', { name: 'Luluskan pemandu' }).click();
     await admin.getByRole('button', { name: 'Ya, teruskan' }).click();
     await expect.poll(async () => (await db.from('drivers').select('status').eq('id', driver!.id).single()).data?.status).toBe('approved');
+    await expect(verification.getByTestId('driver-decision')).toContainText('Diluluskan');
     await expect.poll(async () => (await db.from('agreements').select('status').eq('booking_id', bookingId).maybeSingle()).data?.status).toBe('pending_signature');
 
     // Recording pickup is refused until the agreement is signed.

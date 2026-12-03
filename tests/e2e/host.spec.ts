@@ -143,7 +143,10 @@ test.describe('host applications', () => {
 
     await admin.getByRole('button', { name: 'Luluskan hos' }).click();
     await admin.getByRole('button', { name: 'Ya, teruskan' }).click();
-    await expect(admin.getByText('Hos diluluskan')).toBeVisible();
+    // The form that held the success message is gone once the page shows the new status, so the outcome is read
+    // from the page itself.
+    await expect(admin.getByTestId('host-decision')).toContainText('Diluluskan');
+    await expect(admin.getByTestId('host-status')).toContainText('Diluluskan');
     const { data: approved } = await db.from('hosts').select('status, decided_by').eq('id', hostId).single();
     expect(approved).toMatchObject({ status: 'approved', decided_by: adminId });
     const { data: mail } = await db.from('email_outbox').select('template, to_email, locale').like('dedupe_key', `host_approved:${hostId}:%`);
@@ -287,7 +290,7 @@ test.describe('host applications', () => {
 
     await admin.getByRole('button', { name: 'Senaraikan kereta' }).click();
     await admin.getByRole('button', { name: 'Ya, teruskan' }).click();
-    await expect(admin.getByText('Kereta disenaraikan')).toBeVisible();
+    await expect(admin.getByTestId('listing-decision')).toContainText('Disenaraikan');
     const { data: listed } = await db.from('vehicles').select('listing_status, active, review_note').eq('id', vehicleId).single();
     expect(listed).toMatchObject({ listing_status: 'listed', active: true, review_note: null });
     const { data: onSite } = await db.from('public_vehicles').select('id, host_first_name').eq('id', vehicleId);
@@ -334,7 +337,7 @@ test.describe('host applications', () => {
       await admin.goto(`/admin/listings/${vehicleId}`);
       await admin.getByRole('button', { name: 'Senaraikan kereta' }).click();
       await admin.getByRole('button', { name: 'Ya, teruskan' }).click();
-      await expect(admin.getByText('Kereta disenaraikan')).toBeVisible();
+      await expect(admin.getByTestId('listing-decision')).toContainText('Disenaraikan');
     };
     const pause = async () => {
       await host.goto(`/host/cars/${vehicleId}`);

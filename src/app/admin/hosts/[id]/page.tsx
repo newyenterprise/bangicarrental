@@ -42,7 +42,7 @@ export default async function AdminHostPage({ params }: PageProps<'/admin/hosts/
         <Link href="/admin/hosts" className="btn-plain text-sm underline">← {L('Hos', 'Hosts')}</Link>
       </PageTitle>
 
-      <Section id="application" title={L('Permohonan', 'Application')} aside={<StatusTag status={host.status} labels={HOST_STATUS} L={L} />}>
+      <Section id="application" title={L('Permohonan', 'Application')} aside={<span data-testid="host-status"><StatusTag status={host.status} labels={HOST_STATUS} L={L} /></span>}>
         {host.status === 'applied' && !submitted && <p className="notice notice-warn mb-3 text-sm">{L('Pemohon baru memuat naik dokumen dan belum menghantar permohonan.', 'The applicant has only uploaded documents and has not sent the application yet.')}</p>}
         <dl className="text-sm">
           <Row label={L('Akaun', 'Account')}>{host.user_id ? (emails.get(host.user_id) ?? '-') : '-'}</Row>
@@ -81,6 +81,12 @@ export default async function AdminHostPage({ params }: PageProps<'/admin/hosts/
       </Section>
 
       <Section id="decision" title={L('Keputusan', 'Decision')}>
+        {/* The outcome is read from the host row, so it stays on the page after the form that made it is gone. */}
+        {host.decided_at && host.status !== 'applied' && (
+          <p className="notice mb-3 text-sm" role="status" data-testid="host-decision">
+            {L('Keputusan terakhir', 'Last decision')}: <StatusTag status={host.status} labels={HOST_STATUS} L={L} /> · {formatDateTime(host.decided_at, locale)}
+          </p>
+        )}
         {own && <p className="notice notice-warn text-sm" data-testid="own-application">{L(...OWN_APPLICATION_MESSAGE)}</p>}
         {!own && host.status === 'rejected' && <Empty>{L('Permohonan ini ditolak. Pemohon boleh memohon semula, kemudian ia muncul di sini.', 'This application was rejected. The applicant can apply again and it will appear here.')}</Empty>}
         {!own && (host.status === 'applied' || host.status === 'suspended') && (

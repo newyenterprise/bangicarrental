@@ -52,7 +52,7 @@ export default async function AdminDriverReviewPage({ params }: PageProps<'/admi
         </Link>
       </PageTitle>
 
-      <Section id="verification" title={L('Pemandu', 'Driver')} aside={<StatusTag status={driver.status} labels={DRIVER_STATUS} L={L} />}>
+      <Section id="verification" title={L('Pemandu', 'Driver')} aside={<span data-testid="driver-status"><StatusTag status={driver.status} labels={DRIVER_STATUS} L={L} /></span>}>
         <dl className="text-sm">
           <Row label={L('Akaun', 'Account')}>{ownerEmail}</Row>
           <Row label={L('Jenis', 'Kind')}>{driver.is_self ? L('Pemegang akaun', 'Account holder') : L('Pemandu tambahan', 'Additional driver')}</Row>
@@ -75,6 +75,12 @@ export default async function AdminDriverReviewPage({ params }: PageProps<'/admi
           ))}
         </div>
         <p className="field-hint">{L('Pautan dokumen sah selama 60 saat dan setiap bukaan direkodkan dalam audit.', 'Document links last 60 seconds and every view is recorded in the audit log.')}</p>
+        {/* The outcome is read from the driver, so it stays on the page after the form that made it is gone. */}
+        {(driver.status === 'approved' || driver.status === 'correction_requested') && driver.reviewed_at && (
+          <p className="notice mt-2 text-sm" role="status" data-testid="driver-decision">
+            {L('Keputusan terakhir', 'Last decision')}: <StatusTag status={driver.status} labels={DRIVER_STATUS} L={L} /> · {formatDateTime(driver.reviewed_at, locale)}
+          </p>
+        )}
         {driver.status === 'correction_requested' && driver.correction_reason && (
           <p className="notice notice-warn mt-2 text-sm">{L('Pembetulan diminta', 'Correction requested')}: {driver.correction_reason}</p>
         )}

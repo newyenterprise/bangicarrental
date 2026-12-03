@@ -99,6 +99,12 @@ export default async function AdminListingPage({ params }: PageProps<'/admin/lis
       </Section>
 
       <Section id="decision" title={L('Keputusan', 'Decision')}>
+        {/* The outcome is read from the car, so it stays on the page after the form that made it is gone. */}
+        {(status === 'listed' || status === 'rejected' || status === 'suspended') && (
+          <p className="notice mb-3 text-sm" role="status" data-testid="listing-decision">
+            {L('Keputusan semasa', 'Current decision')}: <StatusTag status={status} labels={LISTING_STATUS} L={L} />
+          </p>
+        )}
         {own && <p className="notice notice-warn text-sm" data-testid="own-listing">{L(...OWN_LISTING_MESSAGE)}</p>}
         {!own && status === 'draft' && !host.is_business && (
           <p className="text-sm text-muted">{L('Ini draf. Hos belum menghantarnya untuk semakan.', 'This is a draft. The host has not sent it for review yet.')}</p>
