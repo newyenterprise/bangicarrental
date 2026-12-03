@@ -43,7 +43,7 @@ Key rules, all enforced in the database:
 
 The business's own car is a host row with `is_business = true`. It is added and edited by the admin in Admin > Listings ("Car for the business") and does not wait for the community switch.
 
-**`community_bookings_enabled` (Admin > Settings):** while off (the default), community cars are shown as "opening soon" and the database refuses to book them (`COMMUNITY_CLOSED`); the business's cars are always bookable. Switch it on only once the settings in [Money](#money) are what you want.
+**`community_bookings_enabled` (Admin > Settings):** while off (the default), community cars are shown as "opening soon" and the database refuses to book them (`COMMUNITY_CLOSED`); the business's cars are always bookable. Keep it off until stage 2B is released (see [Money](#money)).
 
 **Routes:** `/host` (my cars), `/host/apply`, `/host/cars/new`, `/host/cars/[id]`, `/host/bookings`, `/host/bookings/[id]`, `/host/calendar`, `/host/settings`; uploads at `/api/host/documents`, `/api/host/vehicle-photos` and `/api/handover-photos`. The host area is `noindex`; every page checks that the signed-in user is an approved host and sees only their own rows (RLS).
 
@@ -270,7 +270,7 @@ Other settings: operating hours, minimum notice (lead time), verification deadli
 2. **Price limits** (same: needed before community bookings can be switched on). Admin > Fleet: for each car type set the lowest and highest daily price (and the highest deposit) a host may use.
 3. **The business's Serena.** Admin > Listings > the Serena: enter the road tax and insurance expiry dates and upload both papers, and check the registration number and pickup instructions. Until the dates are entered no expiry reminder is sent for it.
 4. **Agreement.** Admin > Agreement: the migration added a new **draft** in each language (the highest version number). It names the host (`{{host_name}}`) as the Owner, says the platform (`{{platform_name}}`) is only the service the booking was made through, and rewords the documents clause to "used to manage your rentals on this platform", with documents reused for later rentals until deleted under the retention rule. Review it (ideally with a lawyer) and publish it in **both** languages. Until you do, renters keep signing the published older text, which still names the company. Publishing does not change agreements already signed.
-5. Keep `community_bookings_enabled` **off** until you are happy with the money settings below and the new agreement. The switch refuses to turn on until the host terms and price limits are in place; the business's own bookings keep working in the meantime.
+5. Keep `community_bookings_enabled` **off** until stage 2B is released. The switch refuses to turn on until the host terms and price limits are in place; the business's own bookings keep working in the meantime.
 
 ### Deploying the money release (stage 2A), in this order
 
