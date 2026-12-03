@@ -59,7 +59,7 @@ export const getLaunchStatus = cache(async (): Promise<LaunchStatus> => {
     { key: 'cancellation', done: !!settings.cancellation_terms_ms.trim() && !!settings.cancellation_terms_en.trim(), ms: 'Terma pembatalan (BM dan English)', en: 'Cancellation terms (BM and English)', href: '/admin/settings' },
     { key: 'rates', done: settings.rates_confirmed, ms: 'Kadar sewa sebenar disahkan', en: 'Real rental rates confirmed', href: '/admin/fleet' },
     { key: 'deposit', done: settings.deposit_confirmed, ms: 'Jumlah deposit disahkan', en: 'Deposit amount confirmed', href: '/admin/fleet' },
-    { key: 'units', done: bookableUnits.length > 0 && bookableUnits.every((u) => u.registration_no.trim() !== ''), ms: 'No. pendaftaran untuk setiap kereta yang boleh ditempah', en: 'Registration number for every bookable car', href: '/admin/fleet' },
+    { key: 'units', done: bookableUnits.length > 0 && bookableUnits.every((u) => u.registration_no.trim() !== ''), ms: 'No. pendaftaran untuk setiap kereta yang boleh ditempah', en: 'Registration number for every bookable car', href: '/admin/listings' },
     { key: 'agreement', done: published.has('ms') && published.has('en'), ms: 'Perjanjian diterbitkan (BM dan English)', en: 'Agreement published (BM and English)', href: '/admin/agreement' },
     { key: 'email', done: !!(settings.email_from.trim() || process.env.EMAIL_FROM) && !!process.env.RESEND_API_KEY, ms: 'Emel penghantar dan kunci Resend', en: 'Sender email and Resend key', href: '/admin/settings' },
     { key: 'payments', done: mode !== 'unconfigured' && webhookReady, ms: 'Kunci penyedia bayaran (Billplz atau Stripe)', en: 'Payment provider keys (Billplz or Stripe)', href: '/admin/settings' },

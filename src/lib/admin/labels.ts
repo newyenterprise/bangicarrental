@@ -44,6 +44,30 @@ export const HOST_STATUS: Record<string, Msg> = {
   suspended: ['Digantung', 'Suspended'],
 };
 
+export const LISTING_STATUS: Record<string, Msg> = {
+  draft: ['Draf', 'Draft'],
+  pending_review: ['Menunggu semakan', 'Waiting for review'],
+  listed: ['Disenaraikan', 'Listed'],
+  paused: ['Dijeda', 'Paused'],
+  rejected: ['Ditolak', 'Rejected'],
+  suspended: ['Digantung', 'Suspended'],
+};
+
+/** What a car still needs before it can be sent for review or listed. */
+export const LISTING_GAP: Record<string, Msg> = {
+  registration: ['Masukkan no. pendaftaran.', 'Enter the registration number.'],
+  year: ['Masukkan tahun kereta.', 'Enter the year of the car.'],
+  rate: ['Tetapkan harga harian.', 'Set the daily price.'],
+  area: ['Masukkan kawasan (dipaparkan kepada umum).', 'Enter the area (shown to the public).'],
+  address: ['Masukkan alamat ambil kereta (peribadi).', 'Enter the pickup address (private).'],
+  photos: ['Muat naik sekurang-kurangnya 3 gambar.', 'Upload at least 3 photos.'],
+  grant: ['Muat naik geran kereta.', 'Upload the car grant.'],
+  road_tax: ['Muat naik cukai jalan.', 'Upload the road tax.'],
+  insurance: ['Muat naik insurans.', 'Upload the insurance.'],
+  road_tax_expiry: ['Masukkan tarikh tamat cukai jalan.', 'Enter the road tax expiry date.'],
+  insurance_expiry: ['Masukkan tarikh tamat insurans.', 'Enter the insurance expiry date.'],
+};
+
 export const HOST_DOCUMENT_KIND: Record<string, Msg> = {
   mykad: ['MyKad', 'MyKad'],
   address_proof: ['Bukti alamat', 'Proof of address'],
@@ -99,9 +123,9 @@ export const ATTENTION_REASON: Record<string, Msg> = {
 };
 
 export function tagClass(status: string): string {
-  if (['paid', 'confirmed', 'approved', 'signed', 'succeeded', 'settled', 'returned', 'collected'].includes(status)) return 'tag tag-live';
+  if (['paid', 'confirmed', 'approved', 'listed', 'signed', 'succeeded', 'settled', 'returned', 'collected'].includes(status)) return 'tag tag-live';
   if (['needs_attention', 'failed', 'correction_requested', 'cancelled', 'declined', 'rejected', 'suspended'].includes(status)) return 'tag tag-danger';
-  if (['processing', 'pending', 'submitted', 'pending_signature', 'pending_payment', 'due', 'picked_up', 'partially_refunded'].includes(status)) return 'tag tag-warn';
+  if (['processing', 'pending', 'pending_review', 'submitted', 'pending_signature', 'pending_payment', 'due', 'picked_up', 'partially_refunded'].includes(status)) return 'tag tag-warn';
   return 'tag';
 }
 

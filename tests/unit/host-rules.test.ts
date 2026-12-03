@@ -1,5 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import { listingMissing, needsReview, normalisePostcode, postcodeAllowed, rateIssues, vehicleAgeOk } from '@/lib/host/rules';
+import { carFormValues, carModelOptions } from '@/lib/host/car-form';
+import { limitsText, rateIssueMessage } from '@/lib/host/limits';
+import {
+  canDecideListing,
+  canSubmitListing,
+  canTogglePause,
+  hasBlockers,
+  hostCanEditListing,
+  isListingDecision,
+  listingBlockers,
+  listingMissing,
+  needsReview,
+  normalisePostcode,
+  postcodeAllowed,
+  rateIssues,
+  statusAfterHostChange,
+  vehicleAgeOk,
+} from '@/lib/host/rules';
+import type { ListingStatus, VehicleModel } from '@/lib/types';
 import type { Vehicle } from '@/lib/types';
 
 const emptyVehicle: Vehicle = {
@@ -94,5 +112,144 @@ describe('host rules', () => {
     expect(needsReview(completeVehicle, { model_year: 2021 })).toBe(true);
     expect(needsReview(completeVehicle, { road_tax_expiry: '2032-06-30' })).toBe(true);
     expect(needsReview(completeVehicle, { insurance_expiry: '2032-06-30' })).toBe(true);
+  });
+});
+
+describe('listing decisions', () => {
+  it.each([
+    ['draft', 'listed', false],
+    ['pending_review', 'listed', true],
+    ['rejected', 'listed', true],
+    ['suspended', 'listed', true],
+    ['paused', 'listed', true],
+    ['listed', 'listed', false],
+    ['pending_review', 'rejected', true],
+    ['draft', 'rejected', false],
+    ['listed', 'rejected', false],
+    ['rejected', 'rejected', false],
+    ['suspended', 'rejected', false],
+    ['paused', 'rejected', false],
+    ['listed', 'suspended', true],
+    ['paused', 'suspended', true],
+    ['pending_review', 'suspended', true],
+    ['draft', 'suspended', false],
+    ['rejected', 'suspended', false],
+    ['suspended', 'suspended', false],
+  ] as [ListingStatus, string, boolean][])('from %s, %s is allowed: %s', (from, decision, allowed) => {
+    expect(canDecideListing(from, decision)).toBe(allowed);
+  });
+
+  it.each(['constructor', 'toString', '__proto__', 'hasOwnProperty', '', 'draft', 'pending_review'])('does not treat "%s" as a decision', (value) => {
+    expect(isListingDecision(value)).toBe(false);
+    expect(canDecideListing('pending_review', value)).toBe(false);
+  });
+});
+
+describe('host changes to a car', () => {
+  it('sends only a draft or a rejected car for review', () => {
+    expect(canSubmitListing('draft')).toBe(true);
+    expect(canSubmitListing('rejected')).toBe(true);
+    for (const status of ['pending_review', 'listed', 'paused', 'suspended'] as const) expect(canSubmitListing(status), status).toBe(false);
+  });
+
+  it('lets a host change a car in any status except suspended', () => {
+    expect(hostCanEditListing('suspended')).toBe(false);
+    for (const status of ['draft', 'pending_review', 'listed', 'paused', 'rejected'] as const) expect(hostCanEditListing(status), status).toBe(true);
+  });
+
+  it('switches only between listed and paused', () => {
+    expect(canTogglePause('listed', 'paused')).toBe(true);
+    expect(canTogglePause('paused', 'listed')).toBe(true);
+    expect(canTogglePause('listed', 'listed')).toBe(false);
+    expect(canTogglePause('paused', 'paused')).toBe(false);
+    expect(canTogglePause('draft', 'listed')).toBe(false);
+    expect(canTogglePause('suspended', 'listed')).toBe(false);
+    expect(canTogglePause('rejected', 'paused')).toBe(false);
+    expect(canTogglePause('listed', 'suspended')).toBe(false);
+  });
+
+  it('moves a listed car back to review only when something that needs review changed, and never changes another status', () => {
+    expect(statusAfterHostChange('listed', true)).toBe('pending_review');
+    expect(statusAfterHostChange('listed', false)).toBe('listed');
+    for (const status of ['draft', 'pending_review', 'paused', 'rejected', 'suspended'] as const) {
+      expect(statusAfterHostChange(status, true), status).toBe(status);
+      expect(statusAfterHostChange(status, false), status).toBe(status);
+    }
+  });
+});
+
+describe('what blocks a listing', () => {
+  const today = new Date('2030-12-20T02:00:00Z');
+  const limits = { min_daily_rate_sen: 8000, max_daily_rate_sen: 20000, max_deposit_sen: 50000 };
+  const papers = new Set(['grant', 'road_tax', 'insurance']);
+
+  it('is nothing for a complete car inside the limits', () => {
+    expect(hasBlockers(listingBlockers(completeVehicle, limits, 3, papers, 10, today, true))).toBe(false);
+  });
+
+  it('reports what is missing, the price problems and an age that is too old', () => {
+    const old = { ...completeVehicle, model_year: 2015, daily_rate_sen: 30000 };
+    expect(listingBlockers(old, limits, 1, papers, 10, today, true)).toEqual({ missing: ['photos'], rate: ['rate_high'], tooOld: true });
+  });
+
+  it('holds only a community host to the price limits', () => {
+    const expensive = { ...completeVehicle, daily_rate_sen: 90000 };
+    expect(listingBlockers(expensive, limits, 3, papers, 10, today, false).rate).toEqual([]);
+    expect(listingBlockers(expensive, limits, 3, papers, 10, today, true).rate).toEqual(['rate_high']);
+  });
+
+  it('reports a missing year as missing, not as too old', () => {
+    const blockers = listingBlockers({ ...completeVehicle, model_year: null }, limits, 3, papers, 10, today, true);
+    expect(blockers.missing).toEqual(['year']);
+    expect(blockers.tooOld).toBe(false);
+    expect(hasBlockers(blockers)).toBe(true);
+  });
+});
+
+const model = (over: Partial<VehicleModel> = {}): VehicleModel => ({
+  id: 'm1',
+  slug: 'serena',
+  name: 'Nissan Serena',
+  seats: 7,
+  transmission: 'automatic',
+  tagline_ms: '',
+  tagline_en: '',
+  image_url: '',
+  daily_rate_sen: 0,
+  deposit_sen: 0,
+  prep_buffer_minutes: 120,
+  status: 'bookable',
+  sort_order: 1,
+  min_daily_rate_sen: 8000,
+  max_daily_rate_sen: 20000,
+  max_deposit_sen: 50000,
+  ...over,
+});
+const en = (_ms: string, english: string) => english;
+
+describe('car form helpers', () => {
+  it('writes the price limits in one line', () => {
+    expect(limitsText(model(), en)).toBe('RM80 – RM200 / 24 hours · Deposit up to RM500');
+    expect(limitsText(model({ min_daily_rate_sen: null, max_daily_rate_sen: null, max_deposit_sen: null }), en)).toBe('Daily price: no limit · Deposit no limit');
+    expect(limitsText(model({ min_daily_rate_sen: null }), en)).toContain('Up to RM200');
+  });
+
+  it('names the limit that was broken', () => {
+    expect(rateIssueMessage('rate_high', model())[1]).toContain('RM200');
+    expect(rateIssueMessage('rate_low', model())[0]).toContain('RM80');
+    expect(rateIssueMessage('deposit_high', model())[1]).toContain('RM500');
+  });
+
+  it('shows a host no hidden car type, except the one the car is already on, and an admin all', () => {
+    const models = [model({ id: 'a' }), model({ id: 'b', status: 'hidden', name: 'Hidden' }), model({ id: 'c', status: 'preview' })];
+    expect(carModelOptions(models, en, { admin: false }).map((o) => o.id)).toEqual(['a', 'c']);
+    expect(carModelOptions(models, en, { admin: false, currentModelId: 'b' }).map((o) => o.id)).toEqual(['a', 'b', 'c']);
+    expect(carModelOptions(models, en, { admin: true }).map((o) => o.id)).toEqual(['a', 'b', 'c']);
+    expect(carModelOptions(models, en, { admin: true })[0].label).toContain('RM80');
+  });
+
+  it('turns a car into form values, with prices in RM and blank for a price not set', () => {
+    expect(carFormValues(null, 'm1')).toMatchObject({ model_id: 'm1', daily_rate: '', deposit: '', prep_buffer_minutes: '120', model_year: '' });
+    expect(carFormValues(completeVehicle, 'x')).toMatchObject({ model_id: 'm1', daily_rate: '150.00', deposit: '300.00', model_year: '2022', road_tax_expiry: '2031-06-30' });
   });
 });

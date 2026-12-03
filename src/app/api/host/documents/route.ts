@@ -2,11 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { audit } from '@/lib/audit';
 import { getSessionUser } from '@/lib/auth';
-import { assertHostVehicle } from '@/lib/host/auth';
 import { APPLICANT_DOCUMENTS, getOrCreateApplicantHost } from '@/lib/host/applications';
+import { notifyListingSubmitted, resolveCarActor, revalidateCar, touchVehicle } from '@/lib/host/listings';
+import { hostCanEditListing, statusAfterHostChange } from '@/lib/host/rules';
 import { BUCKETS, MAX_UPLOAD_BYTES, removeObjects, sniffFile, uploadPrivate } from '@/lib/storage';
 import { createServiceClient } from '@/lib/supabase/server';
-import type { Host } from '@/lib/types';
+import type { Host, Vehicle, VehicleModel } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 
@@ -17,8 +18,9 @@ const APPLICANT_KINDS: readonly string[] = APPLICANT_DOCUMENTS;
 const VEHICLE_KINDS: readonly string[] = ['grant', 'road_tax', 'insurance'];
 
 /**
- * Host paperwork: the applicant's MyKad and proof of address, and an approved host's
- * papers for one of their own cars. The file is checked here (size and real file signature)
+ * Host paperwork: the applicant's MyKad and proof of address, and the papers of a car, uploaded by the
+ * approved host who owns it or by any admin. When the host replaces or adds a paper of a listed car, the
+ * car goes back to review. The file is checked here (size and real file signature)
  * and stored privately by the server. A new upload replaces the previous active one of the same
  * kind and car. Nothing about the file contents or name is logged.
  */
@@ -44,15 +46,17 @@ export async function POST(request: Request) {
 
   let host: Host | null;
   let ownVehicleId: string | null = null;
+  let vehicle: Vehicle | null = null;
+  let byHost = false;
   if (forVehicle) {
-    // Car papers: an approved host, and a car that is theirs.
-    try {
-      const session = await assertHostVehicle(vehicleId);
-      host = session.host;
-      ownVehicleId = session.vehicle.id;
-    } catch {
-      return fail('errUpload', 404);
-    }
+    // Car papers: an approved host and a car that is theirs, or any admin.
+    const ctx = await resolveCarActor(vehicleId);
+    if (!ctx) return fail('errUpload', 404);
+    if (ctx.role === 'host' && !hostCanEditListing(ctx.vehicle.listing_status)) return fail('errUpload', 409);
+    host = ctx.host;
+    vehicle = ctx.vehicle;
+    ownVehicleId = ctx.vehicle.id;
+    byHost = ctx.role === 'host';
   } else {
     // Application papers: only while the application can still be changed.
     host = await getOrCreateApplicantHost(user);
@@ -92,12 +96,35 @@ export async function POST(request: Request) {
   // New papers mean what the admin may be looking at has changed: a decision page opened earlier can no longer be applied.
   if (!forVehicle) await db.from('hosts').update({ updated_at: new Date().toISOString() }).eq('id', host.id);
 
+  // The same for a car: a decision page opened earlier can no longer be applied. A listed car whose host changed
+  // its papers is no longer what the admin approved, so it goes back to review until the admin looks again.
+  let sentBack = false;
+  if (vehicle) {
+    const now = new Date().toISOString();
+    const next = byHost ? statusAfterHostChange(vehicle.listing_status, true) : vehicle.listing_status;
+    if (next !== vehicle.listing_status) {
+      const { data: moved } = await db
+        .from('vehicles')
+        .update({ listing_status: next, active: false, review_note: null, updated_at: now })
+        .eq('id', vehicle.id)
+        .eq('listing_status', vehicle.listing_status)
+        .select('id');
+      sentBack = !!moved?.length;
+      if (sentBack) {
+        const { data: model } = await db.from('vehicle_models').select('*').eq('id', vehicle.model_id).maybeSingle();
+        if (model) await notifyListingSubmitted(vehicle, model as VehicleModel, host, now);
+        revalidateCar(vehicle.id);
+      }
+    }
+    if (!sentBack) await touchVehicle(vehicle.id);
+  }
+
   await audit({
     actor: user,
     action: 'host_document.uploaded',
     entityType: 'host_document',
     entityId: created.id,
-    metadata: { kind, host_id: host.id, ...(ownVehicleId ? { vehicle_id: ownVehicleId } : {}), size_bytes: bytes.length, mime_type: type.mime },
+    metadata: { kind, host_id: host.id, ...(ownVehicleId ? { vehicle_id: ownVehicleId } : {}), size_bytes: bytes.length, mime_type: type.mime, ...(sentBack ? { sent_back_for_review: true } : {}) },
   });
   return NextResponse.json({ ok: true, document: created }, { headers: { 'Cache-Control': 'no-store' } });
 }

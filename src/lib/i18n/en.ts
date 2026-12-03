@@ -592,5 +592,12 @@ export const en: Dict = {
     hostSuspendedSubject: 'Your host account is suspended',
     hostSuspendedBody: 'Hi {name}, your host account has been suspended for now. Your cars are not shown until it is reopened. The reason:',
     hostSuspendedCta: 'See the status',
+    listingApprovedSubject: 'Your car is approved: {car}',
+    listingApprovedBody: 'Good news, {name}. {car} has been approved and is now listed on our site.',
+    listingApprovedCta: 'Open the car',
+    listingRejectedSubject: 'Your car was not approved: {car}',
+    listingRejectedBody: 'Sorry {name}, {car} could not be approved. The reason:',
+    listingRejectedNext: 'Correct the details, then send it again for review.',
+    listingRejectedCta: 'Open the car',
   },
 };

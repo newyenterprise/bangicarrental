@@ -1,4 +1,5 @@
 import Image from 'next/image';
+import Link from 'next/link';
 import { AdminForm } from '@/components/admin/AdminForm';
 import { FileUpload } from '@/components/admin/FileUpload';
 import { Disclosure, Empty, PageTitle, Section } from '@/components/admin/ui';
@@ -9,7 +10,7 @@ import { formatRM } from '@/lib/money';
 import { getSettings } from '@/lib/settings';
 import { createServiceClient } from '@/lib/supabase/server';
 import type { Vehicle, VehicleModel } from '@/lib/types';
-import { confirmationsAction, saveModelAction, saveVehicleAction } from './actions';
+import { confirmationsAction, saveModelAction } from './actions';
 
 export default async function AdminFleetPage() {
   await requireAdmin('/admin/fleet');
@@ -52,18 +53,12 @@ export default async function AdminFleetPage() {
     { name: 'status', label: L('Keterlihatan', 'Visibility'), type: 'select', required: true, defaultValue: m?.status ?? 'preview', options: statusOptions },
   ];
 
-  const unitFields = (modelId: string, v?: Vehicle): Field[] => [
-    { name: 'label', label: L('Label dalaman', 'Internal label'), defaultValue: v?.label, placeholder: 'Serena 1' },
-    { name: 'registration_no', label: L('No. pendaftaran', 'Registration no.'), defaultValue: v?.registration_no },
-    { name: 'model_year', label: L('Tahun', 'Year'), type: 'number', min: 1990, max: 2100, inputMode: 'numeric', defaultValue: v?.model_year ? String(v.model_year) : '' },
-    { name: 'colour', label: L('Warna', 'Colour'), defaultValue: v?.colour },
-    { name: 'notes', label: L('Varian / nota dalaman', 'Variant / internal notes'), type: 'textarea', rows: 2, defaultValue: v?.notes, hint: L('Varian dipaparkan dalam perjanjian. Tidak dipaparkan di laman awam.', 'The variant appears in the agreement. Never shown on the public site.') },
-    { name: 'active', label: L('Aktif (boleh diperuntukkan kepada tempahan)', 'Active (can be allocated to bookings)'), type: 'checkbox', defaultValue: v ? (v.active ? 'on' : '') : 'on' },
-  ];
-
   return (
     <div className="mx-auto max-w-3xl space-y-4">
-      <PageTitle title={L('Armada', 'Fleet')} />
+      <PageTitle title={L('Armada', 'Fleet')}>
+        <Link href="/admin/listings" className="btn btn-secondary btn-sm">{L('Senarai kereta', 'Listings')} →</Link>
+      </PageTitle>
+      <p className="field-hint">{L('Halaman ini mengurus jenis kereta dan had harga hos. Kereta, harga dan gambar diurus di Senarai kereta.', 'This page manages car types and the price limits for hosts. Cars, prices and photos are managed under Listings.')}</p>
 
       <Section id="confirm" title={L('Pengesahan pelancaran', 'Launch confirmation')}>
         <p className="field-hint mb-3">{L('Tandakan apabila kadar dan deposit di bawah adalah nilai sebenar perniagaan anda, bukan nilai contoh.', 'Tick these once the rates and deposits below are your real business values, not sample values.')}</p>
@@ -81,7 +76,7 @@ export default async function AdminFleetPage() {
 
       {models.length === 0 && <Empty>{L('Tiada model lagi.', 'No models yet.')}</Empty>}
       {models.map((model) => {
-        const units = vehicles.filter((v) => v.model_id === model.id);
+        const listed = vehicles.filter((v) => v.model_id === model.id && v.listing_status === 'listed').length;
         return (
           <Section
             key={model.id}
@@ -97,7 +92,7 @@ export default async function AdminFleetPage() {
               )}
               <div className="text-sm">
                 <p className="font-bold">{priceLimits(model)}</p>
-                <p className="text-muted">{L('Deposit', 'Deposit')} {model.max_deposit_sen === null ? L('tiada had', 'no limit') : `${L('maks', 'up to')} ${formatRM(model.max_deposit_sen)}`} · {units.filter((u) => u.active).length} {L('unit aktif', 'active unit(s)')}</p>
+                <p className="text-muted">{L('Deposit', 'Deposit')} {model.max_deposit_sen === null ? L('tiada had', 'no limit') : `${L('maks', 'up to')} ${formatRM(model.max_deposit_sen)}`} · {listed} {L('kereta disenaraikan', 'listed car(s)')}</p>
                 <div className="mt-2">
                   <FileUpload url="/api/admin/model-image" fields={{ model_id: model.id }} label={L('Tukar gambar', 'Change image')} accept="image/jpeg,image/png,image/webp" />
                 </div>
@@ -107,23 +102,12 @@ export default async function AdminFleetPage() {
             <Disclosure summary={L('Sunting model', 'Edit model')}>
               <AdminForm action={saveModelAction} hidden={{ model_id: model.id, form_id: `model-${model.id}-` }} submitLabel={L('Simpan model', 'Save model')} fields={modelFields(model)} />
             </Disclosure>
-
-            <h3 className="mt-4 font-bold">{L('Kereta fizikal', 'Physical cars')}</h3>
-            {units.length === 0 && <Empty>{L('Tiada unit. Model tanpa unit tidak boleh ditempah.', 'No units. A model without a unit cannot be booked.')}</Empty>}
-            {units.map((unit) => (
-              <Disclosure key={unit.id} summary={`${unit.label || L('Unit', 'Unit')} · ${unit.registration_no || L('tiada no. pendaftaran', 'no registration no.')}${unit.active ? '' : ` · ${L('tidak aktif', 'inactive')}`}`}>
-                <AdminForm action={saveVehicleAction} hidden={{ vehicle_id: unit.id, model_id: model.id, form_id: `unit-${unit.id}-` }} compact submitLabel={L('Simpan kereta', 'Save car')} fields={unitFields(model.id, unit)} />
-              </Disclosure>
-            ))}
-            <Disclosure summary={`+ ${L('Tambah kereta fizikal', 'Add a physical car')}`}>
-              <AdminForm action={saveVehicleAction} hidden={{ model_id: model.id, form_id: `unit-new-${model.id}-` }} compact submitLabel={L('Tambah kereta', 'Add car')} fields={unitFields(model.id)} />
-            </Disclosure>
           </Section>
         );
       })}
 
       <Section id="new-model" title={L('Tambah model', 'Add a model')}>
-        <p className="field-hint mb-3">{L('Model baharu bermula sebagai Pratonton atau Tersembunyi. Tambah unit fizikal untuk membolehkan tempahan.', 'A new model starts as Preview or Hidden. Add a physical unit to enable bookings.')}</p>
+        <p className="field-hint mb-3">{L('Model baharu bermula sebagai Pratonton atau Tersembunyi. Tambah kereta di Senarai kereta untuk membolehkan tempahan.', 'A new model starts as Preview or Hidden. Add a car under Listings to enable bookings.')}</p>
         <Disclosure summary={`+ ${L('Model baharu', 'New model')}`}>
           <AdminForm action={saveModelAction} hidden={{ form_id: 'model-new-' }} submitLabel={L('Tambah model', 'Add model')} fields={modelFields()} />
         </Disclosure>

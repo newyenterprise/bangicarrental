@@ -130,66 +130,6 @@ export async function saveModelAction(_prev: FormState, form: FormData): Promise
   return { ok: ['Model ditambah. Muat naik gambar dan tambah unit di bawah.', 'Model added. Upload an image and add a unit below.'] };
 }
 
-const Unit = z.object({
-  model_id: Uuid,
-  label: z.string().trim().max(60),
-  registration_no: z.string().trim().toUpperCase().max(20),
-  colour: z.string().trim().max(40),
-  notes: z.string().trim().max(500),
-});
-
-/** Create or edit a physical car. These details are private and never shown in the public catalogue. */
-export async function saveVehicleAction(_prev: FormState, form: FormData): Promise<FormState> {
-  const actor = await admin();
-  if (!actor) return { error: FORBIDDEN };
-  const values = echo(form);
-  const idRaw = str(form, 'vehicle_id');
-  const id = idRaw ? Uuid.safeParse(idRaw) : null;
-  if (id && !id.success) return { error: INVALID_INPUT, values };
-  const parsed = Unit.safeParse({ model_id: str(form, 'model_id'), label: str(form, 'label'), registration_no: str(form, 'registration_no'), colour: str(form, 'colour'), notes: str(form, 'notes') });
-  const yearRaw = str(form, 'model_year');
-  const year = yearRaw ? Number(yearRaw) : null;
-  if (!parsed.success || (year != null && (!Number.isInteger(year) || year < 1990 || year > 2100))) return { error: INVALID_INPUT, values };
-  const active = form.get('active') === 'on';
-  const db = createServiceClient();
-  const row = { ...parsed.data, model_year: year, active };
-  const listingStatus = active ? 'listed' : 'paused';
-
-  if (id) {
-    const { data: before } = await db.from('vehicles').select('*, vehicle_models(status)').eq('id', id.data).maybeSingle();
-    if (!before) return { error: INVALID_INPUT, values };
-    if (before.active && !active) {
-      const model = Array.isArray(before.vehicle_models) ? before.vehicle_models[0] : before.vehicle_models;
-      const { count } = await db.from('vehicles').select('id', { count: 'exact', head: true }).eq('model_id', before.model_id).eq('active', true);
-      if (model?.status === 'bookable' && (count ?? 0) <= 1) {
-        return { error: ['Ini satu-satunya kereta aktif untuk model yang boleh ditempah. Tukar model kepada Pratonton dahulu.', 'This is the only active car for a bookable model. Switch the model to Preview first.'], values };
-      }
-    }
-    // Only switch between listed and paused; draft, review and suspended states stay as they are.
-    const keepStatus = before.listing_status === 'listed' || before.listing_status === 'paused';
-    const { error } = await db.from('vehicles').update(keepStatus ? { ...row, listing_status: listingStatus } : row).eq('id', id.data);
-    if (error) return { error: GENERIC_ERROR, values };
-    await audit({ actor, action: 'vehicle.updated', entityType: 'vehicle', entityId: id.data, metadata: { active } });
-    done();
-    return { ok: ['Kereta disimpan.', 'Car saved.'], values: { ...values, ...(active ? { active: 'on' } : { active: '' }) } };
-  }
-
-  // Cars added by the operator belong to the business host.
-  const { data: business } = await db.from('hosts').select('id').eq('is_business', true).single();
-  if (!business) return { error: GENERIC_ERROR, values };
-  const { data: model } = await db.from('vehicle_models').select('daily_rate_sen, deposit_sen, prep_buffer_minutes').eq('id', row.model_id).maybeSingle();
-  if (!model) return { error: INVALID_INPUT, values };
-  const { data: created, error } = await db
-    .from('vehicles')
-    .insert({ ...row, ...model, host_id: business.id, listing_status: listingStatus })
-    .select('id')
-    .single();
-  if (error || !created) return { error: GENERIC_ERROR, values };
-  await audit({ actor, action: 'vehicle.created', entityType: 'vehicle', entityId: created.id, metadata: { model_id: row.model_id } });
-  done();
-  return { ok: ['Kereta ditambah.', 'Car added.'] };
-}
-
 /** The operator's explicit confirmation that the rates and deposit are the real launch values. */
 export async function confirmationsAction(_prev: FormState, form: FormData): Promise<FormState> {
   const actor = await admin();

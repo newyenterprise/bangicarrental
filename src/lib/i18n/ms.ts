@@ -594,6 +594,13 @@ export const ms = {
     hostSuspendedSubject: 'Akaun hos anda digantung',
     hostSuspendedBody: 'Hai {name}, akaun hos anda telah digantung buat sementara. Kereta anda tidak dipaparkan sehingga ia dibuka semula. Sebabnya:',
     hostSuspendedCta: 'Lihat status',
+    listingApprovedSubject: 'Kereta anda diluluskan: {car}',
+    listingApprovedBody: 'Berita baik, {name}. {car} telah diluluskan dan kini disenaraikan di laman kami.',
+    listingApprovedCta: 'Buka kereta',
+    listingRejectedSubject: 'Kereta anda belum diluluskan: {car}',
+    listingRejectedBody: 'Maaf {name}, {car} belum dapat diluluskan. Sebabnya:',
+    listingRejectedNext: 'Betulkan butiran, kemudian hantar semula untuk semakan.',
+    listingRejectedCta: 'Buka kereta',
   },
 };
 

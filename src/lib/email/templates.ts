@@ -25,7 +25,10 @@ export type EmailTemplate =
   | 'admin_host_applied'
   | 'host_approved'
   | 'host_rejected'
-  | 'host_suspended';
+  | 'host_suspended'
+  | 'admin_listing_submitted'
+  | 'listing_approved'
+  | 'listing_rejected';
 
 /**
  * Emails that are not about one booking: about a driver on the renter's account, or about a host
@@ -39,6 +42,9 @@ export const BOOKINGLESS_TEMPLATES: ReadonlySet<EmailTemplate> = new Set([
   'host_approved',
   'host_rejected',
   'host_suspended',
+  'admin_listing_submitted',
+  'listing_approved',
+  'listing_rejected',
 ]);
 
 type Context = {
@@ -149,6 +155,9 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
     case 'host_approved':
     case 'host_rejected':
     case 'host_suspended':
+    case 'admin_listing_submitted':
+    case 'listing_approved':
+    case 'listing_rejected':
       return renderBookinglessEmail(template, ctx);
     case 'agreement_ready':
       return done(fmt(e.agreementReadySubject, { reference }), [
@@ -294,6 +303,25 @@ function renderBookinglessEmail(template: EmailTemplate, ctx: Context): Rendered
         { p: fmt(e.hostSuspendedBody, { name }) },
         { quote: str('note') },
         { button: [e.hostSuspendedCta, `${appUrl}/host/apply`] },
+      ]);
+    // Listing emails. Only the car's model, registration and the host's display name appear.
+    case 'admin_listing_submitted':
+      return done(`Kereta untuk disemak / Car to review · ${str('car')}`, [
+        { p: `${name} menghantar ${str('car')} untuk semakan. / ${name} sent ${str('car')} for review.` },
+        { button: ['Semak sekarang / Review now', `${appUrl}/admin/listings/${str('vehicle_id')}`] },
+      ]);
+    case 'listing_approved':
+      return done(fmt(e.listingApprovedSubject, { car: str('car') }), [
+        { p: fmt(e.listingApprovedBody, { name, car: str('car') }) },
+        { button: [e.listingApprovedCta, `${appUrl}/host/cars/${str('vehicle_id')}`] },
+        access,
+      ]);
+    case 'listing_rejected':
+      return done(fmt(e.listingRejectedSubject, { car: str('car') }), [
+        { p: fmt(e.listingRejectedBody, { name, car: str('car') }) },
+        { quote: str('note') },
+        { p: e.listingRejectedNext },
+        { button: [e.listingRejectedCta, `${appUrl}/host/cars/${str('vehicle_id')}`] },
       ]);
     default:
       throw new Error(`Email ${template} needs a booking`);

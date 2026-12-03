@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { PDFDocument } from 'pdf-lib';
 import { computeBookingState, driverDetailsComplete, missingDocuments } from '@/lib/booking-state';
 import { driverEditable, licenceCovers } from '@/lib/drivers';
-import { renderEmail, type EmailTemplate } from '@/lib/email/templates';
+import { BOOKINGLESS_TEMPLATES, renderEmail, type EmailTemplate } from '@/lib/email/templates';
 import { fmt } from '@/lib/i18n/config';
 import { en } from '@/lib/i18n/en';
 import { ms } from '@/lib/i18n/ms';
@@ -342,6 +342,24 @@ describe('emails', () => {
     expect(renderEmail('host_rejected', args).text).toContain('Alamat tidak jelas');
     expect(renderEmail('host_suspended', args).text).toContain('Alamat tidak jelas');
     expect(renderEmail('admin_host_applied', args).text).toContain('Aina');
+  });
+
+  it.each(['ms', 'en'] as const)('renders the listing emails in %s with the car, its link and the reason', (locale) => {
+    const args = { booking: null, modelName: '', settings, locale, data: { name: 'Aina', car: 'Perodua Myvi · WXY 1234', vehicle_id: 'v1', note: 'Gambar kabur' }, appUrl: 'https://x.test' };
+    const links = {
+      admin_listing_submitted: 'https://x.test/admin/listings/v1',
+      listing_approved: 'https://x.test/host/cars/v1',
+      listing_rejected: 'https://x.test/host/cars/v1',
+    } as const;
+    for (const [template, link] of Object.entries(links) as [EmailTemplate, string][]) {
+      expect(BOOKINGLESS_TEMPLATES.has(template), template).toBe(true);
+      const email = renderEmail(template, args);
+      expect(email.subject, template).toContain('Perodua Myvi');
+      expect(email.html, template).toContain(link);
+      expect(email.html + email.text, template).not.toMatch(/\{\w+\}|undefined|BCR-/);
+    }
+    expect(renderEmail('listing_rejected', args).text).toContain('Gambar kabur');
+    expect(renderEmail('listing_approved', args).text).toContain('Aina');
   });
 
   it('refuses to render a booking email without a booking', () => {

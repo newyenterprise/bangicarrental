@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { expectNoHorizontalOverflow, serviceClient, signIn, testEmail } from './helpers';
+import { expectNoHorizontalOverflow, klLocal, RUN, serviceClient, signIn, testEmail } from './helpers';
 
 /**
  * Becoming a host, through the real pages: a person applies with a MyKad and proof of address,
@@ -18,6 +18,9 @@ test.describe('host applications', () => {
   const userIds: string[] = [];
   const emails: string[] = [];
   let hostId = '';
+  let listerHostId = '';
+  let vehicleId = '';
+  let modelId = '';
 
   test.beforeAll(() => {
     db = serviceClient();
@@ -31,6 +34,20 @@ test.describe('host applications', () => {
       await db.from('host_documents').delete().eq('host_id', hostId);
       await db.from('hosts').delete().eq('id', hostId);
     }
+    if (vehicleId) {
+      const { data: photos } = await db.from('vehicle_photos').select('storage_path').eq('vehicle_id', vehicleId);
+      if (photos?.length) await db.storage.from('listing-photos').remove(photos.map((p) => p.storage_path as string));
+      await db.from('email_outbox').delete().like('dedupe_key', `listing_%:${vehicleId}:%`);
+      await db.from('audit_log').delete().eq('entity_id', vehicleId);
+    }
+    if (listerHostId) {
+      const { data: papers } = await db.from('host_documents').select('storage_path').eq('host_id', listerHostId);
+      if (papers?.length) await db.storage.from('host-documents').remove(papers.map((d) => d.storage_path as string));
+      await db.from('host_documents').delete().eq('host_id', listerHostId);
+    }
+    if (vehicleId) await db.from('vehicles').delete().eq('id', vehicleId);
+    if (listerHostId) await db.from('hosts').delete().eq('id', listerHostId);
+    if (modelId) await db.from('vehicle_models').delete().eq('id', modelId);
     if (emails.length) await db.from('email_outbox').delete().in('to_email', emails);
     for (const id of new Set(userIds)) await db.auth.admin.deleteUser(id);
   });
@@ -145,5 +162,159 @@ test.describe('host applications', () => {
     await expect(applicant.getByText('Butiran disimpan')).toBeVisible();
     const { data: saved } = await db.from('hosts').select('display_name, legal_name').eq('id', hostId).single();
     expect(saved).toEqual({ display_name: 'Kak Zainab', legal_name: 'Zainab Binti Ahmad' });
+  });
+
+  test('an approved host adds a car, cannot price it above the limit, submits it, and the admin lists it', async ({ browser }, testInfo) => {
+    test.setTimeout(240_000);
+    const tag = testInfo.project.name;
+    const hostEmail = testEmail(`lister-${tag}`);
+    const adminEmail = testEmail(`listadmin-${tag}`);
+    emails.push(hostEmail);
+
+    // --- Arrange: an approved host and a car type with price limits (RM80 to RM200 a day, deposit up to RM500) ---
+    const { data: listerUser, error: userError } = await db.auth.admin.createUser({ email: hostEmail, email_confirm: true });
+    expect(userError).toBeNull();
+    userIds.push(listerUser!.user!.id);
+    const { data: lister } = await db
+      .from('hosts')
+      .insert({ user_id: listerUser!.user!.id, is_business: false, legal_name: 'E2E Lister', display_name: 'Lister E2E', status: 'approved' })
+      .select('id')
+      .single();
+    listerHostId = lister!.id as string;
+    const { data: model } = await db
+      .from('vehicle_models')
+      .insert({
+        slug: `e2e-${RUN}-${tag}`, name: `E2E Limited ${tag}`, seats: 5, status: 'preview', sort_order: 999,
+        min_daily_rate_sen: 8000, max_daily_rate_sen: 20000, max_deposit_sen: 50000,
+      })
+      .select('id')
+      .single();
+    modelId = model!.id as string;
+
+    // --- Host: a price above the limit is refused and nothing is saved ---
+    const hostContext = await browser.newContext();
+    const host = await hostContext.newPage();
+    await signIn(host, hostEmail);
+    await host.goto('/host');
+    await expect(host.getByTestId('host-approved')).toBeVisible();
+    await expect(host.getByTestId('host-car')).toHaveCount(0);
+    await host.getByRole('link', { name: /Tambah kereta/ }).first().click();
+    await expect(host.getByRole('heading', { name: 'Tambah kereta' })).toBeVisible();
+    await expectNoHorizontalOverflow(host, 'host new car (ms)');
+    const year = String(Number(klLocal(0).slice(0, 4)) - 2);
+    const fillCar = async (rate: string, registration: string) => {
+      await host.locator('#car-model_id').selectOption(modelId);
+      await host.locator('#car-registration_no').fill(registration);
+      await host.locator('#car-model_year').fill(year);
+      await host.locator('#car-colour').fill('Putih');
+      await host.locator('#car-daily_rate').fill(rate);
+      await host.locator('#car-deposit').fill('300');
+      await host.locator('#car-area').fill('Seksyen 9, Bandar Baru Bangi');
+      await host.locator('#car-address').fill('99 Jalan Rahsia E2E, Bandar Baru Bangi');
+      await host.locator('#car-road_tax_expiry').fill('2099-12-31');
+      await host.locator('#car-insurance_expiry').fill('2099-12-31');
+    };
+    const registration = `E2E${RUN.toUpperCase()}${tag.toUpperCase()}`.slice(0, 20);
+    await fillCar('300', registration);
+    await host.getByRole('button', { name: 'Simpan dan teruskan' }).click();
+    await expect(host.getByRole('alert').filter({ hasText: 'tidak boleh melebihi RM200' })).toBeVisible();
+    const { count: afterRefusal } = await db.from('vehicles').select('id', { count: 'exact', head: true }).eq('host_id', listerHostId);
+    expect(afterRefusal, 'a refused price saves no car').toBe(0);
+
+    // --- Host: a price inside the limit creates a draft and opens the car's page ---
+    await host.locator('#car-daily_rate').fill('150');
+    await host.getByRole('button', { name: 'Simpan dan teruskan' }).click();
+    await host.waitForURL(/\/host\/cars\/[0-9a-f-]{36}$/);
+    vehicleId = host.url().split('/').pop()!;
+    await expect(host.getByTestId('car-status')).toContainText('Draf');
+    const { data: draft } = await db.from('vehicles').select('listing_status, active, daily_rate_sen, host_id, registration_no').eq('id', vehicleId).single();
+    expect(draft).toMatchObject({ listing_status: 'draft', active: false, daily_rate_sen: 15000, host_id: listerHostId, registration_no: registration });
+    await expectNoHorizontalOverflow(host, 'host car (ms)');
+
+    // The checklist names what is missing and the car cannot be sent yet.
+    await expect(host.getByTestId('checklist')).toContainText('sekurang-kurangnya 3 gambar');
+    await expect(host.getByRole('button', { name: 'Hantar untuk semakan' })).toBeDisabled();
+
+    // --- Host: photos and papers ---
+    await host.locator('#car-photo-file').setInputFiles([photo('1.jpg'), photo('2.jpg'), photo('3.jpg')]);
+    await expect(host.getByTestId('car-photo')).toHaveCount(3);
+    for (const kind of ['grant', 'road_tax', 'insurance']) {
+      await host.locator(`#host-file-${kind}`).setInputFiles(photo(`${kind}.jpg`));
+      await expect(host.getByTestId(`doc-${kind}`)).toContainText('Dimuat naik');
+    }
+    // A photo's address is the car's id and a random name: nothing about the host.
+    const { data: photos } = await db.from('vehicle_photos').select('storage_path').eq('vehicle_id', vehicleId);
+    expect(photos).toHaveLength(3);
+    for (const row of photos!) {
+      expect(row.storage_path).toMatch(new RegExp(`^${vehicleId}/[0-9a-f-]{36}\\.jpg$`));
+      expect(row.storage_path).not.toContain(listerHostId);
+    }
+    await expect(host.getByTestId('checklist-ready')).toBeVisible();
+
+    // --- Host: sends it for review; the admin is told once ---
+    await host.getByRole('button', { name: 'Hantar untuk semakan' }).click();
+    await host.getByRole('button', { name: 'Ya, teruskan' }).click();
+    await expect(host.getByText('Dihantar untuk semakan')).toBeVisible();
+    await expect(host.getByTestId('car-status')).toContainText('Menunggu semakan');
+    const { data: submitted } = await db.from('vehicles').select('listing_status, active').eq('id', vehicleId).single();
+    expect(submitted).toMatchObject({ listing_status: 'pending_review', active: false });
+    const { data: alert } = await db.from('email_outbox').select('template, to_email').like('dedupe_key', `listing_submitted:${vehicleId}:%`);
+    expect(alert).toEqual([{ template: 'admin_listing_submitted', to_email: 'admin' }]);
+    // Not visible to visitors yet.
+    const { data: hiddenFromPublic } = await db.from('public_vehicles').select('id').eq('id', vehicleId);
+    expect(hiddenFromPublic).toHaveLength(0);
+
+    // --- Admin: finds it waiting, sees the host and the papers, and lists it ---
+    const adminContext = await browser.newContext();
+    const admin = await adminContext.newPage();
+    const adminId = await signIn(admin, adminEmail);
+    userIds.push(adminId);
+    await db.from('profiles').update({ role: 'admin' }).eq('id', adminId);
+    await admin.goto('/admin/listings');
+    await expectNoHorizontalOverflow(admin, 'admin listings (ms)');
+    const row = admin.locator(`a[href="/admin/listings/${vehicleId}"]`);
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText('Lister E2E');
+    await admin.goto(`/admin/listings/${vehicleId}`);
+    await expectNoHorizontalOverflow(admin, 'admin listing (ms)');
+    await expect(admin.getByTestId('listing-status')).toContainText('Menunggu semakan');
+    await expect(admin.locator(`a[href="/admin/hosts/${listerHostId}"]`)).toHaveText('Lister E2E');
+    const { data: papers } = await db.from('host_documents').select('id, kind').eq('vehicle_id', vehicleId).eq('status', 'active');
+    expect(papers).toHaveLength(3);
+    const grant = papers!.find((p) => p.kind === 'grant')!;
+    await expect(admin.locator(`a[href="/api/host/documents/${grant.id}"]`)).toHaveCount(1);
+    expect((await admin.request.get(`/api/host/documents/${grant.id}`, { maxRedirects: 0 })).status()).toBe(302);
+
+    await admin.getByRole('button', { name: 'Senaraikan kereta' }).click();
+    await admin.getByRole('button', { name: 'Ya, teruskan' }).click();
+    await expect(admin.getByText('Kereta disenaraikan')).toBeVisible();
+    const { data: listed } = await db.from('vehicles').select('listing_status, active, review_note').eq('id', vehicleId).single();
+    expect(listed).toMatchObject({ listing_status: 'listed', active: true, review_note: null });
+    const { data: onSite } = await db.from('public_vehicles').select('id, host_first_name').eq('id', vehicleId);
+    expect(onSite).toEqual([{ id: vehicleId, host_first_name: 'Lister' }]);
+    const { data: approvedMail } = await db.from('email_outbox').select('template, to_email, locale').like('dedupe_key', `listing_approved:${vehicleId}:%`);
+    expect(approvedMail).toEqual([{ template: 'listing_approved', to_email: hostEmail, locale: 'ms' }]);
+    const { data: audits } = await db.from('audit_log').select('action, metadata').eq('entity_id', vehicleId);
+    expect((audits ?? []).map((a) => a.action)).toEqual(expect.arrayContaining(['vehicle.created', 'vehicle.submitted', 'listing.listed']));
+    expect(JSON.stringify(audits)).not.toContain('Jalan Rahsia');
+
+    // --- Admin: may save a price outside the limits (with a warning) and the car stays listed ---
+    await admin.locator('#car-daily_rate').fill('300');
+    await admin.getByRole('button', { name: 'Simpan', exact: true }).click();
+    await expect(admin.getByText('Disimpan, tetapi perhatian')).toBeVisible();
+    const { data: adminSaved } = await db.from('vehicles').select('listing_status, daily_rate_sen').eq('id', vehicleId).single();
+    expect(adminSaved).toMatchObject({ listing_status: 'listed', daily_rate_sen: 30000 });
+
+    // --- Host: changing the registration number sends the listed car back to review ---
+    await host.goto(`/host/cars/${vehicleId}`);
+    await expect(host.getByTestId('car-status')).toContainText('Disenaraikan');
+    await host.locator('#car-registration_no').fill(`${registration.slice(0, 15)}X`);
+    await host.locator('#car-daily_rate').fill('150');
+    await host.getByRole('button', { name: 'Simpan', exact: true }).click();
+    await expect(host.getByText('perlu disemak semula')).toBeVisible();
+    const { data: back } = await db.from('vehicles').select('listing_status, active').eq('id', vehicleId).single();
+    expect(back).toMatchObject({ listing_status: 'pending_review', active: false });
+    const { data: gone } = await db.from('public_vehicles').select('id').eq('id', vehicleId);
+    expect(gone).toHaveLength(0);
   });
 });

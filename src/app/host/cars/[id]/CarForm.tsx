@@ -1,0 +1,50 @@
+'use client';
+
+import { AdminForm } from '@/components/admin/AdminForm';
+import type { Field, FormState } from '@/lib/admin/form';
+import type { CarFormValues } from '@/lib/host/car-form';
+import { useL } from '@/lib/i18n/client';
+
+/**
+ * The car form, used by hosts and by admins (any car, including the business's). The action decides what the
+ * person may do; `models` carries each car type's price limits in its label so the limit is visible while choosing.
+ */
+export function CarForm({
+  action,
+  hidden,
+  models,
+  initial,
+  submitLabel,
+  strict = true,
+}: {
+  action: (prev: FormState, form: FormData) => Promise<FormState>;
+  /** Carries vehicle_id when changing an existing car. */
+  hidden?: Record<string, string>;
+  models: { id: string; label: string }[];
+  initial: CarFormValues;
+  submitLabel: string;
+  /** Hosts must fill in the details of the car. An admin may save a partial car (the business's older cars have gaps). */
+  strict?: boolean;
+}) {
+  const L = useL();
+  const need = (required: boolean) => required && strict;
+  const fields: Field[] = [
+    { name: 'model_id', label: L('Jenis kereta', 'Car type'), type: 'select', required: true, defaultValue: initial.model_id, options: models.map((m) => ({ value: m.id, label: m.label })), hint: L('Had harga jenis ini ditunjukkan dalam senarai.', 'The price limits of each type are shown in the list.') },
+    { name: 'registration_no', label: L('No. pendaftaran', 'Registration number'), required: need(true), defaultValue: initial.registration_no, hint: L('Peribadi. Tidak dipaparkan kepada pengunjung.', 'Private. Never shown to visitors.') },
+    { name: 'model_year', label: L('Tahun kereta', 'Car year'), type: 'number', required: need(true), min: 1990, max: 2100, inputMode: 'numeric', defaultValue: initial.model_year },
+    { name: 'colour', label: L('Warna', 'Colour'), defaultValue: initial.colour },
+    { name: 'daily_rate', label: L('Harga sehari (RM)', 'Price per day (RM)'), required: need(true), inputMode: 'decimal', defaultValue: initial.daily_rate },
+    { name: 'deposit', label: L('Deposit (RM)', 'Deposit (RM)'), inputMode: 'decimal', defaultValue: initial.deposit },
+    { name: 'description_ms', label: L('Keterangan (BM)', 'Description (BM)'), type: 'textarea', rows: 3, defaultValue: initial.description_ms },
+    { name: 'description_en', label: L('Keterangan (English)', 'Description (English)'), type: 'textarea', rows: 3, defaultValue: initial.description_en },
+    { name: 'area', label: L('Kawasan (dipaparkan kepada umum)', 'Area (shown to the public)'), required: need(true), defaultValue: initial.area, placeholder: 'Seksyen 9, Bandar Baru Bangi' },
+    { name: 'address', label: L('Alamat ambil kereta', 'Pickup address'), type: 'textarea', rows: 2, required: need(true), defaultValue: initial.address, hint: L('Peribadi. Penyewa hanya melihatnya apabila kereta sedia diambil.', 'Private. The renter only sees it once the car is ready for pickup.') },
+    { name: 'postcode', label: L('Poskod', 'Postcode'), inputMode: 'numeric', defaultValue: initial.postcode },
+    { name: 'pickup_instructions_ms', label: L('Arahan ambil kereta (BM)', 'Pickup instructions (BM)'), type: 'textarea', rows: 2, defaultValue: initial.pickup_instructions_ms },
+    { name: 'pickup_instructions_en', label: L('Arahan ambil kereta (English)', 'Pickup instructions (English)'), type: 'textarea', rows: 2, defaultValue: initial.pickup_instructions_en },
+    { name: 'prep_buffer_minutes', label: L('Masa bersedia antara tempahan (minit)', 'Preparation time between bookings (minutes)'), type: 'number', min: 0, max: 2880, inputMode: 'numeric', defaultValue: initial.prep_buffer_minutes },
+    { name: 'road_tax_expiry', label: L('Cukai jalan tamat pada', 'Road tax expires on'), type: 'date', required: need(true), defaultValue: initial.road_tax_expiry },
+    { name: 'insurance_expiry', label: L('Insurans tamat pada', 'Insurance expires on'), type: 'date', required: need(true), defaultValue: initial.insurance_expiry },
+  ];
+  return <AdminForm action={action} hidden={{ ...hidden, form_id: 'car-' }} fields={fields} submitLabel={submitLabel} />;
+}
