@@ -220,6 +220,59 @@ describe('account drivers', () => {
   });
 });
 
+describe('deleting a booking', () => {
+  const addDocument = (driver: string, path: string) =>
+    db.query("insert into documents (driver_id, kind, storage_path, mime_type, size_bytes) values ($1, 'licence', $2, 'image/jpeg', 1)", [driver, path]);
+  const exists = async (table: string, id: string) => (await db.query(`select 1 from ${table} where id = $1`, [id])).rows.length === 1;
+
+  it('keeps a renter driver, documents and link to a later booking when the first booking is deleted', async () => {
+    const who = await createUser(db, 'del-two@example.test');
+    const first = await paid(await hold(unit, at(24), at(25), 'del-two@example.test', who));
+    const second = await paid(await hold(unit, at(27), at(28), 'del-two@example.test', who));
+    const driver = (await one<{ id: string }>('select id from drivers where owner_id = $1', [who])).id;
+    await addDocument(driver, 'del/two.jpg');
+    await db.query("insert into verification_decisions (booking_id, driver_id, decision) values ($1, $2, 'approved')", [first, driver]);
+
+    await db.query('delete from bookings where id = $1', [first]);
+
+    expect(await one('select booking_id, owner_id from drivers where id = $1', [driver])).toEqual({ booking_id: null, owner_id: who });
+    expect((await db.query('select 1 from documents where driver_id = $1', [driver])).rows).toHaveLength(1);
+    expect((await db.query('select 1 from verification_decisions where driver_id = $1', [driver])).rows).toHaveLength(1);
+    expect((await db.query('select booking_id from booking_drivers where driver_id = $1', [driver])).rows).toEqual([{ booking_id: second }]);
+  });
+
+  it('keeps an owned driver and its documents when its only booking is deleted', async () => {
+    const who = await createUser(db, 'del-one@example.test');
+    const only = await paid(await hold(unit, at(30), at(31), 'del-one@example.test', who));
+    const driver = (await one<{ id: string }>('select id from drivers where owner_id = $1', [who])).id;
+    await addDocument(driver, 'del/one.jpg');
+    await db.query('delete from bookings where id = $1', [only]);
+    expect(await exists('drivers', driver)).toBe(true);
+    expect((await db.query('select 1 from documents where driver_id = $1', [driver])).rows).toHaveLength(1);
+    expect((await db.query('select 1 from booking_drivers where driver_id = $1', [driver])).rows).toHaveLength(0);
+  });
+
+  it('removes the unowned driver of a guest booking and its documents with the booking', async () => {
+    const guest = await paid(await hold(unit, at(33), at(34), 'del-guest@example.test', null));
+    const driver = (await one<{ driver_id: string }>('select driver_id from booking_drivers where booking_id = $1', [guest])).driver_id;
+    await addDocument(driver, 'del/guest.jpg');
+    await db.query('delete from bookings where id = $1', [guest]);
+    expect(await exists('drivers', driver)).toBe(false);
+    expect((await db.query("select 1 from documents where storage_path = 'del/guest.jpg'")).rows).toHaveLength(0);
+  });
+
+  it('keeps an unowned driver that is still linked to another booking', async () => {
+    const guest = await paid(await hold(unit, at(36), at(37), 'del-shared@example.test', null));
+    const other = await paid(await hold(unit, at(39), at(40), 'del-shared2@example.test', null));
+    const driver = (await one<{ driver_id: string }>('select driver_id from booking_drivers where booking_id = $1', [guest])).driver_id;
+    await db.query('insert into booking_drivers (booking_id, driver_id) values ($1, $2)', [other, driver]);
+    await db.query('delete from bookings where id = $1', [guest]);
+    expect(await exists('drivers', driver)).toBe(true);
+    await db.query('delete from bookings where id = $1', [other]);
+    expect(await exists('drivers', driver)).toBe(false);
+  });
+});
+
 describe('who is told about a paid booking', () => {
   const mailFor = async (id: string) =>
     (await db.query<{ template: string; to_email: string }>(

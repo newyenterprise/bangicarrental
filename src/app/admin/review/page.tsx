@@ -11,7 +11,7 @@ export default async function AdminReviewPage() {
   const locale = await getLocale();
   const L = pick(locale);
   const db = createServiceClient();
-  const select = 'id, full_name, is_primary, status, submitted_at, bookings!inner(id, reference, customer_name, starts_at, status)';
+  const select = 'id, full_name, is_primary, status, submitted_at, bookings!drivers_booking_id_fkey!inner(id, reference, customer_name, starts_at, status)';
   const [{ data: waiting }, { data: corrections }] = await Promise.all([
     db.from('drivers').select(select).eq('status', 'submitted').eq('bookings.status', 'confirmed').order('submitted_at'),
     db.from('drivers').select(select).eq('status', 'correction_requested').eq('bookings.status', 'confirmed').order('reviewed_at'),

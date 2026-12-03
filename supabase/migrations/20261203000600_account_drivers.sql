@@ -15,6 +15,19 @@ alter table public.drivers alter column booking_id drop not null;
 alter table public.documents alter column booking_id drop not null;
 alter table public.verification_decisions alter column booking_id drop not null;
 
+-- A booking no longer owns the driver, the driver's documents or its decisions:
+-- deleting a booking leaves the account's driver and papers in place. These
+-- columns only remember which booking they were first made for.
+alter table public.drivers
+  drop constraint drivers_booking_id_fkey,
+  add constraint drivers_booking_id_fkey foreign key (booking_id) references public.bookings (id) on delete set null;
+alter table public.documents
+  drop constraint documents_booking_id_fkey,
+  add constraint documents_booking_id_fkey foreign key (booking_id) references public.bookings (id) on delete set null;
+alter table public.verification_decisions
+  drop constraint verification_decisions_booking_id_fkey,
+  add constraint verification_decisions_booking_id_fkey foreign key (booking_id) references public.bookings (id) on delete set null;
+
 create index drivers_owner_idx on public.drivers (owner_id);
 create unique index drivers_one_self on public.drivers (owner_id) where is_self;
 
@@ -192,6 +205,34 @@ begin
 end;
 $$;
 
+-- Deleting a booking removes its driver links. A driver that belongs to an
+-- account is never deleted with a booking. A driver with no account (a guest
+-- booking) that has no other booking is removed with it, together with its
+-- documents and decisions, so no one's identity papers are left without an owner.
+create or replace function public.release_booking_drivers()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_linked uuid[];
+begin
+  select coalesce(array_agg(driver_id), '{}') into v_linked
+  from public.booking_drivers where booking_id = old.id;
+  delete from public.booking_drivers where booking_id = old.id;
+  delete from public.drivers d
+  where d.owner_id is null
+    and (d.id = any (v_linked) or d.booking_id = old.id)
+    and not exists (select 1 from public.booking_drivers bd where bd.driver_id = d.id);
+  return old;
+end;
+$$;
+
+create trigger bookings_release_drivers
+  before delete on public.bookings
+  for each row execute function public.release_booking_drivers();
+
 -- Only the service role (server-side code) may execute the new functions.
 do $$
 declare
@@ -199,7 +240,8 @@ declare
 begin
   foreach fn in array array[
     'public.booking_drivers_ready(uuid)',
-    'public.link_self_driver(uuid)'
+    'public.link_self_driver(uuid)',
+    'public.release_booking_drivers()'
   ] loop
     execute format('revoke all on function %s from public, anon, authenticated', fn);
     execute format('grant execute on function %s to service_role', fn);

@@ -18,10 +18,16 @@ export async function addDriver(bookingId: string): Promise<void> {
   const { user, booking } = owned;
   if (booking.status !== 'confirmed' || booking.rental_status !== 'not_started') redirect(`/bookings/${booking.id}`);
   const db = createServiceClient();
-  const { count } = await db.from('drivers').select('id', { count: 'exact', head: true }).eq('booking_id', booking.id);
+  const { count } = await db.from('booking_drivers').select('driver_id', { count: 'exact', head: true }).eq('booking_id', booking.id);
   if ((count ?? 0) >= MAX_DRIVERS) redirect(`/bookings/${booking.id}`);
-  const { data } = await db.from('drivers').insert({ booking_id: booking.id, is_primary: false }).select('id').single();
+  // The driver belongs to the renter's account and is linked to this booking.
+  const { data } = await db.from('drivers').insert({ booking_id: booking.id, owner_id: user.id, is_primary: false }).select('id').single();
   if (!data) redirect(`/bookings/${booking.id}`);
+  const { error: linkError } = await db.from('booking_drivers').insert({ booking_id: booking.id, driver_id: data.id, is_primary: false });
+  if (linkError) {
+    await db.from('drivers').delete().eq('id', data.id);
+    redirect(`/bookings/${booking.id}`);
+  }
   await audit({ actor: user, action: 'driver.added', bookingId: booking.id, entityType: 'driver', entityId: data.id });
   redirect(`/bookings/${booking.id}/drivers/${data.id}`);
 }
@@ -40,6 +46,7 @@ export async function removeDriver(driverId: string): Promise<void> {
     const db = createServiceClient();
     const { data: docs } = await db.from('documents').select('storage_path').eq('driver_id', driver.id);
     if (docs?.length) await removeObjects(BUCKETS.documents, docs.map((x) => x.storage_path));
+    await db.from('booking_drivers').delete().eq('driver_id', driver.id);
     await db.from('drivers').delete().eq('id', driver.id);
     await audit({ actor: user, action: 'driver.removed', bookingId: booking.id, entityType: 'driver', entityId: driver.id });
   }

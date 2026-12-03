@@ -21,12 +21,19 @@ export async function GET(_request: Request, { params }: RouteContext<'/api/docu
   if (!user || !UUID.test(id)) return notFound();
 
   const db = createServiceClient();
-  const { data: doc } = await db.from('documents').select('id, booking_id, storage_path, status').eq('id', id).maybeSingle();
+  const { data: doc } = await db.from('documents').select('id, booking_id, driver_id, storage_path, status').eq('id', id).maybeSingle();
   if (!doc || doc.status !== 'active') return notFound();
 
   if (user.role !== 'admin') {
-    const { data: booking } = await db.from('bookings').select('renter_id').eq('id', doc.booking_id).maybeSingle();
-    if (!booking || booking.renter_id !== user.id) return notFound();
+    // A document belongs to its driver, and the driver to an account.
+    const { data: driver } = await db.from('drivers').select('owner_id').eq('id', doc.driver_id).maybeSingle();
+    if (driver?.owner_id !== user.id) {
+      // Older documents of a driver not yet tied to an account: fall back to the renter of the booking.
+      const { data: booking } = doc.booking_id
+        ? await db.from('bookings').select('renter_id').eq('id', doc.booking_id).maybeSingle()
+        : { data: null };
+      if (driver?.owner_id || !booking || booking.renter_id !== user.id) return notFound();
+    }
   }
 
   const url = await signedUrl(BUCKETS.documents, doc.storage_path);

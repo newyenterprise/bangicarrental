@@ -29,7 +29,7 @@ export default async function AdminTodayPage() {
   const [pickups, returns, awaiting, unsigned, attention, refundIssues, requests, failedEmails] = await Promise.all([
     db.from('bookings').select('*').eq('status', 'confirmed').eq('rental_status', 'not_started').gte('starts_at', range.from).lt('starts_at', range.to).order('starts_at'),
     db.from('bookings').select('*').eq('status', 'confirmed').neq('rental_status', 'returned').gte('ends_at', range.from).lt('ends_at', range.to).order('ends_at'),
-    db.from('drivers').select('id, full_name, submitted_at, bookings!inner(id, reference, customer_name, status)').eq('status', 'submitted').eq('bookings.status', 'confirmed').order('submitted_at'),
+    db.from('drivers').select('id, full_name, submitted_at, bookings!drivers_booking_id_fkey!inner(id, reference, customer_name, status)').eq('status', 'submitted').eq('bookings.status', 'confirmed').order('submitted_at'),
     db.from('agreements').select('id, version, created_at, bookings!inner(id, reference, customer_name, starts_at, status)').eq('status', 'pending_signature').eq('bookings.status', 'confirmed').order('created_at'),
     db.from('bookings').select('id, reference, customer_name, payment_status, rental_total_sen').in('payment_status', ['needs_attention', 'processing']).order('updated_at', { ascending: false }),
     db.from('refunds').select('id, amount_sen, status, bookings!inner(id, reference, customer_name)').in('status', ['failed', 'pending']).order('created_at', { ascending: false }),

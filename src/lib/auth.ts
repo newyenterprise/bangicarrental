@@ -46,11 +46,17 @@ export async function assertAdmin(): Promise<SessionUser> {
  * only way a private booking becomes visible.
  */
 export async function claimBookings(user: SessionUser): Promise<void> {
-  await createServiceClient()
+  const db = createServiceClient();
+  const { data: claimed } = await db
     .from('bookings')
     .update({ renter_id: user.id })
     .is('renter_id', null)
-    .eq('customer_email', user.email);
+    .eq('customer_email', user.email)
+    .select('id');
+  // The drivers of those bookings had no account yet; they now belong to this one.
+  if (claimed?.length) {
+    await db.from('drivers').update({ owner_id: user.id }).is('owner_id', null).in('booking_id', claimed.map((b) => b.id));
+  }
 }
 
 /** Only allow same-site relative redirects. */
