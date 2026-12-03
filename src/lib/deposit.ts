@@ -7,6 +7,8 @@ import type { Booking, DepositTransaction, Refund } from './types';
 
 /** Bookings released per scheduled run; the rest wait for the next minute. */
 const RELEASE_BATCH = 20;
+/** Forgotten deposits given a release time per scheduled run; the rest wait for the next minute. */
+const CATCH_UP_BATCH = 20;
 /**
  * Why the scheduled task held a deposit whose refund cannot succeed by retrying. Shown to the admin only: like
  * every hold reason it is written to the hold's audit entry, never to the booking, whose every column the renter reads.
@@ -238,6 +240,18 @@ export async function releaseDueDeposits(): Promise<number> {
     }
   }
   return released;
+}
+
+/**
+ * The scheduled task's catch-up: gives a release time to online deposits nobody is returning (the step after a
+ * return or a cancellation failed, or a deposit refund failed later), a few per run, audited as the system
+ * (schedule_missed_deposit_releases). A deposit with a refund of it pending or paid, or held back, is never taken.
+ * Returns how many it scheduled.
+ */
+export async function scheduleMissedReleases(): Promise<number> {
+  const { data, error } = await createServiceClient().rpc('schedule_missed_deposit_releases', { p_limit: CATCH_UP_BATCH });
+  if (error) throw new Error(`missed deposit releases not scheduled: ${error.code}`);
+  return (data as number | null) ?? 0;
 }
 
 /** How passing a deposit deduction on to the host ended. */

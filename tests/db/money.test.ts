@@ -684,6 +684,87 @@ describe('cancelling a refund waiting for a bank transfer', () => {
   });
 });
 
+describe("the scheduled task's catch-up on deposits with no release time", () => {
+  let admin: string;
+  const payByBillplz = async (bookingId: string) => {
+    const bill = `bill_${bookingId}`;
+    const { total_sen } = await one<{ total_sen: number }>('select total_sen from bookings where id = $1', [bookingId]);
+    await db.query("insert into payments (booking_id, provider, checkout_session_id, amount_sen, status) values ($1, 'billplz', $2, $3, 'open')", [bookingId, bill, total_sen]);
+    expect((await one<{ r: string }>('select public.record_payment_success($1,$2,$3,$4) as r', [bookingId, bill, bill, total_sen])).r).toBe('paid');
+  };
+  // A paid, returned booking of the business's car (deposit 50000 online, no host earning) with no release time,
+  // as a failed schedule leaves it.
+  const returnedBooking = async (day: number) => {
+    const b = (await hold(serenaUnit, at(day), at(day + 1), `catchup-${day}@example.test`)).booking_id;
+    await payByBillplz(b);
+    await db.query("update bookings set rental_status = 'returned' where id = $1", [b]);
+    return b;
+  };
+  const refund = async (bookingId: string, amount: number, key = `key-${crypto.randomUUID()}`) =>
+    (await one<{ r: { refund_id: string } }>("select public.request_booking_refund($1, 'deposit', $2, 'Returned', $3, null) as r", [bookingId, amount, key])).r.refund_id;
+  const catchUp = async () => (await one<{ n: number }>('select public.schedule_missed_deposit_releases(20) as n')).n;
+  const releaseAt = async (bookingId: string) =>
+    (await one<{ at: string | null }>('select deposit_release_at as at from bookings where id = $1', [bookingId])).at;
+
+  beforeAll(async () => {
+    admin = await createUser(db, 'catchup-admin@example.test', true);
+    // Catch-ups of earlier tests are done first, so the counts below are this test's own.
+    await catchUp();
+  });
+
+  it('gives a returned deposit with no timer, no hold and no deposit refund queued or paid a release time, once', async () => {
+    const lost = await returnedBooking(120);
+    const held = await returnedBooking(122);
+    await db.query('update bookings set deposit_hold = true where id = $1', [held]);
+    const timed = await returnedBooking(124);
+    await db.query("update bookings set deposit_release_at = now() + interval '1 hour' where id = $1", [timed]);
+    // Partly deducted, the rest already queued for a bank transfer: not taken again.
+    const queued = await returnedBooking(126);
+    await db.query("select public.record_deposit_transaction($1, 'deduction', 5000, null, 'Scratch', $2, $3)", [queued, `cu-${queued}`, admin]);
+    await refund(queued, 45000, `deposit-release:${queued}`);
+    // Partly deducted, the rest already returned: settled, not taken again.
+    const returned = await returnedBooking(128);
+    await db.query("select public.record_deposit_transaction($1, 'deduction', 5000, null, 'Scratch', $2, $3)", [returned, `cu-${returned}`, admin]);
+    await db.query("select public.complete_manual_refund($1, 'TRX-CU', $2)", [await refund(returned, 45000), admin]);
+    // A card refund of the deposit that failed later (Stripe's refund.failed): taken again, for a new attempt.
+    const failed = await returnedBooking(130);
+    await db.query("update refunds set status = 'failed' where id = $1", [await refund(failed, 50000, `deposit-release:${failed}`)]);
+    // Not returned yet: not taken.
+    const out = (await hold(serenaUnit, at(132), at(133), 'catchup-out@example.test')).booking_id;
+    await payByBillplz(out);
+
+    const before = Date.now();
+    expect(await catchUp()).toBe(2);
+    const { deposit_release_hours } = await one<{ deposit_release_hours: number }>('select deposit_release_hours from app_settings');
+    for (const b of [lost, failed]) {
+      const at = Date.parse((await releaseAt(b))!);
+      expect(at).toBeGreaterThanOrEqual(before + deposit_release_hours * 3600_000 - 1000);
+      expect(await one("select actor_role, metadata->>'by' as by from audit_log where booking_id = $1 and action = 'deposit.release_scheduled'", [b])).toEqual({
+        actor_role: 'system', by: 'catch_up',
+      });
+    }
+    for (const b of [held, queued, returned, out]) expect(await releaseAt(b)).toBeNull();
+    expect(await catchUp()).toBe(0);
+  });
+
+  it("makes a cancelled booking's online deposit due back at once when its cancel step did not", async () => {
+    const b = (await hold(listedCar, at(134), at(135), 'catchup-cancel@example.test')).booking_id;
+    await payByBillplz(b);
+    expect((await one<{ r: boolean }>("select public.cancel_booking($1, 'test', null) as r", [b])).r).toBe(true);
+    expect(await catchUp()).toBe(1);
+    expect(Date.parse((await releaseAt(b))!)).toBeLessThanOrEqual(Date.now() + 1000);
+  });
+
+  it('keeps the catch-up to the server', async () => {
+    const p = await one(
+      `select has_function_privilege('anon', $1, 'execute') as anon, has_function_privilege('authenticated', $1, 'execute') as authed,
+              has_function_privilege('service_role', $1, 'execute') as service`,
+      ['public.schedule_missed_deposit_releases(int)'],
+    );
+    expect(p).toEqual({ anon: false, authed: false, service: true });
+  });
+});
+
 describe('the host ledger', () => {
   let admin: string;
   let userA: string;

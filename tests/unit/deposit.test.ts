@@ -9,7 +9,7 @@ vi.mock('@/lib/supabase/server', () => ({ createServiceClient: () => state.clien
 vi.mock('@/lib/audit', () => ({ audit }));
 vi.mock('@/lib/refunds', async (original) => ({ ...(await original<typeof import('@/lib/refunds')>()), issueRefund }));
 
-const { RELEASE_FAILED_REASON, awardDeduction, depositLeft, releaseDueDeposits, releaseKey, scheduleDepositRelease } = await import('@/lib/deposit');
+const { RELEASE_FAILED_REASON, awardDeduction, depositLeft, releaseDueDeposits, releaseKey, scheduleDepositRelease, scheduleMissedReleases } = await import('@/lib/deposit');
 
 describe('releaseKey after a refund the admin cancelled', () => {
   it('gives a fresh key once the queued release refund was cancelled (cancel_manual_refund marks it failed)', () => {
@@ -227,6 +227,20 @@ describe('releaseDueDeposits', () => {
     expect(await releaseDueDeposits()).toBe(1);
     expect(issueRefund).not.toHaveBeenCalled();
     expect(cleared('b1')).toBe(true);
+  });
+});
+
+describe('scheduleMissedReleases', () => {
+  it('asks the database to give up to 20 forgotten deposits a release time, and says how many it did', async () => {
+    const fake = fakeSupabase((call: FakeCall): FakeResult => (call.table === 'schedule_missed_deposit_releases' ? { data: 3 } : {}));
+    state.client = fake.client;
+    expect(await scheduleMissedReleases()).toBe(3);
+    expect(fake.calls).toEqual([{ table: 'schedule_missed_deposit_releases', op: 'rpc', payload: { p_limit: 20 }, filters: [] }]);
+  });
+
+  it('fails loudly, for the scheduled task to log, when the database refuses', async () => {
+    state.client = fakeSupabase(() => ({ error: { code: '42883' } })).client;
+    await expect(scheduleMissedReleases()).rejects.toThrow('missed deposit releases not scheduled: 42883');
   });
 });
 

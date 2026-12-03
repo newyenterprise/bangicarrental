@@ -193,3 +193,59 @@ $$;
 
 revoke all on function public.cancel_manual_refund(uuid, text, uuid) from public, anon, authenticated;
 grant execute on function public.cancel_manual_refund(uuid, text, uuid) to service_role;
+
+-- ---------------------------------------------------------------------------
+-- The scheduled task's catch-up on online deposits nobody is returning: the
+-- release was never scheduled (the step after a confirmed return or a
+-- cancellation failed), or the deposit refund failed later (a card refund
+-- Stripe reported failed, or a bank-transfer refund the admin cancelled).
+-- Takes up to p_limit bookings with the deposit paid online and still held,
+-- returned or cancelled, not held back, with no release time and no deposit
+-- refund pending or paid (so a deposit partly deducted whose rest is already
+-- queued or returned is never taken again), and gives each a release time:
+-- deposit_release_hours from now after a return, now after a cancellation.
+-- Audited as the system. Returns how many it scheduled.
+-- ---------------------------------------------------------------------------
+create or replace function public.schedule_missed_deposit_releases(p_limit int)
+returns int
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_hours int;
+  v_id uuid;
+  v_status text;
+  v_at timestamptz;
+  v_scheduled int := 0;
+begin
+  select deposit_release_hours into v_hours from public.app_settings where id = 1;
+  for v_id, v_status in
+    select b.id, b.status
+    from public.bookings b
+    where b.deposit_online
+      and b.deposit_status = 'collected'
+      and (b.rental_status = 'returned' or b.status = 'cancelled')
+      and not b.deposit_hold
+      and b.deposit_release_at is null
+      and not exists (
+        select 1 from public.refunds r
+        where r.booking_id = b.id and r.purpose = 'deposit' and r.status in ('pending', 'succeeded')
+      )
+    order by b.updated_at
+    limit greatest(coalesce(p_limit, 0), 0)
+    for update of b skip locked
+  loop
+    v_at := case when v_status = 'cancelled' then now() else now() + make_interval(hours => coalesce(v_hours, 48)) end;
+    update public.bookings set deposit_release_at = v_at, updated_at = now() where id = v_id;
+    insert into public.audit_log (actor_id, actor_role, action, booking_id, entity_type, entity_id, metadata)
+    values (null, 'system', 'deposit.release_scheduled', v_id, 'booking', v_id::text,
+            jsonb_build_object('by', 'catch_up', 'release_at', v_at));
+    v_scheduled := v_scheduled + 1;
+  end loop;
+  return v_scheduled;
+end;
+$$;
+
+revoke all on function public.schedule_missed_deposit_releases(int) from public, anon, authenticated;
+grant execute on function public.schedule_missed_deposit_releases(int) to service_role;

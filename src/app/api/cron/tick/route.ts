@@ -1,6 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import { NextResponse } from 'next/server';
-import { releaseDueDeposits } from '@/lib/deposit';
+import { releaseDueDeposits, scheduleMissedReleases } from '@/lib/deposit';
 import { processOutbox } from '@/lib/email/outbox';
 import { env } from '@/lib/env';
 import { flagExpiredListings, sendExpiryReminders } from '@/lib/host/expiry';
@@ -37,6 +37,9 @@ export async function POST(request: Request) {
   };
 
   const holds = await run('holds', reconcileExpiredHolds);
+  // An online deposit nobody is returning (its release was never scheduled, or its refund failed later) gets a
+  // release time; a cancelled booking's is due at once, so it is returned in the next step of this same tick.
+  const depositCatchUp = await run('deposit_catch_up', scheduleMissedReleases);
   // Deposits due back are refunded before the outbox runs, so their emails go out in this same tick.
   const deposits = await run('deposits', releaseDueDeposits);
   // A return whose host earning failed to record gets it here (once: the earning's key is the booking).
@@ -48,5 +51,5 @@ export async function POST(request: Request) {
   // Retention only needs to run occasionally; once an hour is plenty.
   const retention = new Date().getMinutes() === 7 ? await run('retention', purgeExpiredDocuments) : 'skipped';
 
-  return NextResponse.json({ ok: true, holds, deposits, earnings, reminders, expired, emails, retention });
+  return NextResponse.json({ ok: true, holds, deposit_catch_up: depositCatchUp, deposits, earnings, reminders, expired, emails, retention });
 }
