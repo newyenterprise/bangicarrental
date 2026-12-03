@@ -46,13 +46,18 @@ export function renderTemplate(body: string, values: Record<string, string>): st
   return body.replace(/\{\{\s*(\w+)\s*\}\}/g, (match, key: string) => (key in values ? values[key] : match)).trim();
 }
 
-/** Latest agreement that is awaiting signature or signed (never a superseded one). */
+/**
+ * Latest agreement that is awaiting signature or signed (never a superseded one). Never memoized: Next.js
+ * shares the result of an identical GET fetch within one render, and a page that calls ensureAgreementCurrent
+ * (which reads this before creating one) and then reads it again would otherwise get the stale "none".
+ */
 export async function getCurrentAgreement(bookingId: string): Promise<Agreement | null> {
   const { data } = await createServiceClient()
     .from('agreements')
     .select('*')
     .eq('booking_id', bookingId)
     .in('status', ['pending_signature', 'signed'])
+    .abortSignal(new AbortController().signal)
     .maybeSingle();
   return (data as Agreement) ?? null;
 }
