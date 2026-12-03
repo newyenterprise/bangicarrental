@@ -41,6 +41,29 @@ describe('stripImageMetadata: JPEG', () => {
     expect(sniffFile(out, false)).toEqual({ mime: 'image/jpeg', ext: 'jpg' });
   });
 
+  it('keeps only the orientation of a phone photo, so a portrait photo is not shown on its side', () => {
+    // Little-endian Exif as phones write it: IFD0 with Orientation = 6 and a pointer to GPS data.
+    const le16 = (n: number) => [n & 0xff, (n >> 8) & 0xff];
+    const le32 = (n: number) => [n & 0xff, (n >> 8) & 0xff, (n >> 16) & 0xff, (n >>> 24) & 0xff];
+    const entry = (tag: number, type: number, count: number, value: number[]) => [...le16(tag), ...le16(type), ...le32(count), ...value];
+    const tiff = bytes(
+      'II', le16(42), le32(8),
+      le16(2),
+      entry(0x0112, 3, 1, [6, 0, 0, 0]),
+      entry(0x8825, 4, 1, le32(38)),
+      le32(0),
+      'GPS-SECRET-MARKER 3.0000N 101.7800E',
+    );
+    const phone = bytes(soi, app0, seg(0xe1, bytes('Exif\0\0', tiff)), dqt, sof, dht, sos, scan, eoi);
+    const out = stripImageMetadata(phone, 'image/jpeg');
+    expect(text(out)).not.toContain('GPS-SECRET');
+    const orientationOnly = seg(0xe1, bytes('Exif\0\0', 'MM', [0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0]));
+    expect(out).toEqual(bytes(soi, app0, orientationOnly, dqt, sof, dht, sos, scan, eoi));
+    // The default orientation needs no Exif at all.
+    const upright = bytes(soi, app0, seg(0xe1, bytes('Exif\0\0', 'MM', [0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0])), sos, scan, eoi);
+    expect(stripImageMetadata(upright, 'image/jpeg')).toEqual(bytes(soi, app0, sos, scan, eoi));
+  });
+
   it('refuses a segment that runs past the end of the file', () => {
     const cut = bytes(soi, app0, [0xff, 0xe1, 0x40, 0x00], 'Exif\0\0GPS');
     expect(() => stripImageMetadata(cut, 'image/jpeg')).toThrow(/Malformed/);

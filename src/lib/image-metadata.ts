@@ -40,13 +40,54 @@ const ascii = (b: Uint8Array, start: number, length: number) => String.fromCharC
 // JPEG: a sequence of marker segments. APP1 (Exif, XMP), APP13 (IPTC) and COM
 // are dropped; every other segment, the scan data and the end marker are kept.
 // Anything after the end marker (for example extra pictures that phones append)
-// is not kept.
+// is not kept. The one thing kept from Exif is the orientation: a phone stores
+// a portrait photo sideways and says so there, so without it the photo would be
+// shown on its side. It is written back as a new Exif block holding nothing else.
 // ---------------------------------------------------------------------------
 const JPEG_DROP = new Set([0xe1, 0xed, 0xfe]);
+const EXIF_ORIENTATION_TAG = 0x0112;
+
+/** The Exif orientation (2 to 8) in an APP1 payload, or null when there is none or it is the default (1). */
+function exifOrientation(p: Uint8Array): number | null {
+  if (p.length < 14 || ascii(p, 0, 6) !== 'Exif\0\0') return null;
+  const tiff = 6;
+  const order = ascii(p, tiff, 2);
+  if (order !== 'II' && order !== 'MM') return null;
+  const le = order === 'II';
+  const u16 = (at: number) => (le ? p[at] | (p[at + 1] << 8) : (p[at] << 8) | p[at + 1]);
+  const u32 = (at: number) => (le ? (p[at] | (p[at + 1] << 8) | (p[at + 2] << 16) | (p[at + 3] << 24)) >>> 0 : ((p[at] << 24) | (p[at + 1] << 16) | (p[at + 2] << 8) | p[at + 3]) >>> 0);
+  const ifd = tiff + u32(tiff + 4);
+  if (ifd + 2 > p.length) return null;
+  const entries = u16(ifd);
+  for (let i = 0; i < entries; i++) {
+    const entry = ifd + 2 + i * 12;
+    if (entry + 12 > p.length) return null;
+    // A SHORT value of count 1 sits in the first two bytes of the value field.
+    if (u16(entry) === EXIF_ORIENTATION_TAG && u16(entry + 2) === 3) {
+      const value = u16(entry + 8);
+      return value >= 2 && value <= 8 ? value : null;
+    }
+  }
+  return null;
+}
+
+/** An APP1 segment whose Exif holds only the orientation (big-endian TIFF, one entry in IFD0). */
+function orientationSegment(orientation: number): Uint8Array {
+  const body = [
+    ...[0x45, 0x78, 0x69, 0x66, 0x00, 0x00], // "Exif\0\0"
+    ...[0x4d, 0x4d, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x08], // "MM", 42, IFD0 at offset 8
+    ...[0x00, 0x01], // one entry
+    ...[0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, orientation, 0x00, 0x00], // Orientation, SHORT, 1
+    ...[0x00, 0x00, 0x00, 0x00], // no next IFD
+  ];
+  const length = body.length + 2;
+  return Uint8Array.of(0xff, 0xe1, length >> 8, length & 0xff, ...body);
+}
 
 function stripJpeg(b: Uint8Array): Uint8Array {
   if (b.length < 4 || b[0] !== 0xff || b[1] !== 0xd8) throw new MalformedImage('JPEG start');
   const parts: Uint8Array[] = [b.subarray(0, 2)];
+  let orientationKept = false;
   let pos = 2;
   while (pos < b.length) {
     if (b[pos] !== 0xff) throw new MalformedImage('JPEG marker');
@@ -67,6 +108,13 @@ function stripJpeg(b: Uint8Array): Uint8Array {
     const length = (b[pos] << 8) | b[pos + 1];
     if (length < 2 || pos + length > b.length) throw new MalformedImage('JPEG segment length');
     if (!JPEG_DROP.has(marker)) parts.push(Uint8Array.of(0xff, marker), b.subarray(pos, pos + length));
+    else if (marker === 0xe1 && !orientationKept) {
+      const orientation = exifOrientation(b.subarray(pos + 2, pos + length));
+      if (orientation !== null) {
+        parts.push(orientationSegment(orientation));
+        orientationKept = true;
+      }
+    }
     pos += length;
     if (marker === 0xda) {
       // Entropy-coded scan data runs to the next marker: 0xFF followed by
