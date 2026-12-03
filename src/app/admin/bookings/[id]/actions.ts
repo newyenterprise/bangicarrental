@@ -7,7 +7,7 @@ import { GENERIC_ERROR, INVALID_INPUT, dbError, echo, str, type FormState, type 
 import { ensureAgreementCurrent } from '@/lib/agreements';
 import { audit } from '@/lib/audit';
 import { assertAdmin, type SessionUser } from '@/lib/auth';
-import { releaseDeposit } from '@/lib/deposit';
+import { awardDeduction, releaseDeposit } from '@/lib/deposit';
 import { enqueueEmail } from '@/lib/email/outbox';
 import { confirmHandover, readingsFromForm, saveHandoverReadings } from '@/lib/handover';
 import { isHandoverKind } from '@/lib/handover-rules';
@@ -170,6 +170,41 @@ export async function depositAction(_prev: FormState, form: FormData): Promise<F
   if (error) return { error: dbError(error), values };
   if (data === 'duplicate') return { warn: ['Transaksi ini sudah direkodkan.', 'This entry was already recorded.'] };
   return { ok: [`Direkodkan: ${formatRM(amount)}.`, `Recorded: ${formatRM(amount)}.`] };
+}
+
+/** Why a deduction could not be passed on to the host, by awardDeduction's code. */
+const AWARD_ERRORS: Record<string, Msg> = {
+  NOT_FOUND: ['Potongan tidak dijumpai pada tempahan ini.', 'The deduction was not found on this booking.'],
+  NOT_DEDUCTION: ['Hanya potongan deposit boleh diberikan kepada hos.', 'Only a deposit deduction can be passed on to the host.'],
+  BUSINESS_HOST: ['Kereta ini milik perniagaan: potongan kekal dengan perniagaan.', 'This car belongs to the business: the deduction stays with the business.'],
+  INVALID_AMOUNT: ['Masukkan jumlah dalam RM.', 'Enter an amount in RM.'],
+  EXCEEDS_DEDUCTION: ['Jumlah melebihi potongan.', 'The amount is more than the deduction.'],
+  NOTE_REQUIRED: ['Tulis nota untuk hos.', 'Write a note for the host.'],
+};
+
+/**
+ * Passes a deposit deduction (or part of it) on to the host of a community booking, as a deposit award on the
+ * host's ledger. No more than the deduction, and once per deduction.
+ */
+export async function awardDeductionAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const actor = await admin();
+  if (!actor) return { error: FORBIDDEN };
+  const values = echo(form);
+  const id = bookingId(form);
+  const deductionId = Uuid.safeParse(form.get('deposit_transaction_id'));
+  const amount = parseRM(str(form, 'amount'));
+  const note = str(form, 'note');
+  if (!id || !deductionId.success) return { error: INVALID_INPUT, values };
+  if (!amount || amount <= 0) return { error: AWARD_ERRORS.INVALID_AMOUNT, values };
+  if (note.length < 3) return { error: AWARD_ERRORS.NOTE_REQUIRED, values };
+
+  const outcome = await awardDeduction({ bookingId: id, depositTransactionId: deductionId.data, amountSen: amount, note, actor });
+  refresh(id);
+  revalidatePath('/admin/payouts');
+  revalidatePath('/host/earnings');
+  if (!outcome.ok) return { error: AWARD_ERRORS[outcome.code] ?? GENERIC_ERROR, values };
+  if (outcome.duplicate) return { warn: ['Potongan ini sudah diberikan kepada hos.', 'This deduction was already passed on to the host.'] };
+  return { ok: [`${formatRM(outcome.amountSen)} ditambah kepada pendapatan hos.`, `${formatRM(outcome.amountSen)} added to the host's earnings.`] };
 }
 
 /** Reads the booking for the hold and release actions: only a deposit paid online and still held is changed by them. */

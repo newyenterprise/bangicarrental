@@ -1,0 +1,102 @@
+import 'server-only';
+import { audit } from '../audit';
+import { assertAdmin } from '../auth';
+import { createServiceClient, createUserClient } from '../supabase/server';
+import type { Host, HostPayout, LedgerEntry } from '../types';
+import { assertHost } from './auth';
+
+/** Returned bookings whose missed earning the scheduled task records per run; the rest wait for the next run. */
+const CATCH_UP_BATCH = 20;
+
+/** True when an entry counts towards what is owed now: not paid out yet, and payable. */
+export function isPayable(entry: Pick<LedgerEntry, 'payout_id' | 'payable_at'>, now = Date.now()): boolean {
+  return entry.payout_id === null && Date.parse(entry.payable_at) <= now;
+}
+
+/** What is owed now on these entries: the sum of the payable ones not paid out yet (host_balance in the database). */
+export function balanceOf(entries: Pick<LedgerEntry, 'payout_id' | 'payable_at' | 'amount_sen'>[], now = Date.now()): number {
+  return entries.filter((e) => isPayable(e, now)).reduce((sum, e) => sum + e.amount_sen, 0);
+}
+
+/** A host's ledger entry with the reference of its booking, when it has one. */
+export type HostLedgerEntry = LedgerEntry & { booking_reference: string | null };
+
+/**
+ * The signed-in host's ledger, newest first, read as the host (row level security). The booking references come
+ * from the host_bookings view. Filtered to the host's own rows, as an admin who is also a host could read them all.
+ */
+export async function listHostLedger(): Promise<HostLedgerEntry[]> {
+  const { host } = await assertHost();
+  const supabase = await createUserClient();
+  const { data, error } = await supabase.from('host_ledger').select('*').eq('host_id', host.id).order('created_at', { ascending: false });
+  if (error) throw new Error('Could not load the ledger');
+  const entries = (data ?? []) as LedgerEntry[];
+  const bookingIds = [...new Set(entries.map((e) => e.booking_id).filter((id): id is string => !!id))];
+  const references = new Map<string, string>();
+  if (bookingIds.length) {
+    const { data: bookings, error: bookingsError } = await supabase.from('host_bookings').select('id, reference').in('id', bookingIds);
+    if (bookingsError) throw new Error('Could not load the bookings');
+    for (const b of (bookings ?? []) as { id: string; reference: string }[]) references.set(b.id, b.reference);
+  }
+  return entries.map((e) => ({ ...e, booking_reference: e.booking_id ? (references.get(e.booking_id) ?? null) : null }));
+}
+
+/** The signed-in host's payouts, newest first, read as the host. */
+export async function listHostPayouts(): Promise<HostPayout[]> {
+  const { host } = await assertHost();
+  const { data, error } = await (await createUserClient()).from('host_payouts').select('*').eq('host_id', host.id).order('paid_at', { ascending: false });
+  if (error) throw new Error('Could not load the payouts');
+  return (data ?? []) as HostPayout[];
+}
+
+/**
+ * Admin: every community host owed something now, with what they are owed and how many entries make it up, the
+ * most owed first. The business host is paid directly and is never listed. The host rows carry the bank details.
+ */
+export async function listPayable(): Promise<{ host: Host; balanceSen: number; entries: number }[]> {
+  await assertAdmin();
+  const db = createServiceClient();
+  const { data, error } = await db
+    .from('host_ledger')
+    .select('host_id, amount_sen')
+    .is('payout_id', null)
+    .lte('payable_at', new Date().toISOString());
+  if (error) throw new Error('Could not load the ledger');
+  const totals = new Map<string, { balanceSen: number; entries: number }>();
+  for (const row of (data ?? []) as { host_id: string; amount_sen: number }[]) {
+    const total = totals.get(row.host_id) ?? { balanceSen: 0, entries: 0 };
+    total.balanceSen += row.amount_sen;
+    total.entries += 1;
+    totals.set(row.host_id, total);
+  }
+  const owed = [...totals].filter(([, t]) => t.balanceSen > 0).map(([id]) => id);
+  if (!owed.length) return [];
+  const { data: hosts, error: hostsError } = await db.from('hosts').select('*').in('id', owed).eq('is_business', false);
+  if (hostsError) throw new Error('Could not load the hosts');
+  return ((hosts ?? []) as Host[])
+    .map((host) => ({ host, ...totals.get(host.id)! }))
+    .sort((a, b) => b.balanceSen - a.balanceSen);
+}
+
+/**
+ * Records the earning of a booking whose return was just confirmed. Best effort: a failure never undoes the return.
+ * It is logged and audited, and the scheduled task records the earning later (recordMissedEarnings).
+ */
+export async function recordReturnEarning(bookingId: string): Promise<void> {
+  try {
+    const { error } = await createServiceClient().rpc('record_host_earning', { p_booking_id: bookingId });
+    if (!error) return;
+    console.error('[ledger] earning not recorded', bookingId, error.code ?? error.message);
+    await audit({ action: 'host_earning.failed', bookingId, entityType: 'booking', entityId: bookingId, metadata: { code: error.code ?? null } });
+  } catch (err) {
+    console.error('[ledger] earning not recorded', bookingId, err instanceof Error ? err.message : 'error');
+    await audit({ action: 'host_earning.failed', bookingId, entityType: 'booking', entityId: bookingId, metadata: { code: null } });
+  }
+}
+
+/** The scheduled task: records the earnings of returned community bookings that have none yet, a few per run. */
+export async function recordMissedEarnings(): Promise<number> {
+  const { data, error } = await createServiceClient().rpc('record_missed_host_earnings', { p_limit: CATCH_UP_BATCH });
+  if (error) throw new Error(`missed earnings not recorded: ${error.code}`);
+  return (data as number | null) ?? 0;
+}

@@ -653,5 +653,10 @@ export const en: Dict = {
     registrationNo: 'Registration no.',
     paperRoadTax: 'Road tax',
     paperInsurance: 'Insurance',
+    hostPayoutSubject: 'A payment of {amount} was made to you',
+    hostPayoutBody: 'Hi {name}, we have made a bank transfer of {amount} to your bank account for your earnings. It may take a working day to arrive.',
+    hostPayoutAmount: 'Amount',
+    hostPayoutReference: 'Transfer reference',
+    hostPayoutCta: 'See your earnings',
   },
 };

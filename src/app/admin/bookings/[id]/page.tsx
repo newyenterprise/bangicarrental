@@ -28,8 +28,9 @@ import { formatRM } from '@/lib/money';
 import { refundable } from '@/lib/refunds';
 import { createServiceClient } from '@/lib/supabase/server';
 import { formatDate, formatDateTime, klDateKey, toKlLocal } from '@/lib/time';
-import type { Vehicle } from '@/lib/types';
+import type { LedgerEntry, Vehicle } from '@/lib/types';
 import {
+  awardDeductionAction,
   cancelBookingAction,
   cashPaymentAction,
   decideRequestAction,
@@ -52,8 +53,18 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
   if (!bundle) notFound();
   const { booking, model, vehicle, drivers, documents, agreements, currentAgreement, payments, refunds, requests, handovers, handoverPhotos, deposits, state } = bundle;
 
-  const { data: unitRows } = await createServiceClient().from('vehicles').select('*, vehicle_models(name)').eq('active', true).order('created_at');
+  const db = createServiceClient();
+  const [{ data: unitRows }, { data: hostRow }, { data: ledgerRows }] = await Promise.all([
+    db.from('vehicles').select('*, vehicle_models(name)').eq('active', true).order('created_at'),
+    db.from('hosts').select('id, is_business, display_name, legal_name').eq('id', booking.host_id).maybeSingle(),
+    db.from('host_ledger').select('kind, amount_sen, idempotency_key, payout_id').eq('booking_id', booking.id),
+  ]);
   const units = (unitRows ?? []) as (Vehicle & { vehicle_models: { name: string } | null })[];
+  // A community host earns the rental less the commission, and may be given a deposit deduction; the business keeps both.
+  const community = !!hostRow && !hostRow.is_business;
+  const ledger = (ledgerRows ?? []) as Pick<LedgerEntry, 'kind' | 'amount_sen' | 'idempotency_key' | 'payout_id'>[];
+  const earning = ledger.find((e) => e.kind === 'earning');
+  const awardOf = (deductionId: string) => ledger.find((e) => e.idempotency_key === `award:${deductionId}`);
   const emails = await actorEmails([...handovers.map((h) => h.recorded_by), ...deposits.map((d) => d.recorded_by), ...bundle.audit.map((a) => a.actor_id)]);
   const who = (userId: string | null) => (userId ? (emails.get(userId) ?? L('admin', 'admin')) : L('sistem', 'system'));
 
@@ -204,6 +215,21 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
             <Row label={L('Deposit boleh dipulangkan', 'Refundable deposit')}>{formatRM(booking.deposit_sen)}</Row>
           )}
           <Row label={L('Jumlah bayaran', 'Total payment')}>{formatRM(booking.total_sen)}</Row>
+          {community && (
+            <>
+              <Row label={`${L('Komisen', 'Commission')} (${booking.commission_pct}%)`}>{formatRM(booking.commission_sen)}</Row>
+              <Row label={`${L('Pendapatan hos', 'Host earnings')} · ${hostRow.display_name || hostRow.legal_name}`}>
+                <span data-testid="host-earning">
+                  {formatRM(booking.host_earnings_sen)}{' '}
+                  {earning ? (
+                    <span className={earning.payout_id ? 'tag tag-live' : 'tag'}>{earning.payout_id ? L('Dibayar', 'Paid out') : L('Dalam lejar hos', 'In the host ledger')}</span>
+                  ) : (
+                    <span className="tag">{L('Selepas kereta dipulangkan', 'After the car is returned')}</span>
+                  )}
+                </span>
+              </Row>
+            </>
+          )}
           <Row label={L('Diterima', 'Received')}>{formatRM(paidTotal)}</Row>
           <Row label={L('Dipulangkan', 'Refunded')}>{formatRM(refundedAll)}</Row>
           <Row label={L('Diterima bersih', 'Net received')}>{formatRM(paidTotal - refundedAll)}</Row>
@@ -385,15 +411,47 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
             </>
           )}
         </dl>
-        {deposits.map((d) => (
-          <div key={d.id} className="row-line text-sm">
-            <span>
-              {L(...DEPOSIT_KIND[d.kind])} · {formatDateTime(d.created_at, locale)}
-              <span className="block text-muted">{[d.method, d.reason, who(d.recorded_by)].filter(Boolean).join(' · ')}</span>
-            </span>
-            <span>{formatRM(d.amount_sen)}</span>
-          </div>
-        ))}
+        {deposits.map((d) => {
+          const award = d.kind === 'deduction' ? awardOf(d.id) : undefined;
+          return (
+            <div key={d.id} data-testid={d.kind === 'deduction' ? `deduction-${d.id}` : undefined}>
+              <div className="row-line text-sm">
+                <span>
+                  {L(...DEPOSIT_KIND[d.kind])} · {formatDateTime(d.created_at, locale)}
+                  <span className="block text-muted">{[d.method, d.reason, who(d.recorded_by)].filter(Boolean).join(' · ')}</span>
+                  {award && (
+                    <span className="mt-1 block font-semibold" data-testid="deduction-award">
+                      {L('Diberikan kepada hos', 'Passed on to the host')}: {formatRM(award.amount_sen)}
+                    </span>
+                  )}
+                </span>
+                <span>{formatRM(d.amount_sen)}</span>
+              </div>
+              {community && d.kind === 'deduction' && !award && (
+                <Disclosure summary={L('Berikan kepada hos', 'Pass on to the host')}>
+                  <p className="field-hint mb-3">
+                    {L(
+                      'Untuk kerosakan atau kehilangan yang ditanggung hos. Jumlah ditambah kepada pendapatan hos dan dibayar bersama pembayaran seterusnya. Tidak melebihi potongan, sekali sahaja.',
+                      'For damage or loss the host bears. The amount is added to the host’s earnings and paid with their next payout. No more than the deduction, once only.',
+                    )}
+                  </p>
+                  <AdminForm
+                    action={awardDeductionAction}
+                    hidden={hidden(`award-${d.id}`, { deposit_transaction_id: d.id })}
+                    compact
+                    submitLabel={L('Berikan kepada hos', 'Pass on to the host')}
+                    confirm={L('Tambah jumlah ini kepada pendapatan hos?', 'Add this amount to the host’s earnings?')}
+                    confirmFields={['amount', 'note']}
+                    fields={[
+                      { name: 'amount', label: L('Jumlah (RM)', 'Amount (RM)'), required: true, inputMode: 'decimal', defaultValue: (d.amount_sen / 100).toFixed(2) },
+                      { name: 'note', label: L('Nota (dipaparkan kepada hos)', 'Note (shown to the host)'), type: 'textarea', rows: 2, required: true, defaultValue: d.reason ?? '' },
+                    ]}
+                  />
+                </Disclosure>
+              )}
+            </div>
+          );
+        })}
         {onlineHeld && booking.rental_status === 'returned' && (
           <div className="mt-3 space-y-3" data-testid="deposit-release-forms">
             <AdminForm

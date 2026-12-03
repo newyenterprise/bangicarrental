@@ -655,6 +655,11 @@ export const ms = {
     registrationNo: 'No. pendaftaran',
     paperRoadTax: 'Cukai jalan',
     paperInsurance: 'Insurans',
+    hostPayoutSubject: 'Bayaran {amount} telah dibuat kepada anda',
+    hostPayoutBody: 'Hai {name}, kami telah membuat pindahan bank sebanyak {amount} ke akaun bank anda untuk pendapatan anda. Ia mungkin mengambil masa satu hari bekerja untuk sampai.',
+    hostPayoutAmount: 'Jumlah',
+    hostPayoutReference: 'Rujukan pindahan',
+    hostPayoutCta: 'Lihat pendapatan anda',
   },
 };
 

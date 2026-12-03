@@ -183,3 +183,59 @@ export async function releaseDueDeposits(): Promise<number> {
   }
   return released;
 }
+
+/** How passing a deposit deduction on to the host ended. */
+export type AwardOutcome =
+  | { ok: true; duplicate: boolean; amountSen: number }
+  | { ok: false; code: 'NOT_FOUND' | 'NOT_DEDUCTION' | 'BUSINESS_HOST' | 'INVALID_AMOUNT' | 'EXCEEDS_DEDUCTION' | 'NOTE_REQUIRED' | 'FAILED' };
+
+/**
+ * Passes (part of) a deposit deduction on to the host of a community booking, for the damage or loss it paid for:
+ * a 'deposit_award' entry on the host's ledger, never more than the deduction, and once per deduction (its key is
+ * 'award:<deposit transaction id>'). The business host keeps its deductions and gets no entry.
+ */
+export async function awardDeduction(input: { bookingId: string; depositTransactionId: string; amountSen: number; note: string; actor: SessionUser }): Promise<AwardOutcome> {
+  const { bookingId, depositTransactionId, amountSen, actor } = input;
+  const note = input.note.trim().slice(0, 1000);
+  if (!Number.isInteger(amountSen) || amountSen <= 0) return { ok: false, code: 'INVALID_AMOUNT' };
+  if (!note) return { ok: false, code: 'NOTE_REQUIRED' };
+  const db = createServiceClient();
+  const [deductionRead, bookingRead] = await Promise.all([
+    db.from('deposit_transactions').select('id, kind, amount_sen').eq('id', depositTransactionId).eq('booking_id', bookingId).maybeSingle(),
+    db.from('bookings').select('host_id').eq('id', bookingId).maybeSingle(),
+  ]);
+  if (deductionRead.error || bookingRead.error) return { ok: false, code: 'FAILED' };
+  const deduction = deductionRead.data as Pick<DepositTransaction, 'id' | 'kind' | 'amount_sen'> | null;
+  if (!deduction || !bookingRead.data) return { ok: false, code: 'NOT_FOUND' };
+  if (deduction.kind !== 'deduction') return { ok: false, code: 'NOT_DEDUCTION' };
+  if (amountSen > deduction.amount_sen) return { ok: false, code: 'EXCEEDS_DEDUCTION' };
+  const hostId = bookingRead.data.host_id as string;
+  const { data: host, error: hostError } = await db.from('hosts').select('is_business').eq('id', hostId).maybeSingle();
+  if (hostError) return { ok: false, code: 'FAILED' };
+  if (!host) return { ok: false, code: 'NOT_FOUND' };
+  if (host.is_business) return { ok: false, code: 'BUSINESS_HOST' };
+
+  const { data, error } = await db.rpc('record_host_ledger_entry', {
+    p_host_id: hostId,
+    p_booking_id: bookingId,
+    p_kind: 'deposit_award',
+    p_amount_sen: amountSen,
+    p_note: note,
+    p_idempotency_key: `award:${deduction.id}`,
+    p_actor: actor.id,
+  });
+  if (error) {
+    const code = (['BUSINESS_HOST', 'NOT_FOUND', 'INVALID_AMOUNT', 'NOTE_REQUIRED'] as const).find((c) => error.message?.includes(c));
+    return { ok: false, code: code ?? 'FAILED' };
+  }
+  if (data === 'duplicate') return { ok: true, duplicate: true, amountSen };
+  await audit({
+    actor,
+    action: 'host_ledger.deposit_award',
+    bookingId,
+    entityType: 'deposit_transaction',
+    entityId: deduction.id,
+    metadata: { host_id: hostId, amount_sen: amountSen, deduction_sen: deduction.amount_sen },
+  });
+  return { ok: true, duplicate: false, amountSen };
+}

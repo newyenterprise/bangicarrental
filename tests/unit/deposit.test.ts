@@ -9,7 +9,7 @@ vi.mock('@/lib/supabase/server', () => ({ createServiceClient: () => state.clien
 vi.mock('@/lib/audit', () => ({ audit }));
 vi.mock('@/lib/refunds', async (original) => ({ ...(await original<typeof import('@/lib/refunds')>()), issueRefund }));
 
-const { RELEASE_FAILED_REASON, depositLeft, releaseDueDeposits, scheduleDepositRelease } = await import('@/lib/deposit');
+const { RELEASE_FAILED_REASON, awardDeduction, depositLeft, releaseDueDeposits, scheduleDepositRelease } = await import('@/lib/deposit');
 
 describe('depositLeft', () => {
   it('takes the deductions off the deposit', () => {
@@ -242,5 +242,54 @@ describe('scheduleDepositRelease', () => {
     expect(update().payload).toMatchObject({ deposit_hold: true, deposit_hold_reason: 'Dent on the rear door' });
     expect(update().payload).not.toHaveProperty('deposit_release_at');
     expect(audit).toHaveBeenCalledWith(expect.objectContaining({ action: 'deposit.held', bookingId: 'b1' }));
+  });
+});
+
+describe('awardDeduction', () => {
+  const actor = { id: 'admin-1', email: 'admin@example.test', role: 'admin' } as const;
+  const input = (over: Partial<Parameters<typeof awardDeduction>[0]> = {}) => ({
+    bookingId: 'b1', depositTransactionId: 'd1', amountSen: 12000, note: 'Scratch repaired', actor, ...over,
+  });
+  let calls: FakeCall[];
+  function setup(rows: { deduction?: unknown; host?: unknown; rpc?: FakeResult }) {
+    const fake = fakeSupabase((call: FakeCall): FakeResult => {
+      if (call.table === 'deposit_transactions') return { data: rows.deduction ?? null };
+      if (call.table === 'bookings') return { data: { host_id: 'host-1' } };
+      if (call.table === 'hosts') return { data: rows.host ?? { is_business: false } };
+      if (call.table === 'record_host_ledger_entry') return rows.rpc ?? { data: 'recorded' };
+      return {};
+    });
+    state.client = fake.client;
+    calls = fake.calls;
+  }
+  const deduction = { id: 'd1', kind: 'deduction', amount_sen: 12000 };
+  beforeEach(() => audit.mockClear());
+
+  it('passes the deduction on to the host once, keyed by the deduction', async () => {
+    setup({ deduction });
+    expect(await awardDeduction(input())).toEqual({ ok: true, duplicate: false, amountSen: 12000 });
+    const rpc = calls.find((c) => c.op === 'rpc');
+    expect(rpc?.payload).toMatchObject({ p_host_id: 'host-1', p_booking_id: 'b1', p_kind: 'deposit_award', p_amount_sen: 12000, p_idempotency_key: 'award:d1', p_actor: 'admin-1' });
+    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ action: 'host_ledger.deposit_award', metadata: { host_id: 'host-1', amount_sen: 12000, deduction_sen: 12000 } }));
+  });
+
+  it('says so when the deduction was already passed on, and audits nothing more', async () => {
+    setup({ deduction, rpc: { data: 'duplicate' } });
+    expect(await awardDeduction(input())).toEqual({ ok: true, duplicate: true, amountSen: 12000 });
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it('refuses more than the deduction, a deposit entry that is not a deduction, and the business host', async () => {
+    setup({ deduction });
+    expect(await awardDeduction(input({ amountSen: 12001 }))).toEqual({ ok: false, code: 'EXCEEDS_DEDUCTION' });
+    setup({ deduction: { ...deduction, kind: 'returned' } });
+    expect(await awardDeduction(input())).toEqual({ ok: false, code: 'NOT_DEDUCTION' });
+    setup({ deduction, host: { is_business: true } });
+    expect(await awardDeduction(input())).toEqual({ ok: false, code: 'BUSINESS_HOST' });
+    setup({});
+    expect(await awardDeduction(input())).toEqual({ ok: false, code: 'NOT_FOUND' });
+    expect(await awardDeduction(input({ note: '  ' }))).toEqual({ ok: false, code: 'NOTE_REQUIRED' });
+    expect(await awardDeduction(input({ amountSen: 0 }))).toEqual({ ok: false, code: 'INVALID_AMOUNT' });
+    expect(calls.some((c) => c.op === 'rpc')).toBe(false);
   });
 });

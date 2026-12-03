@@ -70,6 +70,10 @@ export default async function HostBookingPage({ params }: PageProps<'/host/booki
           <Row label={L('Bayaran sewa', 'Rental payment')}><StatusTag status={booking.payment_status} labels={PAYMENT_STATUS} L={L} /></Row>
           <Row label={L('Sewaan', 'Rental')}><StatusTag status={booking.rental_status} labels={RENTAL_STATUS} L={L} /></Row>
           <Row label={L('Jumlah sewa', 'Rental total')}>{formatRM(booking.rental_total_sen)}</Row>
+          <Row label={L('Komisen platform', 'Platform commission')}>{formatRM(booking.commission_sen)}</Row>
+          <Row label={L('Pendapatan anda', 'Your earnings')}>
+            <span data-testid="host-booking-earnings">{formatRM(booking.host_earnings_sen)}</span>
+          </Row>
           <Row label={L('Deposit keselamatan', 'Security deposit')}>{formatRM(booking.deposit_sen)}</Row>
         </dl>
       </Section>

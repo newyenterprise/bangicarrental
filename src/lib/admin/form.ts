@@ -63,6 +63,10 @@ const DB_ERRORS: Record<string, Msg> = {
   EXCEEDS_COLLECTED: ['Jumlah melebihi baki deposit yang dipegang.', 'The amount is more than the deposit still held.'],
   NOT_FOUND: ['Rekod tidak dijumpai.', 'Record not found.'],
   PROVIDER_FAILED: ['Stripe menolak bayaran balik ini. Semak di papan pemuka Stripe.', 'Stripe rejected this refund. Check the Stripe dashboard.'],
+  NOTHING_TO_PAY: ['Tiada baki untuk dibayar kepada hos ini.', 'There is nothing to pay this host.'],
+  NOTE_REQUIRED: ['Tulis nota untuk hos.', 'Write a note for the host.'],
+  INVALID_KIND: ['Pilih jenis catatan.', 'Choose the kind of entry.'],
+  BUSINESS_HOST: ['Perniagaan dibayar terus dan tiada lejar hos.', 'The business is paid directly and has no host ledger.'],
   '23P01': ['Bertindih dengan tempahan atau sekatan sedia ada.', 'Overlaps an existing booking or block.'],
 };
 

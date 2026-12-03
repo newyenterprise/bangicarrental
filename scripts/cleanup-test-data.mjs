@@ -20,8 +20,9 @@
 // cars because a car cannot be deleted while a booking uses it; drivers go before the
 // accounts because a driver remembers the (test) admin who reviewed it and the account
 // that uploaded its papers, and those references would stop the account's deletion. A test
-// booking's refunds go with the booking (before the admin account that completed them), and an
-// account's bank details for refunds go with the account.
+// booking's refunds and host earnings go with the booking (before the admin account that completed them),
+// a test host's ledger and payouts go with the host record (before the admin account that recorded them),
+// and an account's bank details for refunds go with the account.
 // Emails still queued for a test address go too. The audit log is kept (it names no
 // one once the accounts are gone) unless --all is given.
 //

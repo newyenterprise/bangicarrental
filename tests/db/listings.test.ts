@@ -199,7 +199,7 @@ describe('listings', () => {
       [
         'id', 'reference', 'vehicle_id', 'starts_at', 'ends_at', 'status', 'payment_status', 'rental_status', 'days',
         'rental_total_sen', 'deposit_sen', 'customer_name', 'customer_phone', 'ready_for_pickup', 'handover_refused_at',
-        'handover_refused_note',
+        'handover_refused_note', 'commission_sen', 'host_earnings_sen',
       ].sort(),
     );
   });

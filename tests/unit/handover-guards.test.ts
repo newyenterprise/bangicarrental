@@ -80,3 +80,31 @@ describe('handover writes re-check that the booking is still confirmed', () => {
     expect((await refuseHandover({ bookingId: BOOKING, note: 'Licence does not match' }, admin)).warn?.[1]).toMatch(/already recorded/);
   });
 });
+
+describe('the host earning on a confirmed return', () => {
+  const returnAnswers = (earning: FakeResult) => (call: FakeCall): FakeResult | undefined => {
+    if (call.table === 'handovers' && call.op === 'select') return { data: [{ id: 'h-1', kind: 'return', completed_at: null, problem: false, problem_note: '' }] };
+    if (call.table === 'handover_photos') return { count: 4 };
+    if (call.table === 'handovers' && call.op === 'update') return { data: [{ id: 'h-1' }] };
+    if (call.table === 'bookings' && call.op === 'update') return { data: [{ id: BOOKING }] };
+    if (call.table === 'record_host_earning') return earning;
+    return undefined;
+  };
+
+  it('records the earning once the return is confirmed', async () => {
+    const fake = setup(booking(), returnAnswers({ data: 'recorded' }));
+    const result = await confirmHandover({ bookingId: BOOKING, kind: 'return' }, admin);
+    expect(result.ok?.[1]).toBe('Return confirmed.');
+    expect(fake.calls.filter((c) => c.op === 'rpc' && c.table === 'record_host_earning').map((c) => c.payload)).toEqual([{ p_booking_id: BOOKING }]);
+  });
+
+  it('keeps the confirmed return when the earning fails, and audits the failure for the scheduled task to catch up', async () => {
+    const { audit } = await import('@/lib/audit');
+    const fake = setup(booking(), returnAnswers({ error: { code: 'XX000', message: 'boom' } }));
+    const result = await confirmHandover({ bookingId: BOOKING, kind: 'return' }, admin);
+    expect(result.ok?.[1]).toBe('Return confirmed.');
+    // The return was not undone: no handover was set back to unconfirmed.
+    expect(fake.calls.filter((c) => c.table === 'handovers' && c.op === 'update').map((c) => c.payload)).not.toContainEqual({ completed_at: null });
+    expect(vi.mocked(audit)).toHaveBeenCalledWith(expect.objectContaining({ action: 'host_earning.failed', bookingId: BOOKING, metadata: { code: 'XX000' } }));
+  });
+});

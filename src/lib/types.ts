@@ -171,6 +171,10 @@ export type HostBooking = {
   ready_for_pickup: boolean;
   handover_refused_at: string | null;
   handover_refused_note: string | null;
+  /** The platform's commission on the rental, as quoted. */
+  commission_sen: number;
+  /** What the host earns from the booking: the rental less the commission. */
+  host_earnings_sen: number;
 };
 
 /** A row of the host_booking_drivers view (added with account-level drivers): no ID number, only the licence tail. */
@@ -409,6 +413,36 @@ export type DepositTransaction = {
   idempotency_key: string | null;
   recorded_by: string | null;
   created_at: string;
+};
+
+/** What a host ledger entry is: an earning, a deposit deduction passed on to the host, a penalty or an adjustment. */
+export type LedgerKind = 'earning' | 'deposit_award' | 'penalty' | 'adjustment';
+
+/** One row of host_ledger. A positive amount is owed to the host; a negative one reduces what is owed. */
+export type LedgerEntry = {
+  id: string;
+  host_id: string;
+  booking_id: string | null;
+  kind: LedgerKind;
+  amount_sen: number;
+  payable_at: string;
+  /** Set once the entry was paid out. */
+  payout_id: string | null;
+  note: string;
+  idempotency_key: string;
+  created_by: string | null;
+  created_at: string;
+};
+
+/** One bank transfer to a host, recorded by the admin. */
+export type HostPayout = {
+  id: string;
+  host_id: string;
+  amount_sen: number;
+  reference: string;
+  note: string | null;
+  paid_by: string | null;
+  paid_at: string;
 };
 
 export type OccupancyRow = {

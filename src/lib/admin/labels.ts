@@ -112,6 +112,14 @@ export const DEPOSIT_KIND: Record<string, Msg> = {
   returned: ['Dipulangkan', 'Returned'],
 };
 
+/** What a host ledger entry is, for the admin's payouts page and the host's earnings page. */
+export const LEDGER_KIND: Record<string, Msg> = {
+  earning: ['Pendapatan sewa', 'Rental earnings'],
+  deposit_award: ['Daripada potongan deposit', 'From a deposit deduction'],
+  penalty: ['Penalti', 'Penalty'],
+  adjustment: ['Pelarasan', 'Adjustment'],
+};
+
 export const BLOCK_REASON: Record<string, Msg> = {
   personal: ['Kegunaan peribadi', 'Personal use'],
   maintenance: ['Penyelenggaraan', 'Maintenance'],

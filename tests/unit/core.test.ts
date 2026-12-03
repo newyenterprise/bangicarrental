@@ -439,6 +439,18 @@ describe('emails', () => {
     expect(renderEmail('admin_host_applied', args).text).toContain('Aina');
   });
 
+  it.each(['ms', 'en'] as const)('renders the payout email in %s without a booking, with the amount, the reference and the earnings link', (locale) => {
+    expect(BOOKINGLESS_TEMPLATES.has('host_payout_sent')).toBe(true);
+    const email = renderEmail('host_payout_sent', {
+      booking: null, modelName: '', settings, locale, data: { name: 'Aina', amount_sen: 1660050, reference: 'TRF-123' }, appUrl: 'https://x.test',
+    });
+    expect(email.subject).toContain('RM16,600.50');
+    expect(email.html).toContain('https://x.test/host/earnings');
+    expect(email.text).toContain('TRF-123');
+    expect(email.text).toContain('Aina');
+    expect(email.html + email.text).not.toMatch(/\{\w+\}|undefined|BCR-/);
+  });
+
   it.each(['ms', 'en'] as const)('renders the listing emails in %s with the car, its link and the reason', (locale) => {
     const args = { booking: null, modelName: '', settings, locale, data: { name: 'Aina', car: 'Perodua Myvi · WXY 1234', vehicle_id: 'v1', note: 'Gambar kabur' }, appUrl: 'https://x.test' };
     const links = {

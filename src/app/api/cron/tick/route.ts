@@ -4,6 +4,7 @@ import { releaseDueDeposits } from '@/lib/deposit';
 import { processOutbox } from '@/lib/email/outbox';
 import { env } from '@/lib/env';
 import { flagExpiredListings, sendExpiryReminders } from '@/lib/host/expiry';
+import { recordMissedEarnings } from '@/lib/host/ledger';
 import { reconcileExpiredHolds } from '@/lib/payments';
 import { purgeExpiredDocuments } from '@/lib/retention';
 
@@ -38,6 +39,8 @@ export async function POST(request: Request) {
   const holds = await run('holds', reconcileExpiredHolds);
   // Deposits due back are refunded before the outbox runs, so their emails go out in this same tick.
   const deposits = await run('deposits', releaseDueDeposits);
+  // A return whose host earning failed to record gets it here (once: the earning's key is the booking).
+  const earnings = await run('earnings', recordMissedEarnings);
   // Queue the expiry emails before the outbox runs, so they go out in this same tick.
   const reminders = await run('reminders', sendExpiryReminders);
   const expired = await run('expired', flagExpiredListings);
@@ -45,5 +48,5 @@ export async function POST(request: Request) {
   // Retention only needs to run occasionally; once an hour is plenty.
   const retention = new Date().getMinutes() === 7 ? await run('retention', purgeExpiredDocuments) : 'skipped';
 
-  return NextResponse.json({ ok: true, holds, deposits, reminders, expired, emails, retention });
+  return NextResponse.json({ ok: true, holds, deposits, earnings, reminders, expired, emails, retention });
 }

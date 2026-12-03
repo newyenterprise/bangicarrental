@@ -454,6 +454,175 @@ describe('returning the deposit', () => {
   });
 });
 
+describe('the host ledger', () => {
+  let admin: string;
+  let userA: string;
+  let userB: string;
+  let returnedBooking: string;
+  let secondReturnedBooking: string;
+
+  // A paid booking of the listed car (rental 24000, commission 2400, host earnings 21600) that has been returned.
+  const returned = async (day: number) => {
+    const h = await hold(listedCar, at(day), at(day + 2), `ledger-${day}@example.test`);
+    expect((await one<{ r: string }>('select public.record_payment_success($1,$2,$3,$4) as r', [h.booking_id, `cs_${h.reference}`, `pi_${h.reference}`, 45200])).r).toBe('paid');
+    await db.query("update bookings set rental_status = 'returned' where id = $1", [h.booking_id]);
+    return h.booking_id;
+  };
+
+  beforeAll(async () => {
+    admin = await createUser(db, 'ledger-admin@example.test', true);
+    userA = (await one<{ user_id: string }>('select user_id from hosts where id = $1', [hostA])).user_id;
+    userB = await createUser(db, 'ledger-b@example.test');
+    await createHost(db, userB);
+    returnedBooking = await returned(50);
+    secondReturnedBooking = await returned(53);
+  });
+
+  it('records one earning per returned booking', async () => {
+    expect((await one('select public.record_host_earning($1) as r', [returnedBooking])).r).toBe('recorded');
+    expect((await one('select public.record_host_earning($1) as r', [returnedBooking])).r).toBe('duplicate');
+    expect((await one('select public.host_balance($1) as b', [hostA])).b).toBe(21600);
+    expect(await one("select host_id, kind, amount_sen, idempotency_key, payout_id from host_ledger where booking_id = $1", [returnedBooking])).toEqual({
+      host_id: hostA, kind: 'earning', amount_sen: 21600, idempotency_key: `earning:${returnedBooking}`, payout_id: null,
+    });
+    expect(await one("select actor_role, metadata from audit_log where booking_id = $1 and action = 'host_earning.recorded'", [returnedBooking])).toEqual({
+      actor_role: 'system', metadata: { host_id: hostA, amount_sen: 21600 },
+    });
+  });
+
+  it('pays out everything payable once, and nothing the second time', async () => {
+    const p = (await one<{ r: { amount_sen: number; entries: number } }>("select public.record_host_payout($1, 'TRX-9', '', $2) as r", [hostA, admin])).r;
+    expect(p).toMatchObject({ amount_sen: 21600, entries: 1 });
+    await expect(db.query("select public.record_host_payout($1, 'TRX-9', '', $2)", [hostA, admin])).rejects.toThrow(/NOTHING_TO_PAY/);
+    expect((await one('select public.host_balance($1) as b', [hostA])).b).toBe(0);
+  });
+
+  it('stamps the paid entries with their payout', async () => {
+    const payout = await one<{ id: string; amount_sen: number; reference: string; note: string | null; paid_by: string }>(
+      "select id, amount_sen, reference, note, paid_by from host_payouts where host_id = $1 and reference = 'TRX-9'",
+      [hostA],
+    );
+    expect(payout).toMatchObject({ amount_sen: 21600, reference: 'TRX-9', note: null, paid_by: admin });
+    expect((await one('select payout_id from host_ledger where booking_id = $1', [returnedBooking])).payout_id).toBe(payout.id);
+    // A paid earning is not recorded again.
+    expect((await one('select public.record_host_earning($1) as r', [returnedBooking])).r).toBe('duplicate');
+  });
+
+  it('carries a penalty forward against the next earning', async () => {
+    await db.query("select public.record_host_ledger_entry($1, null, 'penalty', -5000, 'test', 'pen-1', $2)", [hostA, admin]);
+    await expect(db.query("select public.record_host_payout($1, 'TRX-10', '', $2)", [hostA, admin])).rejects.toThrow(/NOTHING_TO_PAY/);
+    await db.query('select public.record_host_earning($1)', [secondReturnedBooking]); // 21600
+    expect((await one('select public.host_balance($1) as b', [hostA])).b).toBe(16600);
+  });
+
+  it('shows a host only their own ledger and payouts', async () => {
+    const r = await asUser(db, userB, () => db.query('select 1 from host_ledger union all select 1 from host_payouts'));
+    expect(r.rows).toHaveLength(0);
+    const own = await asUser(db, userA, () => db.query<{ host_id: string }>('select host_id from host_ledger union all select host_id from host_payouts'));
+    expect(own.rows.length).toBeGreaterThan(0);
+    expect(new Set(own.rows.map((x) => x.host_id))).toEqual(new Set([hostA]));
+    const seen = await asUser(db, admin, () => db.query('select 1 from host_ledger'));
+    expect(seen.rows.length).toBeGreaterThan(0);
+    await expect(asUser(db, null, () => db.query('select 1 from host_ledger'))).rejects.toThrow(/permission denied/);
+    await expect(asUser(db, null, () => db.query('select 1 from host_payouts'))).rejects.toThrow(/permission denied/);
+  });
+
+  it('lets no signed-in user write to the ledger or the payouts', async () => {
+    await asUser(db, userA, async () => {
+      await expect(
+        db.query("insert into host_ledger (host_id, kind, amount_sen, idempotency_key) values ($1, 'adjustment', 100, 'mine')", [hostA]),
+      ).rejects.toThrow(/permission denied/);
+      await expect(db.query("insert into host_payouts (host_id, amount_sen, reference) values ($1, 100, 'X')", [hostA])).rejects.toThrow(/permission denied/);
+      await expect(db.query('update host_ledger set amount_sen = 999999')).rejects.toThrow(/permission denied/);
+    });
+  });
+
+  it('records nothing for the business host, or for a booking not returned yet', async () => {
+    const h = await hold(serenaUnit, at(56), at(57), 'ledger-business@example.test');
+    await db.query('select public.record_payment_success($1,$2,$3,$4)', [h.booking_id, `cs_${h.reference}`, `pi_${h.reference}`, 86750]);
+    await expect(db.query('select public.record_host_earning($1)', [h.booking_id])).rejects.toThrow(/NOT_RETURNED/);
+    await db.query("update bookings set rental_status = 'returned' where id = $1", [h.booking_id]);
+    expect((await one('select public.record_host_earning($1) as r', [h.booking_id])).r).toBe('skipped');
+    expect((await db.query('select 1 from host_ledger where booking_id = $1', [h.booking_id])).rows).toHaveLength(0);
+    await expect(db.query('select public.record_host_earning(gen_random_uuid())')).rejects.toThrow(/NOT_FOUND/);
+  });
+
+  it('checks the kind, the sign and the note of an entry, and records each key once', async () => {
+    const entry = (kind: string, amount: number, note = 'note', key = `k-${crypto.randomUUID()}`, booking: string | null = null) =>
+      db.query('select public.record_host_ledger_entry($1, $2, $3, $4, $5, $6, $7) as r', [hostA, booking, kind, amount, note, key, admin]);
+    await expect(entry('earning', 100)).rejects.toThrow(/INVALID_KIND/);
+    await expect(entry('deposit_award', -100)).rejects.toThrow(/INVALID_AMOUNT/);
+    await expect(entry('deposit_award', 0)).rejects.toThrow(/INVALID_AMOUNT/);
+    await expect(entry('penalty', 100)).rejects.toThrow(/INVALID_AMOUNT/);
+    await expect(entry('adjustment', 0)).rejects.toThrow(/INVALID_AMOUNT/);
+    await expect(entry('adjustment', 100, '  ')).rejects.toThrow(/NOTE_REQUIRED/);
+    // A booking named on an entry must be one of the host's.
+    const business = await one<{ id: string }>("select id from bookings where customer_email = 'ledger-business@example.test'");
+    await expect(entry('adjustment', 100, 'x', undefined, business.id)).rejects.toThrow(/NOT_FOUND/);
+    const businessHost = (await one<{ id: string }>('select id from hosts where is_business')).id;
+    await expect(
+      db.query("select public.record_host_ledger_entry($1, null, 'adjustment', 100, 'x', 'biz-1', $2)", [businessHost, admin]),
+    ).rejects.toThrow(/BUSINESS_HOST/);
+
+    expect((await entry('adjustment', -250, 'Rental refunded in part', 'adj-1')).rows[0]).toEqual({ r: 'recorded' });
+    expect((await entry('adjustment', -250, 'Rental refunded in part', 'adj-1')).rows[0]).toEqual({ r: 'duplicate' });
+    expect((await entry('deposit_award', 1200, 'Scratch repaired', 'award-1', secondReturnedBooking)).rows[0]).toEqual({ r: 'recorded' });
+    expect((await one('select public.host_balance($1) as b', [hostA])).b).toBe(16600 - 250 + 1200);
+    expect(await one("select created_by, note from host_ledger where idempotency_key = 'adj-1'")).toEqual({ created_by: admin, note: 'Rental refunded in part' });
+  });
+
+  it('refuses a payout without a reference, and leaves out entries not payable yet', async () => {
+    await expect(db.query("select public.record_host_payout($1, '  ', '', $2)", [hostA, admin])).rejects.toThrow(/REFERENCE_REQUIRED/);
+    await db.query(
+      "insert into host_ledger (host_id, kind, amount_sen, payable_at, note, idempotency_key) values ($1, 'adjustment', 999, now() + interval '1 day', 'later', 'later-1')",
+      [hostA],
+    );
+    expect((await one('select public.host_balance($1) as b', [hostA])).b).toBe(17550);
+    const p = (await one<{ r: { amount_sen: number; entries: number } }>("select public.record_host_payout($1, 'TRX-11', 'Second transfer', $2) as r", [hostA, admin])).r;
+    expect(p).toMatchObject({ amount_sen: 17550, entries: 4 });
+    expect((await one("select payout_id from host_ledger where idempotency_key = 'later-1'")).payout_id).toBeNull();
+    expect((await one("select note from host_payouts where reference = 'TRX-11'")).note).toBe('Second transfer');
+  });
+
+  it('refuses an entry whose sign does not match its kind, even written directly', async () => {
+    for (const [kind, amount] of [['earning', -1], ['deposit_award', -1], ['penalty', 1], ['adjustment', 0]] as const) {
+      await expect(
+        db.query('insert into host_ledger (host_id, kind, amount_sen, idempotency_key) values ($1, $2, $3, $4)', [hostA, kind, amount, `sign-${kind}`]),
+      ).rejects.toThrow(/check constraint/);
+    }
+  });
+
+  it('catches up on returned bookings of community hosts whose earning was never recorded', async () => {
+    const missed = await returned(60);
+    expect((await one('select public.record_missed_host_earnings(20) as n')).n).toBe(1);
+    expect(await one('select kind, amount_sen from host_ledger where booking_id = $1', [missed])).toEqual({ kind: 'earning', amount_sen: 21600 });
+    // Nothing left to catch up on, and the business booking is never taken.
+    expect((await one('select public.record_missed_host_earnings(20) as n')).n).toBe(0);
+  });
+
+  it('keeps the ledger functions to the server', async () => {
+    for (const fn of [
+      'public.record_host_earning(uuid)',
+      'public.record_missed_host_earnings(int)',
+      'public.record_host_ledger_entry(uuid, uuid, text, int, text, text, uuid)',
+      'public.host_balance(uuid)',
+      'public.record_host_payout(uuid, text, text, uuid)',
+    ]) {
+      const p = await one(
+        `select has_function_privilege('anon', $1, 'execute') as anon, has_function_privilege('authenticated', $1, 'execute') as authed,
+                has_function_privilege('service_role', $1, 'execute') as service`,
+        [fn],
+      );
+      expect(p, fn).toEqual({ anon: false, authed: false, service: true });
+    }
+  });
+
+  it('shows the host the commission and their earnings on host_bookings', async () => {
+    const r = await asUser(db, userA, () => db.query('select rental_total_sen, commission_sen, host_earnings_sen from host_bookings where id = $1', [returnedBooking]));
+    expect(r.rows).toEqual([{ rental_total_sen: 24000, commission_sen: 2400, host_earnings_sen: 21600 }]);
+  });
+});
+
 describe('fees backfill', () => {
   it('gives every existing booking its rental as the total and as the host\'s earnings, and nothing else', async () => {
     const BEFORE = '20261204000100';

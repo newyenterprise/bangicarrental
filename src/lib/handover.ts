@@ -7,6 +7,7 @@ import { getSessionUser, type SessionUser } from './auth';
 import { isPaid } from './booking-state';
 import { scheduleDepositRelease } from './deposit';
 import { enqueueEmail } from './email/outbox';
+import { recordReturnEarning } from './host/ledger';
 import {
   MIN_HANDOVER_PHOTOS,
   PICKUP_BLOCKER_MESSAGE,
@@ -205,7 +206,8 @@ export async function saveHandoverReadings(
  * Confirms a recorded pickup or return: needs at least four photos on the record. A pickup also needs the
  * booking ready (paid, drivers ready, agreement signed) and the car's road tax and insurance not expired today
  * (Kuala Lumpur). Sets completed_at and moves the rental status. A return with a problem tells the admin and
- * holds a deposit paid online; a return without one schedules that deposit's release.
+ * holds a deposit paid online; a return without one schedules that deposit's release. A return also records what
+ * a community host earned from the booking.
  */
 export async function confirmHandover(input: { bookingId: string; kind: HandoverKind }, actor: HandoverActor): Promise<FormState> {
   const { bookingId, kind } = input;
@@ -271,6 +273,8 @@ export async function confirmHandover(input: { bookingId: string; kind: Handover
   if (kind === 'return') {
     if (record.problem) await queueReturnProblem(bookingId, record.problem_note);
     await afterReturn(bookingId, record.problem);
+    // The host's earning is owed once the car is back, problem or not; a failure is caught up by the scheduled task.
+    await recordReturnEarning(bookingId);
   }
   refresh(bookingId);
   if (kind === 'pickup') return { ok: ['Pengambilan disahkan. Kereta kini sedang disewa.', 'Pickup confirmed. The car is now on rental.'] };

@@ -34,12 +34,13 @@ export type EmailTemplate =
   | 'listing_approved'
   | 'listing_rejected'
   | 'host_document_expiring'
-  | 'admin_listing_expired';
+  | 'admin_listing_expired'
+  | 'host_payout_sent';
 
 /**
  * Emails that are not about one booking: about a driver on the renter's account, about a host
- * application, or about a car's papers. They are queued without a booking and link to the account's
- * driver pages or the host and listing pages.
+ * application, about a car's papers, or about a payout to a host. They are queued without a booking and
+ * link to the account's driver pages or the host, listing and earnings pages.
  */
 export const BOOKINGLESS_TEMPLATES: ReadonlySet<EmailTemplate> = new Set([
   'correction_requested',
@@ -54,6 +55,7 @@ export const BOOKINGLESS_TEMPLATES: ReadonlySet<EmailTemplate> = new Set([
   'listing_rejected',
   'host_document_expiring',
   'admin_listing_expired',
+  'host_payout_sent',
 ]);
 
 type Context = {
@@ -192,6 +194,7 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
     case 'listing_rejected':
     case 'host_document_expiring':
     case 'admin_listing_expired':
+    case 'host_payout_sent':
       return renderBookinglessEmail(template, ctx);
     case 'agreement_ready':
       return done(fmt(e.agreementReadySubject, { reference }), [
@@ -424,6 +427,16 @@ function renderBookinglessEmail(template: EmailTemplate, ctx: Context): Rendered
         },
         { rows: [['No. pendaftaran / Registration', str('registration_no') || '-'], [`${kind[0]} / ${kind[1]}`, expiryDate(str('expiry'), 'en')]] },
         { button: ['Buka kereta / Open the car', `${appUrl}/admin/listings/${str('vehicle_id')}`] },
+      ]);
+    }
+    // A payout to a host: the amount and the transfer's reference, never the bank account.
+    case 'host_payout_sent': {
+      const amount = typeof data.amount_sen === 'number' ? formatRM(data.amount_sen) : '';
+      return done(fmt(e.hostPayoutSubject, { amount }), [
+        { p: fmt(e.hostPayoutBody, { name, amount }) },
+        { rows: [[e.hostPayoutAmount, amount], [e.hostPayoutReference, str('reference') || '-']] },
+        { button: [e.hostPayoutCta, `${appUrl}/host/earnings`] },
+        access,
       ]);
     }
     default:
