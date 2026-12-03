@@ -127,7 +127,8 @@ export async function saveVehicleAction(_prev: FormState, form: FormData): Promi
   if (!parsed.success || (year != null && (!Number.isInteger(year) || year < 1990 || year > 2100))) return { error: INVALID_INPUT, values };
   const active = form.get('active') === 'on';
   const db = createServiceClient();
-  const row = { ...parsed.data, model_year: year, active, listing_status: active ? 'listed' : 'paused' };
+  const row = { ...parsed.data, model_year: year, active };
+  const listingStatus = active ? 'listed' : 'paused';
 
   if (id) {
     const { data: before } = await db.from('vehicles').select('*, vehicle_models(status)').eq('id', id.data).maybeSingle();
@@ -139,7 +140,9 @@ export async function saveVehicleAction(_prev: FormState, form: FormData): Promi
         return { error: ['Ini satu-satunya kereta aktif untuk model yang boleh ditempah. Tukar model kepada Pratonton dahulu.', 'This is the only active car for a bookable model. Switch the model to Preview first.'], values };
       }
     }
-    const { error } = await db.from('vehicles').update(row).eq('id', id.data);
+    // Only switch between listed and paused; draft, review and suspended states stay as they are.
+    const keepStatus = before.listing_status === 'listed' || before.listing_status === 'paused';
+    const { error } = await db.from('vehicles').update(keepStatus ? { ...row, listing_status: listingStatus } : row).eq('id', id.data);
     if (error) return { error: GENERIC_ERROR, values };
     await audit({ actor, action: 'vehicle.updated', entityType: 'vehicle', entityId: id.data, metadata: { active } });
     done();
@@ -149,7 +152,13 @@ export async function saveVehicleAction(_prev: FormState, form: FormData): Promi
   // Cars added by the operator belong to the business host.
   const { data: business } = await db.from('hosts').select('id').eq('is_business', true).single();
   if (!business) return { error: GENERIC_ERROR, values };
-  const { data: created, error } = await db.from('vehicles').insert({ ...row, host_id: business.id }).select('id').single();
+  const { data: model } = await db.from('vehicle_models').select('daily_rate_sen, deposit_sen, prep_buffer_minutes').eq('id', row.model_id).maybeSingle();
+  if (!model) return { error: INVALID_INPUT, values };
+  const { data: created, error } = await db
+    .from('vehicles')
+    .insert({ ...row, ...model, host_id: business.id, listing_status: listingStatus })
+    .select('id')
+    .single();
   if (error || !created) return { error: GENERIC_ERROR, values };
   await audit({ actor, action: 'vehicle.created', entityType: 'vehicle', entityId: created.id, metadata: { model_id: row.model_id } });
   done();

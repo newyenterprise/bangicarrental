@@ -65,8 +65,10 @@ where v.id = b.vehicle_id;
 alter table public.bookings alter column host_id set not null;
 create index bookings_host_idx on public.bookings (host_id);
 
--- Code that creates bookings without naming a host (create_booking_hold) gets
--- the host of the booked vehicle. A BEFORE trigger runs before NOT NULL is checked.
+-- The booking's host is always the host of its vehicle: set when the booking is
+-- created (code such as create_booking_hold does not name a host) and again when
+-- an admin moves it to another car (move_booking). A BEFORE trigger runs before
+-- NOT NULL is checked.
 create or replace function public.set_booking_host()
 returns trigger
 language plpgsql
@@ -74,9 +76,7 @@ security definer
 set search_path = public
 as $$
 begin
-  if new.host_id is null then
-    select host_id into new.host_id from public.vehicles where id = new.vehicle_id;
-  end if;
+  select host_id into new.host_id from public.vehicles where id = new.vehicle_id;
   return new;
 end;
 $$;
@@ -85,7 +85,7 @@ revoke all on function public.set_booking_host() from public, anon, authenticate
 grant execute on function public.set_booking_host() to service_role;
 
 create trigger bookings_set_host
-  before insert on public.bookings
+  before insert or update of vehicle_id on public.bookings
   for each row execute function public.set_booking_host();
 
 -- Host documents can now point at a vehicle (grant, road tax, insurance).
@@ -130,13 +130,13 @@ security definer
 set search_path = public
 as $$
   select exists (
-    select 1
-    from public.bookings b
-    join public.vehicles v on v.id = b.vehicle_id
-    where b.id = p_booking_id and v.host_id = public.my_host_id()
+    select 1 from public.bookings b where b.id = p_booking_id and b.host_id = public.my_host_id()
   );
 $$;
 
+-- These two are executable by authenticated because the row level security
+-- policies below call them as the querying role. They only tell the caller
+-- whether they own the given id, nothing else.
 revoke all on function public.host_owns_vehicle(uuid) from public, anon;
 grant execute on function public.host_owns_vehicle(uuid) to authenticated, service_role;
 revoke all on function public.host_owns_booking(uuid) from public, anon;
@@ -165,7 +165,7 @@ create policy "own vehicle photos" on public.vehicle_photos
 -- ---------------------------------------------------------------------------
 
 -- What a visitor may see of a car: no registration number, no address.
-create view public.public_vehicles as
+create view public.public_vehicles with (security_barrier = true) as
 select
   v.id,
   v.model_id,
@@ -193,10 +193,11 @@ join public.vehicle_models m on m.id = v.model_id
 join public.hosts h on h.id = v.host_id
 where v.listing_status = 'listed'
   and h.status = 'approved'
-  and m.status <> 'hidden';
+  and m.status <> 'hidden'
+  and v.daily_rate_sen > 0;
 
 -- A host's own bookings. The renter's phone is shared once the booking is paid.
-create view public.host_bookings as
+create view public.host_bookings with (security_barrier = true) as
 select
   b.id,
   b.reference,

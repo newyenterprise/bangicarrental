@@ -131,6 +131,13 @@ describe('listings', () => {
     await db.query("update vehicles set listing_status = 'listed' where id = $1", [listedCar]);
   });
 
+  it('does not show a car that has no price', async () => {
+    await db.query('update vehicles set daily_rate_sen = 0 where id = $1', [listedCar]);
+    const r = await asUser(db, null, () => db.query('select id from public_vehicles'));
+    expect(r.rows.map((x) => (x as { id: string }).id)).toEqual([serenaUnit]);
+    await db.query('update vehicles set daily_rate_sen = 20000 where id = $1', [listedCar]);
+  });
+
   it('lets a host read their own vehicles and nobody else\'s', async () => {
     const r = await asUser(db, userA, () => db.query('select id from vehicles'));
     expect(r.rows.map((x) => (x as { id: string }).id)).toEqual([listedCar]);
@@ -225,6 +232,23 @@ describe('listings', () => {
     await expect(asUser(db, userA, () => db.query("insert into vehicle_photos (vehicle_id, storage_path) values ($1, 'x.jpg')", [listedCar]))).rejects.toThrow(/permission denied/);
     await expect(asUser(db, userA, () => db.query("update vehicles set listing_status = 'listed' where id = $1", [listedCar]))).rejects.toThrow(/permission denied/);
     await expect(asUser(db, null, () => db.query('select 1 from vehicle_photos'))).rejects.toThrow(/permission denied/);
+  });
+
+  it('moves the booking to the new car\'s host when an admin moves it to another host\'s car', async () => {
+    const id = await addBooking(listedCar, 'BCR-MOVE01', 'confirmed', at(30), at(31));
+    expect((await one<{ host_id: string }>('select host_id from bookings where id = $1', [id])).host_id).toBe(hostA);
+    await db.query('select public.move_booking($1, $2, $3, $4, $5)', [id, draftCar, at(30), at(31), admin]);
+    expect((await one<{ host_id: string }>('select host_id from bookings where id = $1', [id])).host_id).toBe(hostB);
+    const fromA = await asUser(db, userA, () => db.query('select id from host_bookings where id = $1', [id]));
+    expect(fromA.rows).toEqual([]);
+    const fromB = await asUser(db, userB, () => db.query('select id, customer_phone from host_bookings where id = $1', [id]));
+    expect(fromB.rows).toEqual([{ id, customer_phone: '0123456789' }]);
+    // Handover access follows the same host column.
+    const h = await one<{ id: string }>("insert into handovers (booking_id, kind) values ($1, 'pickup') returning id", [id]);
+    const handoversA = await asUser(db, userA, () => db.query('select id from handovers where id = $1', [h.id]));
+    expect(handoversA.rows).toEqual([]);
+    const handoversB = await asUser(db, userB, () => db.query('select id from handovers where id = $1', [h.id]));
+    expect(handoversB.rows).toEqual([{ id: h.id }]);
   });
 
   it('deletes a car\'s photos with the car and links host documents to vehicles', async () => {
