@@ -475,6 +475,38 @@ describe('returning the deposit', () => {
     expect(await settle(b)).toBe('skipped');
   });
 
+  it('refuses a deduction from deposit already promised back by a queued release refund', async () => {
+    const b = await paidBooking(80);
+    // The scheduled task queued the whole deposit back (a bank transfer still to be made).
+    const release = await refund(b, 20000);
+    await expect(deduct(b, 1)).rejects.toThrow(/EXCEEDS_COLLECTED/);
+    // Once that refund failed (or was cancelled) the deposit can be deducted from again.
+    await db.query("update refunds set status = 'failed' where id = $1", [release]);
+    await deduct(b, 5000);
+    // A refund of part of it leaves only the rest to deduct from.
+    await refund(b, 10000);
+    await expect(deduct(b, 5001)).rejects.toThrow(/EXCEEDS_COLLECTED/);
+    await deduct(b, 5000);
+    expect((await db.query("select 1 from deposit_transactions where booking_id = $1 and kind = 'deduction'", [b])).rows).toHaveLength(2);
+    // Replaced in place: still for the server only.
+    const p = await one(
+      `select has_function_privilege('anon', $1, 'execute') as anon, has_function_privilege('authenticated', $1, 'execute') as authed,
+              has_function_privilege('service_role', $1, 'execute') as service`,
+      ['public.record_deposit_transaction(uuid, text, int, text, text, text, uuid)'],
+    );
+    expect(p).toEqual({ anon: false, authed: false, service: true });
+  });
+
+  it('caps a deduction on a deposit taken in person at what was collected, as before', async () => {
+    const b = await paidBooking(82);
+    await db.query("update bookings set deposit_online = false, deposit_status = 'due' where id = $1", [b]);
+    await db.query("delete from deposit_transactions where booking_id = $1", [b]);
+    await db.query("select public.record_deposit_transaction($1, 'collected', 20000, 'cash', null, $2, $3)", [b, `collect-${b}`, admin]);
+    await expect(deduct(b, 20001)).rejects.toThrow(/EXCEEDS_COLLECTED/);
+    await deduct(b, 20000);
+    expect(await one('select deposit_status from bookings where id = $1', [b])).toEqual({ deposit_status: 'settled' });
+  });
+
   it('names the system, not an admin, as the one who asked for a refund with no actor', async () => {
     const b = await paidBooking(46);
     const bySystem = await refund(b, 5000, null);
