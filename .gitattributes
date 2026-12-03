@@ -1,0 +1,2 @@
+# Migrations run as written: a CRLF checkout would put carriage returns into the text they store.
+*.sql text eol=lf

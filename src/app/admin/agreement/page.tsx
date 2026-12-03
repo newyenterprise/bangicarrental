@@ -1,6 +1,6 @@
 import { AdminForm } from '@/components/admin/AdminForm';
 import { Disclosure, Empty, PageTitle, Section } from '@/components/admin/ui';
-import { AGREEMENT_PLACEHOLDERS } from '@/lib/agreements';
+import { AGREEMENT_PLACEHOLDERS, normalizeTemplateText } from '@/lib/agreements';
 import { requireAdmin } from '@/lib/auth';
 import { getLocale, pick } from '@/lib/i18n/server';
 import { createServiceClient } from '@/lib/supabase/server';
@@ -55,7 +55,7 @@ export default async function AdminAgreementPage() {
             {published ? (
               <Disclosure summary={`${L('Lihat versi diterbitkan', 'View published version')} v${published.version} · ${published.published_at ? formatDateTime(published.published_at, locale) : ''}`}>
                 <h3 className="font-bold">{published.title}</h3>
-                <pre className="mt-2 max-h-96 overflow-auto font-sans text-sm leading-relaxed whitespace-pre-wrap">{published.body}</pre>
+                <pre className="mt-2 max-h-96 overflow-auto font-sans text-sm leading-relaxed whitespace-pre-wrap">{normalizeTemplateText(published.body)}</pre>
               </Disclosure>
             ) : (
               <p className="notice notice-warn text-sm font-semibold">
@@ -76,7 +76,7 @@ export default async function AdminAgreementPage() {
                   submitLabel={L('Simpan draf', 'Save draft')}
                   fields={[
                     { name: 'title', label: L('Tajuk', 'Title'), required: true, defaultValue: draft.title },
-                    { name: 'body', label: L('Kandungan perjanjian', 'Agreement text'), type: 'textarea', rows: 22, required: true, mono: true, defaultValue: draft.body },
+                    { name: 'body', label: L('Kandungan perjanjian', 'Agreement text'), type: 'textarea', rows: 22, required: true, mono: true, defaultValue: normalizeTemplateText(draft.body) },
                   ]}
                 />
                 <div className="mt-4 border-t border-line-soft pt-4">
@@ -103,7 +103,7 @@ export default async function AdminAgreementPage() {
                 {archived.map((t) => (
                   <details key={t.id} className="border-b border-line-soft py-2 last:border-b-0">
                     <summary className="min-h-11 cursor-pointer text-sm font-semibold">v{t.version} · {t.published_at ? formatDateTime(t.published_at, locale) : ''}</summary>
-                    <pre className="mt-2 max-h-72 overflow-auto font-sans text-sm whitespace-pre-wrap">{t.body}</pre>
+                    <pre className="mt-2 max-h-72 overflow-auto font-sans text-sm whitespace-pre-wrap">{normalizeTemplateText(t.body)}</pre>
                   </details>
                 ))}
               </Disclosure>

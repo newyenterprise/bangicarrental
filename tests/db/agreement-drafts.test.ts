@@ -51,6 +51,26 @@ describe('agreement drafts that name the host', () => {
     await db.close();
   });
 
+  it('stores the same text whether the file was checked out with LF or CRLF line endings', async () => {
+    const sql = readFileSync(join(MIGRATIONS_DIR, FILE), 'utf8').replace(/\r\n/g, '\n');
+    const bodies = async (text: string) => {
+      const db = await createTestDb({ skip: [FILE] });
+      await db.exec(text);
+      const rows = (await templates(db)).filter((t) => t.body.includes('{{host_name}}'));
+      await db.close();
+      return rows;
+    };
+    const lf = await bodies(sql);
+    const crlf = await bodies(sql.replace(/\n/g, '\r\n'));
+    expect(lf).toHaveLength(2);
+    expect(crlf).toEqual(lf);
+    for (const row of crlf) {
+      expect(row.body, row.locale).not.toContain('\r');
+      expect(row.body, row.locale).toMatch(/^## 1\. /);
+      expect(row.body, row.locale).not.toMatch(/\n$/);
+    }
+  });
+
   it('does nothing when a template for that language already names the host', async () => {
     const db = await createTestDb();
     const before = await templates(db);

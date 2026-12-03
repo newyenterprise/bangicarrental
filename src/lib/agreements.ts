@@ -34,6 +34,14 @@ export const AGREEMENT_PLACEHOLDERS = [
   'cancellation_terms',
 ] as const;
 
+/**
+ * Template text with LF line endings and no blank lines at either end. Browsers submit a textarea with CRLF,
+ * and a body stored with CRLF renders differently on the server and in the browser (a hydration mismatch).
+ */
+export function normalizeTemplateText(text: string): string {
+  return text.replace(/\r\n?/g, '\n').replace(/^\n+|\n+$/g, '');
+}
+
 export function renderTemplate(body: string, values: Record<string, string>): string {
   return body.replace(/\{\{\s*(\w+)\s*\}\}/g, (match, key: string) => (key in values ? values[key] : match)).trim();
 }

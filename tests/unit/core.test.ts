@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { PDFDocument } from 'pdf-lib';
 import { computeBookingState, driverDetailsComplete, missingDocuments } from '@/lib/booking-state';
-import { renderTemplate } from '@/lib/agreements';
+import { normalizeTemplateText, renderTemplate } from '@/lib/agreements';
 import { driverEditable, licenceCovers } from '@/lib/drivers';
 import { BOOKINGLESS_TEMPLATES, renderEmail, type EmailTemplate } from '@/lib/email/templates';
 import { daysUntil, remindablePapers, EXPIRY_REMINDER_DAYS } from '@/lib/host/expiry';
@@ -432,6 +432,12 @@ describe('agreement text', () => {
   it('fills the host name into the agreement', () => {
     expect(renderTemplate('Antara {{host_name}} dan {{renter_name}} melalui {{platform_name}}', { host_name: 'Aina Binti Ali', renter_name: 'Tan', platform_name: 'Bangi Car Rental' }))
       .toBe('Antara Aina Binti Ali dan Tan melalui Bangi Car Rental');
+  });
+
+  it('keeps template text with LF line endings and no blank lines at either end, as a browser or a CRLF checkout may not', () => {
+    expect(normalizeTemplateText('\r\n## 1. Pihak\r\nAntara {{host_name}}\r\n\r\n## 2. Kenderaan\r\n')).toBe('## 1. Pihak\nAntara {{host_name}}\n\n## 2. Kenderaan');
+    expect(normalizeTemplateText('## 1.\rLama\n')).toBe('## 1.\nLama');
+    expect(normalizeTemplateText('## 1. Sudah bersih\n\nTeks')).toBe('## 1. Sudah bersih\n\nTeks');
   });
 });
 

@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 import { GENERIC_ERROR, INVALID_INPUT, echo, str, type FormState, type Msg } from '@/lib/admin/form';
+import { normalizeTemplateText } from '@/lib/agreements';
 import { audit } from '@/lib/audit';
 import { assertAdmin, type SessionUser } from '@/lib/auth';
 import { createServiceClient } from '@/lib/supabase/server';
@@ -30,7 +31,7 @@ export async function saveDraftAction(_prev: FormState, form: FormData): Promise
   const values = echo(form);
   const id = Uuid.safeParse(form.get('template_id'));
   const title = str(form, 'title');
-  const body = String(form.get('body') ?? '').trim();
+  const body = normalizeTemplateText(String(form.get('body') ?? '')).trim();
   if (!id.success) return { error: INVALID_INPUT, values };
   if (title.length < 3 || body.length < 50) return { error: ['Tajuk dan kandungan perjanjian diperlukan.', 'A title and the agreement text are required.'], values };
   if (body.length > 60_000) return { error: ['Teks terlalu panjang.', 'The text is too long.'], values };
@@ -66,7 +67,7 @@ export async function newDraftAction(_prev: FormState, form: FormData): Promise<
       locale: locale.data,
       version,
       title: source?.title ?? (locale.data === 'en' ? 'Vehicle Rental Agreement' : 'Perjanjian Sewa Kenderaan'),
-      body: source?.body ?? '## 1. …',
+      body: source ? normalizeTemplateText(source.body) : '## 1. …',
       status: 'draft',
     })
     .select('id')

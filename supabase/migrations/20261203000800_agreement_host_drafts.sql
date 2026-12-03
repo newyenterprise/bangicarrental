@@ -8,8 +8,11 @@
 -- keep signing the published version until the owner reviews and publishes a new one in
 -- Admin > Agreement. Placeholders {{company_name}} and {{pickup_area}} keep working in older templates.
 -- The text is a starter for the owner's legal review, not legal advice.
+--
+-- Each body is stored without carriage returns and without blank lines at either end, so the stored
+-- text is the same whether this file was checked out with LF or CRLF line endings.
 insert into public.agreement_templates (locale, version, title, body, status)
-select 'ms', coalesce(max(version), 0) + 1, 'Perjanjian Sewa Kenderaan', $ms$
+select 'ms', coalesce(max(version), 0) + 1, 'Perjanjian Sewa Kenderaan', btrim(replace($ms$
 ## 1. Pihak-pihak
 Perjanjian ini dibuat antara {{host_name}} ("Pemilik") dan {{renter_name}}, No. Pengenalan {{renter_id_number}} ("Penyewa"), bagi tempahan {{booking_reference}}.
 {{platform_name}} ialah perkhidmatan yang digunakan untuk membuat tempahan ini. {{platform_name}} bukan pemilik kenderaan dan bukan pihak dalam perjanjian ini.
@@ -65,14 +68,14 @@ Perjanjian ini ditadbir oleh undang-undang Malaysia.
 
 ## 15. Pengakuan
 Dengan menandatangani perjanjian ini, Penyewa mengesahkan bahawa semua maklumat yang diberikan adalah benar dan Penyewa telah membaca, memahami dan bersetuju dengan terma di atas.
-$ms$, 'draft'
+$ms$, E'\r', ''), E'\n'), 'draft'
 from public.agreement_templates
 where locale = 'ms'
 -- Skipped when a template for this language already names the host (the owner may have written one).
 having not coalesce(bool_or(body like '%{{host_name}}%'), false);
 
 insert into public.agreement_templates (locale, version, title, body, status)
-select 'en', coalesce(max(version), 0) + 1, 'Vehicle Rental Agreement', $en$
+select 'en', coalesce(max(version), 0) + 1, 'Vehicle Rental Agreement', btrim(replace($en$
 ## 1. Parties
 This agreement is made between {{host_name}} (the "Owner") and {{renter_name}}, ID No. {{renter_id_number}} (the "Renter"), for booking {{booking_reference}}.
 {{platform_name}} is the service through which this booking was made. {{platform_name}} is not the owner of the vehicle and is not a party to this agreement.
@@ -128,7 +131,7 @@ This agreement is governed by the laws of Malaysia.
 
 ## 15. Acknowledgement
 By signing this agreement, the Renter confirms that all information provided is true and that the Renter has read, understood and agrees to the terms above.
-$en$, 'draft'
+$en$, E'\r', ''), E'\n'), 'draft'
 from public.agreement_templates
 where locale = 'en'
 -- Skipped when a template for this language already names the host (the owner may have written one).
