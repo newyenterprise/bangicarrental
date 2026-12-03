@@ -46,6 +46,19 @@ export function CarForm({
     { name: 'pickup_instructions_ms', label: L('Arahan ambil kereta (BM)', 'Pickup instructions (BM)'), type: 'textarea', rows: 2, defaultValue: initial.pickup_instructions_ms },
     { name: 'pickup_instructions_en', label: L('Arahan ambil kereta (English)', 'Pickup instructions (English)'), type: 'textarea', rows: 2, defaultValue: initial.pickup_instructions_en },
     { name: 'prep_buffer_minutes', label: L('Masa bersedia antara tempahan (minit)', 'Preparation time between bookings (minutes)'), type: 'number', min: 0, max: 2880, inputMode: 'numeric', defaultValue: initial.prep_buffer_minutes },
+    {
+      name: 'cancellation_preset',
+      label: L('Peraturan pembatalan', 'Cancellation rule'),
+      type: 'select',
+      required: true,
+      defaultValue: initial.cancellation_preset,
+      options: [
+        { value: 'flexible', label: L('Fleksibel', 'Flexible') },
+        { value: 'moderate', label: L('Sederhana', 'Moderate') },
+        { value: 'strict', label: L('Tegas', 'Strict') },
+      ],
+      hint: L('Penyewa melihat peraturan ini sebelum membayar. Perubahan hanya terpakai pada tempahan yang dibuat selepas ini; setiap tempahan menyimpan peraturannya sendiri.', 'Renters see this rule before they pay. A change applies only to bookings made afterwards; each booking keeps its own rule.'),
+    },
     { name: 'road_tax_expiry', label: L('Cukai jalan tamat pada', 'Road tax expires on'), type: 'date', required: need(true), defaultValue: initial.road_tax_expiry },
     { name: 'insurance_expiry', label: L('Insurans tamat pada', 'Insurance expires on'), type: 'date', required: need(true), defaultValue: initial.insurance_expiry },
   ];

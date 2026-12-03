@@ -6,6 +6,7 @@ import { DateSearch } from '@/components/DateSearch';
 import { getSessionUser } from '@/lib/auth';
 import { createServiceClient } from '@/lib/supabase/server';
 import { SiteHeader } from '@/components/SiteChrome';
+import { describePolicy } from '@/lib/cancellation-rules';
 import { defaultPeriod, getPublicCar, getQuote, readPeriod } from '@/lib/catalogue';
 import { fmt } from '@/lib/i18n/config';
 import { getI18n } from '@/lib/i18n/server';
@@ -179,7 +180,14 @@ export default async function BookPage({ searchParams }: PageProps<'/book'>) {
                 {fmt(d.book.verificationDeadline, { deadline: formatDateTime(deadline, locale), hours: settings.verification_deadline_hours })}
               </p>
               <h3 className="mt-4 font-bold">{d.book.cancellationTitle}</h3>
-              <p className="mt-1 text-sm leading-relaxed whitespace-pre-line">{terms || d.book.cancellationFallback}</p>
+              {quote.cancellation_policy && (
+                <ul className="mt-1 list-disc space-y-1 pl-5 text-sm leading-relaxed" data-testid="cancellation-rule">
+                  {describePolicy(quote.cancellation_policy, locale).map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ul>
+              )}
+              <p className="mt-2 text-sm leading-relaxed whitespace-pre-line">{terms || d.book.cancellationFallback}</p>
             </section>
           </div>
 

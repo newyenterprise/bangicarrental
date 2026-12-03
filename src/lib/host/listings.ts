@@ -5,6 +5,7 @@ import { INVALID_INPUT, GENERIC_ERROR, echo, str, type FormState, type Msg } fro
 import { LISTING_GAP } from '../admin/labels';
 import { audit } from '../audit';
 import { getSessionUser, type SessionUser } from '../auth';
+import { PRESET_NAMES } from '../cancellation-rules';
 import { enqueueEmail } from '../email/outbox';
 import { parseRM } from '../money';
 import { UUID } from '../renter/data';
@@ -176,6 +177,8 @@ const CarFields = z.object({
   pickup_instructions_ms: Text(MAX_PICKUP_INSTRUCTIONS),
   pickup_instructions_en: Text(MAX_PICKUP_INSTRUCTIONS),
   prep_buffer_minutes: z.coerce.number().int().min(0).max(2880),
+  // Not a reviewed field: it only sets the rule later bookings are made under (see REVIEWED_FIELDS in rules.ts).
+  cancellation_preset: z.enum(PRESET_NAMES),
   // Admin only: read here so they are checked, but only an admin's save keeps them (see `row` below).
   label: Text(60),
   notes: Text(500),
@@ -183,7 +186,7 @@ const CarFields = z.object({
 
 const FIELD_NAMES = [
   'model_id', 'registration_no', 'colour', 'description_ms', 'description_en', 'area', 'address', 'postcode',
-  'pickup_instructions_ms', 'pickup_instructions_en', 'prep_buffer_minutes', 'label', 'notes',
+  'pickup_instructions_ms', 'pickup_instructions_en', 'prep_buffer_minutes', 'cancellation_preset', 'label', 'notes',
 ] as const;
 
 /** A blank date is no date; anything else must be a real calendar date. */
@@ -216,6 +219,8 @@ export async function saveCar(input: {
   const parsed = CarFields.safeParse({
     ...Object.fromEntries(FIELD_NAMES.map((name) => [name, str(form, name)])),
     prep_buffer_minutes: str(form, 'prep_buffer_minutes') || '120',
+    // A form without the choice keeps the car's rule (a new car starts on moderate).
+    cancellation_preset: str(form, 'cancellation_preset') || existing?.cancellation_preset || 'moderate',
   });
   if (!parsed.success) {
     const names = [...new Set(parsed.error.issues.map((issue) => String(issue.path[0])))].join(', ');

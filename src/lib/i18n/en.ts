@@ -94,6 +94,7 @@ export const en: Dict = {
     filterClear: 'Clear filters',
     searchNote: 'Your dates: {from} to {to}',
     extraFee: '+ {pct}% service fee',
+    cancellationTitle: 'Cancellation rule',
     extraDeposit: '{amount} deposit paid at booking and returned after the car is returned',
     about: 'About this car',
     details: 'Details',

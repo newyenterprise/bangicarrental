@@ -35,6 +35,7 @@ const emptyVehicle: Vehicle = {
   daily_rate_sen: 0,
   deposit_sen: 0,
   prep_buffer_minutes: 120,
+  cancellation_preset: 'moderate',
   description_ms: '',
   description_en: '',
   area: '',
@@ -108,6 +109,7 @@ describe('host rules', () => {
 
   it('sends a listed car back to review only for identity and document changes', () => {
     expect(needsReview(completeVehicle, { daily_rate_sen: 9000 })).toBe(false);
+    expect(needsReview(completeVehicle, { cancellation_preset: 'strict' })).toBe(false);
     expect(needsReview(completeVehicle, { registration_no: 'ABC 1' })).toBe(true);
     expect(needsReview(completeVehicle, { registration_no: completeVehicle.registration_no })).toBe(false);
     expect(needsReview(completeVehicle, { model_id: 'm2' })).toBe(true);

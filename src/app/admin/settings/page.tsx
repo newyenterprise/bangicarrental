@@ -1,7 +1,9 @@
 import Link from 'next/link';
 import { AdminForm } from '@/components/admin/AdminForm';
+import type { Field } from '@/lib/admin/form';
 import { PageTitle, Row, Section } from '@/components/admin/ui';
 import { requireAdmin } from '@/lib/auth';
+import { DEFAULT_PRESETS, MAX_TIERS, PRESET_NAMES, presetFieldValues, validatePresets } from '@/lib/cancellation-rules';
 import { getLocale, pick } from '@/lib/i18n/server';
 import { getLaunchStatus, getSettings } from '@/lib/settings';
 import { createServiceClient } from '@/lib/supabase/server';
@@ -22,6 +24,17 @@ export default async function AdminSettingsPage() {
   const yes = <span className="tag tag-live">{L('Dipasang', 'Set')}</span>;
   const no = <span className="tag tag-danger">{L('Tiada', 'Missing')}</span>;
   const mode = launch.paymentMode;
+
+  // The three cancellation rules, one row per tier. A blank row is no tier.
+  const presetValues = presetFieldValues(validatePresets(settings.cancellation_presets) ?? DEFAULT_PRESETS);
+  const presetNames = { flexible: L('Fleksibel', 'Flexible'), moderate: L('Sederhana', 'Moderate'), strict: L('Tegas', 'Strict') };
+  const presetFields: Field[] = PRESET_NAMES.flatMap((name) => [
+    ...Array.from({ length: MAX_TIERS }, (_, i) => i + 1).flatMap((n): Field[] => [
+      { name: `${name}_hours_${n}`, label: L(`${presetNames[name]}, tahap ${n}: jam sebelum ambil`, `${presetNames[name]}, tier ${n}: hours before pickup`), type: 'number', min: 1, max: 720, inputMode: 'numeric', defaultValue: presetValues[`${name}_hours_${n}`], ...(n === 1 ? { hint: L('Bayaran balik di bawah diberi jika dibatalkan sekurang-kurangnya sekian jam sebelum ambil. Kosongkan baris untuk tiada tahap. Tahap kedua mesti lebih singkat dan tidak lebih tinggi daripada yang pertama.', 'The refund below is given when the cancellation is at least this many hours before pickup. Leave a row blank for no tier. The second tier must be shorter and no higher than the first.') } : {}) },
+      { name: `${name}_pct_${n}`, label: L(`${presetNames[name]}, tahap ${n}: bayaran balik (%)`, `${presetNames[name]}, tier ${n}: refund (%)`), type: 'number', min: 0, max: 100, inputMode: 'numeric', defaultValue: presetValues[`${name}_pct_${n}`] },
+    ]),
+    { name: `${name}_after`, label: L(`${presetNames[name]}: bayaran balik selepas tahap terakhir (%)`, `${presetNames[name]}: refund after the last tier (%)`), type: 'number', required: true, min: 0, max: 100, inputMode: 'numeric', defaultValue: presetValues[`${name}_after`] },
+  ]);
 
   return (
     <div className="mx-auto max-w-3xl space-y-4">
@@ -141,6 +154,11 @@ export default async function AdminSettingsPage() {
             { name: 'renter_fee_pct', label: L('Yuran perkhidmatan penyewa (% daripada sewa, 0–30)', 'Renter service fee (% of the rental, 0–30)'), type: 'number', required: true, min: 0, max: 30, step: 0.01, inputMode: 'decimal', defaultValue: String(settings.renter_fee_pct), hint: L('Ditambah pada jumlah sewa yang dibayar penyewa. Perubahan hanya terpakai pada tempahan yang dibuat selepas ini; setiap tempahan menyimpan peratusannya sendiri.', 'Added to the rental the renter pays. A change applies only to bookings made afterwards; each booking keeps its own percentage.') },
             { name: 'host_commission_pct', label: L('Komisen hos (% daripada sewa, 0–50)', 'Host commission (% of the rental, 0–50)'), type: 'number', required: true, min: 0, max: 50, step: 0.01, inputMode: 'decimal', defaultValue: String(settings.host_commission_pct), hint: L('Diambil daripada sewa hos komuniti; kereta syarikat tiada komisen. Perubahan hanya terpakai pada tempahan yang dibuat selepas ini; setiap tempahan menyimpan peratusannya sendiri.', "Taken from a community host's rental; the business's own cars have none. A change applies only to bookings made afterwards; each booking keeps its own percentage.") },
             { name: 'deposit_release_hours', label: L('Deposit dipulangkan selepas (jam, 0–720)', 'Deposit returned after (hours, 0–720)'), type: 'number', required: true, min: 0, max: 720, inputMode: 'numeric', defaultValue: String(settings.deposit_release_hours), hint: L('Jam selepas kereta dipulangkan sebelum deposit dalam talian dipulangkan secara automatik, jika tiada masalah dicatat. Terpakai pada pemulangan yang disahkan selepas ini.', 'Hours after the car is returned before an online deposit is returned automatically, when no problem was flagged. Applies to returns confirmed afterwards.') },
+            ...presetFields,
+            { name: 'host_cancel_penalty', label: L('Penalti hos membatalkan tempahan yang disahkan (RM)', 'Penalty for a host cancelling a confirmed booking (RM)'), required: true, inputMode: 'decimal', defaultValue: (settings.host_cancel_penalty_sen / 100).toFixed(2), hint: L('Terpakai pada pembatalan selepas ini.', 'Applies to cancellations made afterwards.') },
+            { name: 'host_cancel_flag_count', label: L('Tandakan hos selepas pembatalan sebanyak', 'Flag a host after this many cancellations'), type: 'number', required: true, min: 1, max: 100, inputMode: 'numeric', defaultValue: String(settings.host_cancel_flag_count) },
+            { name: 'host_cancel_flag_days', label: L('...dalam tempoh (hari)', '...within (days)'), type: 'number', required: true, min: 1, max: 365, inputMode: 'numeric', defaultValue: String(settings.host_cancel_flag_days) },
+            { name: 'no_show_wait_minutes', label: L('Tunggu penyewa yang tidak hadir (minit)', 'Wait for a renter who has not come (minutes)'), type: 'number', required: true, min: 0, max: 1440, inputMode: 'numeric', defaultValue: String(settings.no_show_wait_minutes), hint: L('Selepas masa ambil, hos boleh menanda penyewa tidak hadir hanya selepas tempoh ini.', 'After the pickup time, the host can mark the renter a no-show only once this long has passed.') },
             { name: 'host_terms_version', label: L('Versi terma hos', 'Host terms version'), type: 'number', required: true, min: 1, max: 1000, inputMode: 'numeric', defaultValue: String(settings.host_terms_version), hint: L('Naikkan versi apabila terma berubah, supaya persetujuan direkodkan bagi versi yang betul.', 'Raise the version when the terms change, so each acceptance is recorded against the right text.') },
             { name: 'host_terms_ms', label: L('Terma hos (BM)', 'Host terms (BM)'), type: 'textarea', rows: 8, defaultValue: settings.host_terms_ms },
             { name: 'host_terms_en', label: L('Terma hos (English)', 'Host terms (English)'), type: 'textarea', rows: 8, defaultValue: settings.host_terms_en },

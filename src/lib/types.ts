@@ -1,3 +1,4 @@
+import type { CancellationPolicy, CancellationPresetName, CancellationPresets } from './cancellation-rules';
 import type { Locale } from './i18n/config';
 
 export type ModelStatus = 'hidden' | 'preview' | 'bookable';
@@ -44,6 +45,15 @@ export type Settings = {
   host_commission_pct: number;
   /** Hours after the return before a deposit taken online is released (0 to 720). */
   deposit_release_hours: number;
+  /** The numbers behind the three cancellation rules a car can have (see cancellation-rules.ts). */
+  cancellation_presets: CancellationPresets;
+  /** What a host pays, in sen, for cancelling a confirmed booking. */
+  host_cancel_penalty_sen: number;
+  /** How many host cancellations within `host_cancel_flag_days` flag the host for the admin. */
+  host_cancel_flag_count: number;
+  host_cancel_flag_days: number;
+  /** Minutes after pickup before a renter who has not come can be marked a no-show. */
+  no_show_wait_minutes: number;
   host_terms_version: number;
   host_terms_ms: string;
   host_terms_en: string;
@@ -83,6 +93,8 @@ export type Vehicle = {
   daily_rate_sen: number;
   deposit_sen: number;
   prep_buffer_minutes: number;
+  /** The cancellation rule a booking of this car is made under. Not a reviewed field. */
+  cancellation_preset: CancellationPresetName;
   description_ms: string;
   description_en: string;
   area: string;
@@ -210,6 +222,8 @@ export type Quote = {
   deposit_online: boolean;
   /** What the renter pays online: rental, service fee and deposit. */
   total_sen: number;
+  /** The car's cancellation rule with the settings' numbers at the time of the quote. */
+  cancellation_policy: CancellationPolicy;
 };
 
 export type Booking = {
@@ -255,6 +269,11 @@ export type Booking = {
    */
   deposit_hold: boolean;
   quote: Record<string, unknown>;
+  /** The cancellation rule the booking was made under; null on a booking made before presets existed. */
+  cancellation_policy: CancellationPolicy | null;
+  cancelled_by: 'renter' | 'host' | 'admin' | 'no_show' | 'system' | null;
+  cancellation_outcome: Record<string, unknown> | null;
+  cancellation_settled_at: string | null;
   refunded_sen: number;
   details_version: number;
   hold_expires_at: string | null;

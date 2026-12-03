@@ -96,6 +96,7 @@ export const ms = {
     filterClear: 'Kosongkan tapisan',
     searchNote: 'Tarikh anda: {from} hingga {to}',
     extraFee: '+ {pct}% caj perkhidmatan',
+    cancellationTitle: 'Peraturan pembatalan',
     extraDeposit: 'deposit {amount} dibayar semasa tempahan dan dipulangkan selepas pemulangan',
     about: 'Tentang kereta ini',
     details: 'Butiran',

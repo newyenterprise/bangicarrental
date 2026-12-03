@@ -6,7 +6,9 @@ import { GENERIC_ERROR, echo, str, type FormState, type Msg } from '@/lib/admin/
 import { MONEY_SETTINGS, MoneySettings } from '@/lib/admin/money-settings';
 import { audit } from '@/lib/audit';
 import { assertAdmin, type SessionUser } from '@/lib/auth';
+import { presetsFromFields, validatePresets } from '@/lib/cancellation-rules';
 import { MAX_PICKUP_INSTRUCTIONS, businessHostNames } from '@/lib/host/rules';
+import { parseRM } from '@/lib/money';
 import { getLaunchStatus, getSettings } from '@/lib/settings';
 import { createServiceClient } from '@/lib/supabase/server';
 
@@ -118,7 +120,24 @@ const HostSettings = z.object({
   host_terms_en: text(20000),
   max_vehicle_age_years: int(1, 50),
   ...MoneySettings.shape,
+  // The penalty is typed in RM and kept in sen; an unreadable amount is refused, not read as 0.
+  host_cancel_penalty_sen: z
+    .string()
+    .trim()
+    .transform((value) => parseRM(value))
+    .pipe(z.number().int().min(0).max(1_000_000)),
+  host_cancel_flag_count: int(1, 100),
+  host_cancel_flag_days: int(1, 365),
+  no_show_wait_minutes: int(0, 1440),
 });
+
+/** The settings that rule how a cancellation is settled. Like the money settings, the audit log keeps from and to. */
+const BOOKING_RULE_SETTINGS = ['cancellation_presets', 'host_cancel_penalty_sen', 'host_cancel_flag_count', 'host_cancel_flag_days', 'no_show_wait_minutes'] as const;
+
+const PRESETS_INVALID: Msg = [
+  'Semak peraturan pembatalan: guna nombor bulat, peratusan 0 hingga 100, jam 1 hingga 720, dan bayaran balik tidak boleh bertambah apabila tarikh ambil makin dekat. Satu tahap tidak boleh separuh diisi.',
+  'Check the cancellation rules: use whole numbers, percentages from 0 to 100 and hours from 1 to 720. A refund cannot grow as pickup gets nearer, and a tier cannot be half filled in.',
+];
 
 /**
  * Who may host, which terms they accept, how old a car may be, and the money settings: the renter's service fee, the
@@ -139,12 +158,22 @@ export async function saveHostSettingsAction(_prev: FormState, form: FormData): 
     renter_fee_pct: str(form, 'renter_fee_pct'),
     host_commission_pct: str(form, 'host_commission_pct'),
     deposit_release_hours: str(form, 'deposit_release_hours'),
+    host_cancel_penalty_sen: str(form, 'host_cancel_penalty'),
+    host_cancel_flag_count: str(form, 'host_cancel_flag_count'),
+    host_cancel_flag_days: str(form, 'host_cancel_flag_days'),
+    no_show_wait_minutes: str(form, 'no_show_wait_minutes'),
   });
   if (!parsed.success) {
     const fields = [...new Set(parsed.error.issues.map((issue) => String(issue.path[0])))].join(', ');
     return { error: [`Semak medan ini: ${fields}. Poskod mesti 5 digit.`, `Check these fields: ${fields}. Postcodes must be 5 digits.`], values };
   }
-  const next = { ...parsed.data, community_bookings_enabled: form.get('community_bookings_enabled') === 'on' };
+  const cancellationPresets = presetsFromFields((name) => str(form, name));
+  if (!cancellationPresets) return { error: PRESETS_INVALID, values };
+  const next = {
+    ...parsed.data,
+    cancellation_presets: cancellationPresets,
+    community_bookings_enabled: form.get('community_bookings_enabled') === 'on',
+  };
 
   const before = (await getSettings()) as unknown as Record<string, unknown>;
   // Community bookings open only once the host terms and the price limits are in place. Closing them is always allowed.
@@ -163,7 +192,10 @@ export async function saveHostSettingsAction(_prev: FormState, form: FormData): 
       };
     }
   }
-  const changed = Object.keys(next).filter((key) => String(before[key]) !== String((next as Record<string, unknown>)[key]));
+  // The presets are compared as numbers in a fixed order: the database hands the keys back in its own order.
+  const same = (key: string, a: unknown, b: unknown) =>
+    key === 'cancellation_presets' ? JSON.stringify(validatePresets(a) ?? a) === JSON.stringify(validatePresets(b) ?? b) : String(a) === String(b);
+  const changed = Object.keys(next).filter((key) => !same(key, before[key], (next as Record<string, unknown>)[key]));
   if (changed.length === 0) return { ok: ['Tiada perubahan.', 'Nothing changed.'], values };
   const { error } = await createServiceClient()
     .from('app_settings')
@@ -180,6 +212,7 @@ export async function saveHostSettingsAction(_prev: FormState, form: FormData): 
       ...(changed.includes('community_bookings_enabled') ? { community_bookings_enabled: next.community_bookings_enabled } : {}),
       // The money settings are numbers, so the audit log keeps what they were and what they became.
       ...Object.fromEntries(MONEY_SETTINGS.filter((key) => changed.includes(key)).map((key) => [key, { from: before[key], to: next[key] }])),
+      ...Object.fromEntries(BOOKING_RULE_SETTINGS.filter((key) => changed.includes(key)).map((key) => [key, { from: before[key], to: next[key] }])),
     },
   });
   revalidatePath('/admin/settings');

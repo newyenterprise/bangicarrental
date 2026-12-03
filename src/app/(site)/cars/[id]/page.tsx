@@ -5,11 +5,13 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { DateSearch } from '@/components/DateSearch';
 import { SiteHeader } from '@/components/SiteChrome';
+import { describePolicy, isPresetName, policyFor, validatePresets } from '@/lib/cancellation-rules';
 import { defaultPeriod, getPublicCar, readPeriod } from '@/lib/catalogue';
 import { fmt } from '@/lib/i18n/config';
 import { getI18n } from '@/lib/i18n/server';
 import { formatRM } from '@/lib/money';
 import { getLaunchStatus, getSettings } from '@/lib/settings';
+import { createServiceClient } from '@/lib/supabase/server';
 
 // Read once per request: the metadata and the page both need the car.
 const loadCar = cache(getPublicCar);
@@ -44,6 +46,11 @@ export default async function CarPage({ params, searchParams }: PageProps<'/cars
   ]
     .filter(Boolean)
     .join(' · ');
+  // The rule a booking of this car would be made under now: the car's preset with the settings' numbers.
+  const { data: preset } = await createServiceClient().from('vehicles').select('cancellation_preset').eq('id', car.id).maybeSingle();
+  const presets = validatePresets(settings.cancellation_presets);
+  const cancellation =
+    presets && isPresetName(preset?.cancellation_preset) ? describePolicy(policyFor(preset.cancellation_preset, presets), locale) : [];
   const transmission = car.transmission === 'manual' ? d.common.manual : d.common.automatic;
 
   return (
@@ -157,6 +164,17 @@ export default async function CarPage({ params, searchParams }: PageProps<'/cars
                 <li>{fmt(d.cars.ruleVerify, { hours: settings.verification_deadline_hours })}</li>
               </ul>
             </section>
+
+            {cancellation.length > 0 && (
+              <section className="card" aria-labelledby="cancellation-title">
+                <h2 id="cancellation-title" className="text-xl font-bold tracking-tight">{d.cars.cancellationTitle}</h2>
+                <ul className="mt-3 list-disc space-y-1 pl-5 text-sm leading-relaxed" data-testid="car-cancellation">
+                  {cancellation.map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ul>
+              </section>
+            )}
           </div>
         </div>
       </main>

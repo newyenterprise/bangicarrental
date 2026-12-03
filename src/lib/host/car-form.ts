@@ -17,6 +17,7 @@ export type CarFormValues = {
   pickup_instructions_ms: string;
   pickup_instructions_en: string;
   prep_buffer_minutes: string;
+  cancellation_preset: string;
   road_tax_expiry: string;
   insurance_expiry: string;
   /** Admin only. */
@@ -43,6 +44,7 @@ export function carFormValues(vehicle: Vehicle | null, firstModelId: string): Ca
     pickup_instructions_ms: vehicle?.pickup_instructions_ms ?? '',
     pickup_instructions_en: vehicle?.pickup_instructions_en ?? '',
     prep_buffer_minutes: String(vehicle?.prep_buffer_minutes ?? 120),
+    cancellation_preset: vehicle?.cancellation_preset ?? 'moderate',
     road_tax_expiry: vehicle?.road_tax_expiry ?? '',
     insurance_expiry: vehicle?.insurance_expiry ?? '',
     label: vehicle?.label ?? '',
