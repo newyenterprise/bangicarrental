@@ -3,6 +3,8 @@ import type { Dict } from '@/lib/i18n/ms';
 /**
  * Pickup / return date search. A plain GET form, so it works without
  * JavaScript and the chosen dates live in the URL (and survive a language switch).
+ * With a `car` it goes to that car's booking page; without one it narrows the
+ * cars on the home page to those free for the dates.
  */
 export function DateSearch({
   d,
@@ -10,7 +12,9 @@ export function DateSearch({
   from,
   to,
   min,
-  model,
+  car,
+  keep,
+  stacked = false,
   id = 'search',
   className = '',
 }: {
@@ -19,31 +23,37 @@ export function DateSearch({
   from: string;
   to: string;
   min: string;
-  model?: string;
+  /** The car to book. Leave out to search all cars from the home page. */
+  car?: string;
+  /** Other query values to carry along, such as the car filters on the home page. */
+  keep?: Record<string, string>;
+  /** One narrow column (for a side panel) instead of the wide search bar. */
+  stacked?: boolean;
   id?: string;
   className?: string;
 }) {
+  const layout = stacked
+    ? 'grid grid-cols-1 gap-3'
+    : 'grid grid-cols-2 items-end gap-3 rounded-[18px] border border-[#dce1d8] bg-white p-4 shadow-[0_7px_20px_#173e2710] md:grid-cols-[1fr_1.4fr_1.4fr_auto] md:gap-4 md:p-[18px]';
   return (
-    <form
-      id={id}
-      action="/book"
-      method="get"
-      className={`grid grid-cols-2 items-end gap-3 rounded-[18px] border border-[#dce1d8] bg-white p-4 shadow-[0_7px_20px_#173e2710] md:grid-cols-[1fr_1.4fr_1.4fr_auto] md:gap-4 md:p-[18px] ${className}`}
-    >
-      {model && <input type="hidden" name="model" value={model} />}
-      <div className="col-span-2 md:col-span-1 md:pb-2">
-        <small className="mr-2 text-muted md:mb-2 md:block">{d.home.pickupLocation}</small>
+    <form id={id} action={car ? '/book' : '/#fleet'} method="get" className={`${layout} ${className}`}>
+      {car && <input type="hidden" name="car" value={car} />}
+      {Object.entries(keep ?? {}).map(([name, value]) => (
+        <input key={name} type="hidden" name={name} value={value} />
+      ))}
+      <div className={stacked ? '' : 'col-span-2 md:col-span-1 md:pb-2'}>
+        <small className={`mr-2 text-muted ${stacked ? '' : 'md:mb-2 md:block'}`}>{d.home.pickupLocation}</small>
         <strong>⌖ {pickupArea}</strong>
       </div>
-      <label className="col-span-2 sm:col-span-1">
+      <label className={stacked ? '' : 'col-span-2 sm:col-span-1'}>
         <span className="field-label">{d.home.pickup}</span>
         <input className="field-input" type="datetime-local" name="from" defaultValue={from} min={min} step={900} required />
       </label>
-      <label className="col-span-2 sm:col-span-1">
+      <label className={stacked ? '' : 'col-span-2 sm:col-span-1'}>
         <span className="field-label">{d.home.dropoff}</span>
         <input className="field-input" type="datetime-local" name="to" defaultValue={to} min={min} step={900} required />
       </label>
-      <button type="submit" className="btn col-span-2 md:col-span-1">
+      <button type="submit" className={`btn ${stacked ? '' : 'col-span-2 md:col-span-1'}`}>
         {d.home.checkDates} <span aria-hidden>→</span>
       </button>
     </form>

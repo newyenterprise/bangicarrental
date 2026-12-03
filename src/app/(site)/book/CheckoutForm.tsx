@@ -11,7 +11,7 @@ import { startCheckout, type CheckoutState } from './actions';
  * they typed stays in place.
  */
 export function CheckoutForm({
-  modelId,
+  vehicleId,
   from,
   to,
   amountLabel,
@@ -22,7 +22,7 @@ export function CheckoutForm({
   defaultName,
   defaultPhone,
 }: {
-  modelId: string;
+  vehicleId: string;
   from: string;
   to: string;
   amountLabel: string;
@@ -45,7 +45,7 @@ export function CheckoutForm({
 
   return (
     <form action={action} className="space-y-4" noValidate>
-      <input type="hidden" name="model_id" value={modelId} />
+      <input type="hidden" name="vehicle_id" value={vehicleId} />
       <input type="hidden" name="from" value={from} />
       <input type="hidden" name="to" value={to} />
       <input type="hidden" name="locale" value={locale} />

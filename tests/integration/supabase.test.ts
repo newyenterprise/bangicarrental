@@ -27,7 +27,6 @@ const at = (dayOffset: number, hour = 10) => new Date(Date.UTC(2032, 5, 1, hour 
 describe.skipIf(!enabled)('real Supabase project', () => {
   let admin: SupabaseClient;
   let serena: string;
-  let vellfire: string;
   let unit: string;
   const bookingIds: string[] = [];
   const userIds: string[] = [];
@@ -36,10 +35,10 @@ describe.skipIf(!enabled)('real Supabase project', () => {
 
   const anon = () => createClient(url, anonKey, { auth: { persistSession: false, autoRefreshToken: false } });
 
-  const hold = (modelId: string, start: string, end: string, who: string) =>
-    admin.rpc('create_booking_hold', {
-      p_model_id: modelId, p_starts_at: start, p_ends_at: end,
-      p_name: 'Integration Test', p_email: email(who), p_phone: '0123456789', p_locale: 'ms',
+  const hold = (vehicleId: string, start: string, end: string, who: string) =>
+    admin.rpc('create_vehicle_hold', {
+      p_vehicle_id: vehicleId, p_starts_at: start, p_ends_at: end,
+      p_name: 'Integration Test', p_email: email(who), p_phone: '0123456789', p_locale: 'ms', p_renter_id: null,
     });
 
   /** Signs a fictional renter in exactly as the site does: an emailed one-time code. */
@@ -59,7 +58,6 @@ describe.skipIf(!enabled)('real Supabase project', () => {
     const { data: models, error } = await admin.from('vehicle_models').select('id, slug');
     if (error) throw new Error(`Is the schema migrated? ${error.message}`);
     serena = models!.find((m) => m.slug === 'nissan-serena')!.id;
-    vellfire = models!.find((m) => m.slug === 'toyota-vellfire')!.id;
     const { data: units } = await admin.from('vehicles').select('id').eq('model_id', serena).eq('active', true);
     expect(units, 'this test expects exactly one active Serena').toHaveLength(1);
     unit = units![0].id;
@@ -77,7 +75,7 @@ describe.skipIf(!enabled)('real Supabase project', () => {
   });
 
   it('lets exactly one of several concurrent customers hold the last Serena', async () => {
-    const results = await Promise.all(['c1', 'c2', 'c3', 'c4', 'c5'].map((who) => hold(serena, at(0), at(2), who)));
+    const results = await Promise.all(['c1', 'c2', 'c3', 'c4', 'c5'].map((who) => hold(unit, at(0), at(2), who)));
     const winners = results.filter((r) => !r.error);
     const losers = results.filter((r) => r.error);
     winners.forEach((w) => bookingIds.push(w.data.booking_id));
@@ -94,18 +92,18 @@ describe.skipIf(!enabled)('real Supabase project', () => {
 
     const [block, customer] = await Promise.all([
       admin.from('occupancy').insert({ vehicle_id: unit, period: `[${at(10)},${at(12)})`, kind: 'block', reason: 'personal' }).select('id'),
-      hold(serena, at(10), at(12), 'race'),
+      hold(unit, at(10), at(12), 'race'),
     ]);
     if (block.data?.[0]) blockIds.push(block.data[0].id);
     if (customer.data) bookingIds.push(customer.data.booking_id);
     expect([!block.error, !customer.error].filter(Boolean)).toHaveLength(1);
   });
 
-  it('refuses preview models and anonymous callers at the API', async () => {
-    const preview = await hold(vellfire, at(20), at(21), 'preview');
-    expect(preview.error?.message).toContain('MODEL_NOT_BOOKABLE');
-    const direct = await anon().rpc('create_booking_hold', {
-      p_model_id: serena, p_starts_at: at(20), p_ends_at: at(21), p_name: 'x', p_email: email('anon'), p_phone: '0123456789', p_locale: 'ms',
+  it('refuses a car that does not exist and anonymous callers at the API', async () => {
+    const missing = await hold('00000000-0000-4000-8000-000000000000', at(20), at(21), 'missing');
+    expect(missing.error?.message).toContain('VEHICLE_NOT_BOOKABLE');
+    const direct = await anon().rpc('create_vehicle_hold', {
+      p_vehicle_id: unit, p_starts_at: at(20), p_ends_at: at(21), p_name: 'x', p_email: email('anon'), p_phone: '0123456789', p_locale: 'ms', p_renter_id: null,
     });
     expect(direct.error).not.toBeNull();
     const paid = await anon().rpc('record_payment_success', { p_booking_id: bookingIds[0], p_checkout_session_id: 'x', p_payment_intent_id: 'y', p_amount_sen: 1 });
@@ -117,7 +115,7 @@ describe.skipIf(!enabled)('real Supabase project', () => {
   });
 
   it('is idempotent for duplicate payment events: one paid booking, one confirmation email', async () => {
-    const { data, error } = await hold(serena, at(30), at(31), 'paid');
+    const { data, error } = await hold(unit, at(30), at(31), 'paid');
     expect(error).toBeNull();
     bookingIds.push(data.booking_id);
     const args = { p_booking_id: data.booking_id, p_checkout_session_id: `cs_test_it_${run}`, p_payment_intent_id: `pi_it_${run}`, p_amount_sen: 35000 };
@@ -131,7 +129,7 @@ describe.skipIf(!enabled)('real Supabase project', () => {
 
   it('keeps two unrelated renters apart: bookings, documents, agreements and files', async () => {
     const make = async (who: string, day: number) => {
-      const { data, error } = await hold(serena, at(day), at(day + 1), who);
+      const { data, error } = await hold(unit, at(day), at(day + 1), who);
       expect(error).toBeNull();
       bookingIds.push(data.booking_id);
       await admin.rpc('record_payment_success', { p_booking_id: data.booking_id, p_checkout_session_id: `cs_test_${who}_${run}`, p_payment_intent_id: `pi_${who}_${run}`, p_amount_sen: 35000 });

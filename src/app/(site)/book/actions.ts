@@ -26,9 +26,9 @@ const Contact = z.object({
 });
 
 /**
- * Starts checkout: validates on the server, secures a hold on a physical
- * unit, then sends the visitor to Stripe. Nothing from the browser is trusted
- * for price or availability; only the model, the dates and the contact details are read.
+ * Starts checkout: validates on the server, secures a hold on one specific
+ * car, then sends the visitor to the payment page. Nothing from the browser is
+ * trusted for price or availability; only the car, the dates and the contact details are read.
  */
 export async function startCheckout(_prev: CheckoutState, form: FormData): Promise<CheckoutState> {
   const fieldErrors: CheckoutState['fieldErrors'] = {};
@@ -49,8 +49,8 @@ export async function startCheckout(_prev: CheckoutState, form: FormData): Promi
 
   const start = parseKlLocal(String(form.get('from') ?? ''));
   const end = parseKlLocal(String(form.get('to') ?? ''));
-  const modelId = String(form.get('model_id') ?? '');
-  if (!start || !end || !/^[0-9a-f-]{36}$/i.test(modelId)) return { error: 'INVALID_PERIOD', values };
+  const vehicleId = String(form.get('vehicle_id') ?? '');
+  if (!start || !end || !/^[0-9a-f-]{36}$/i.test(vehicleId)) return { error: 'INVALID_PERIOD', values };
   const localeInput = form.get('locale');
   const locale = isLocale(localeInput) ? localeInput : 'ms';
 
@@ -58,27 +58,27 @@ export async function startCheckout(_prev: CheckoutState, form: FormData): Promi
   if (launch.paymentMode === 'unconfigured') return { error: 'PAYMENT_UNAVAILABLE', values };
   if (!launch.bookingsOpen) return { error: 'BOOKINGS_CLOSED', values };
 
-  // Free any units whose unpaid hold has run out before trying to take one.
+  // Free any cars whose unpaid hold has run out before trying to take one.
   try {
     await reconcileExpiredHolds();
   } catch {
-    // Not fatal: a stale hold only makes the unit look busy for longer.
+    // Not fatal: a stale hold only makes the car look busy for longer.
   }
 
   const db = createServiceClient();
   const settings = await getSettings();
-  const { data: hold, error } = await db.rpc('create_booking_hold', {
-    p_model_id: modelId,
+  const { data: hold, error } = await db.rpc('create_vehicle_hold', {
+    p_vehicle_id: vehicleId,
     p_starts_at: start.toISOString(),
     p_ends_at: end.toISOString(),
     p_name: parsed.data.name,
     p_email: user.email,
     p_phone: parsed.data.phone,
     p_locale: locale,
+    p_renter_id: user.id,
     p_cancellation_terms: localized(settings, 'cancellation_terms', locale),
   });
   if (error || !hold) return { error: errorCode(error?.message), values };
-  await db.from('bookings').update({ renter_id: user.id }).eq('id', (hold as { booking_id: string }).booking_id);
   // Remember the latest name and phone for next time.
   await db.from('profiles').update({ full_name: parsed.data.name, phone: parsed.data.phone }).eq('id', user.id);
 

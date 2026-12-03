@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { expectNoHorizontalOverflow, serviceClient, setLanguage, signIn, testEmail } from './helpers';
+import { businessSerenaId, expectNoHorizontalOverflow, serviceClient, setLanguage, signIn, testEmail } from './helpers';
 
 /**
  * The whole post-payment journey, through the real pages:
@@ -51,13 +51,13 @@ test.describe('renter and admin journey', () => {
       await db.from('agreement_templates').update({ status: 'published' }).in('id', publishedForTest);
     }
 
-    const { data: model } = await db.from('vehicle_models').select('id').eq('slug', 'nissan-serena').single();
+    const vehicleId = await businessSerenaId();
     const month = tag === 'phone' ? 3 : 5; // keep the two projects on different dates
     const start = new Date(Date.UTC(2033, month, 1, 2)).toISOString();
     const end = new Date(Date.UTC(2033, month, 3, 2)).toISOString();
-    const { data: hold, error } = await db.rpc('create_booking_hold', {
-      p_model_id: model!.id, p_starts_at: start, p_ends_at: end,
-      p_name: 'Aina Binti Ali', p_email: renterEmail, p_phone: '012-345 6789', p_locale: 'ms',
+    const { data: hold, error } = await db.rpc('create_vehicle_hold', {
+      p_vehicle_id: vehicleId, p_starts_at: start, p_ends_at: end,
+      p_name: 'Aina Binti Ali', p_email: renterEmail, p_phone: '012-345 6789', p_locale: 'ms', p_renter_id: null,
     });
     if (error) throw new Error(`Could not create the test booking: ${error.message}`);
     bookingId = hold.booking_id;

@@ -1,9 +1,10 @@
 import 'server-only';
+import { BUCKETS } from './storage';
 import { createServiceClient } from './supabase/server';
 import { parseKlLocal, toKlLocal } from './time';
-import type { Quote, VehicleModel } from './types';
+import type { PublicVehicle, Quote, VehicleModel } from './types';
 
-/** Models shown publicly. Unit details (registration, year, notes) are never selected here. */
+/** Car types shown publicly: the filter, and "coming soon" types that have no listed car. Only public columns are selected. */
 export async function getPublicModels(): Promise<VehicleModel[]> {
   const { data, error } = await createServiceClient()
     .from('vehicle_models')
@@ -40,19 +41,99 @@ export function defaultPeriod(leadTimeHours: number): { from: string; to: string
 
 export type QuoteResult = { ok: true; quote: Quote; available: boolean } | { ok: false; code: string };
 
-const KNOWN_CODES = ['MODEL_NOT_BOOKABLE', 'INVALID_PERIOD', 'LEAD_TIME', 'TOO_LONG', 'UNAVAILABLE', 'TOO_MANY_HOLDS', 'INVALID_CONTACT'];
+export const KNOWN_CODES = [
+  'VEHICLE_NOT_BOOKABLE',
+  'COMMUNITY_CLOSED',
+  'OWN_VEHICLE',
+  'INVALID_PERIOD',
+  'LEAD_TIME',
+  'TOO_LONG',
+  'DOCS_EXPIRE',
+  'UNAVAILABLE',
+  'TOO_MANY_HOLDS',
+  'INVALID_CONTACT',
+];
 
-/** Maps a database business error to its code (see supabase/migrations/*_functions.sql). */
+/** Maps a database business error to its code (see supabase/migrations/*_vehicle_booking.sql). */
 export function errorCode(message: string | undefined): string {
   return KNOWN_CODES.find((code) => message?.includes(code)) ?? 'generic';
 }
 
-/** Price and availability, both derived on the server. */
-export async function getQuote(modelId: string, period: Period): Promise<QuoteResult> {
+/**
+ * Price and availability for one car, both derived on the server. Pass the
+ * signed-in user's id (or null) so a host is refused on their own car.
+ */
+export async function getQuote(vehicleId: string, period: Period, renterId: string | null): Promise<QuoteResult> {
   const db = createServiceClient();
-  const args = { p_model_id: modelId, p_starts_at: period.start.toISOString(), p_ends_at: period.end.toISOString() };
-  const { data: quote, error } = await db.rpc('quote_rental', args);
+  const range = { p_vehicle_id: vehicleId, p_starts_at: period.start.toISOString(), p_ends_at: period.end.toISOString() };
+  const { data: quote, error } = await db.rpc('quote_vehicle', { ...range, p_renter_id: renterId });
   if (error || !quote) return { ok: false, code: errorCode(error?.message) };
-  const { data: available } = await db.rpc('model_is_available', args);
+  const { data: available } = await db.rpc('vehicle_is_available', range);
   return { ok: true, quote: quote as Quote, available: available === true };
+}
+
+export type CarFilters = {
+  modelId?: string;
+  /** At least this many seats. */
+  seats?: number;
+  transmission?: 'automatic' | 'manual';
+  maxRateSen?: number;
+};
+export type PublicCar = PublicVehicle & { available: boolean | null };
+
+const CAR_COLUMNS =
+  'id, model_id, model_name, model_slug, seats, transmission, model_year, colour, description_ms, description_en, area, daily_rate_sen, deposit_sen, host_first_name, cover_photo_path, sort_order, is_community';
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Public URL of a listing photo (the bucket is public; the path comes from vehicle_photos). */
+export function photoUrl(path: string): string {
+  return createServiceClient().storage.from(BUCKETS.listingPhotos).getPublicUrl(path).data.publicUrl;
+}
+
+/** The picture shown for a car: its first photo, else its car type's illustration. */
+export function carImage(car: Pick<PublicVehicle, 'cover_photo_path' | 'model_id'>, models: Pick<VehicleModel, 'id' | 'image_url'>[]): string {
+  if (car.cover_photo_path) return photoUrl(car.cover_photo_path);
+  return models.find((m) => m.id === car.model_id)?.image_url ?? '';
+}
+
+/**
+ * Listed cars of approved hosts, read through the public_vehicles view (no
+ * registration number, address or host id). With a period, `available` is true
+ * only when the car can be quoted for it (documents valid, community switch,
+ * lead time) and is free; without one it is null.
+ */
+export async function listPublicCars(filters: CarFilters, period: Period | null): Promise<PublicCar[]> {
+  let query = createServiceClient().from('public_vehicles').select(CAR_COLUMNS);
+  if (filters.modelId) query = query.eq('model_id', filters.modelId);
+  if (filters.seats !== undefined) query = query.gte('seats', filters.seats);
+  if (filters.transmission) query = query.eq('transmission', filters.transmission);
+  if (filters.maxRateSen !== undefined) query = query.lte('daily_rate_sen', filters.maxRateSen);
+  const { data, error } = await query.order('sort_order').order('daily_rate_sen').order('id');
+  if (error) throw new Error('Could not load the cars');
+  const cars = (data ?? []) as PublicVehicle[];
+  if (!period) return cars.map((car) => ({ ...car, available: null }));
+  return Promise.all(
+    cars.map(async (car) => {
+      const result = await getQuote(car.id, period, null);
+      return { ...car, available: result.ok && result.available };
+    }),
+  );
+}
+
+/** One listed car with its photo URLs (the car type's image when it has no photo), or null when it is not listed. */
+export async function getPublicCar(id: string): Promise<{ car: PublicVehicle; photos: string[] } | null> {
+  if (!UUID.test(id)) return null;
+  const db = createServiceClient();
+  const { data, error } = await db.from('public_vehicles').select(CAR_COLUMNS).eq('id', id).maybeSingle();
+  if (error) throw new Error('Could not load the car');
+  if (!data) return null;
+  const car = data as PublicVehicle;
+  const [{ data: photos, error: photosError }, { data: model }] = await Promise.all([
+    db.from('vehicle_photos').select('storage_path').eq('vehicle_id', id).order('sort_order').order('created_at').order('id'),
+    db.from('vehicle_models').select('image_url').eq('id', car.model_id).maybeSingle(),
+  ]);
+  if (photosError) throw new Error('Could not load the car photos');
+  const urls = (photos ?? []).map((p) => photoUrl(p.storage_path as string));
+  if (urls.length === 0 && model?.image_url) urls.push(model.image_url as string);
+  return { car, photos: urls };
 }

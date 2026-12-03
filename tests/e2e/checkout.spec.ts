@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { klLocal, serviceClient, signIn, testEmail } from './helpers';
+import { businessSerenaId, klLocal, serviceClient, signIn, testEmail } from './helpers';
 
 /**
  * A real Stripe TEST-MODE payment through hosted Checkout. Skipped unless
@@ -27,7 +27,7 @@ test.describe('stripe test checkout', () => {
     userId = await signIn(page, email);
     // Far enough ahead to be free, different each run.
     const offset = 200 + (Math.floor(Date.now() / 60_000) % 150);
-    await page.goto(`/book?model=nissan-serena&from=${klLocal(offset, 10)}&to=${klLocal(offset + 2, 10)}`);
+    await page.goto(`/book?car=${await businessSerenaId()}&from=${klLocal(offset, 10)}&to=${klLocal(offset + 2, 10)}`);
     await expect(page.getByText('Mod ujian')).toBeVisible();
     await expect(page.getByTestId('pay-now')).toHaveText('RM700');
     await page.locator('#name').fill('Aina Binti Ali');

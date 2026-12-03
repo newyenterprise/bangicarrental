@@ -142,6 +142,8 @@ export type PublicVehicle = {
   host_first_name: string;
   cover_photo_path: string | null;
   sort_order: number;
+  /** True when the car's host is a resident rather than the business. */
+  is_community: boolean;
 };
 
 /** A row of the host_bookings view. The phone is only filled in once the booking is confirmed. */

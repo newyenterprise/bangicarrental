@@ -1,11 +1,12 @@
 import type { Metadata } from 'next';
 import Image from 'next/image';
 import Link from 'next/link';
+import { redirect } from 'next/navigation';
 import { DateSearch } from '@/components/DateSearch';
 import { getSessionUser } from '@/lib/auth';
 import { createServiceClient } from '@/lib/supabase/server';
 import { SiteHeader } from '@/components/SiteChrome';
-import { defaultPeriod, getPublicModels, getQuote, readPeriod } from '@/lib/catalogue';
+import { defaultPeriod, getPublicCar, getQuote, readPeriod } from '@/lib/catalogue';
 import { fmt } from '@/lib/i18n/config';
 import { getI18n } from '@/lib/i18n/server';
 import { formatRM } from '@/lib/money';
@@ -31,32 +32,39 @@ function Message({ title, body, children }: { title: string; body: string; child
 export default async function BookPage({ searchParams }: PageProps<'/book'>) {
   const params = await searchParams;
   const { locale, d } = await getI18n();
-  const [models, settings, launch] = await Promise.all([getPublicModels(), getSettings(), getLaunchStatus()]);
+  const carId = typeof params.car === 'string' ? params.car : '';
+  // Links from before cars were listed one by one (?model=) and requests with no car go to the car list.
+  if (!carId) redirect('/');
+  const [found, settings, launch] = await Promise.all([getPublicCar(carId), getSettings(), getLaunchStatus()]);
   const defaults = defaultPeriod(settings.lead_time_hours);
   const period = readPeriod(params);
-  const bookable = models.filter((m) => m.status === 'bookable');
-  const slug = typeof params.model === 'string' ? params.model : undefined;
-  const requested = slug ? models.find((m) => m.slug === slug) : undefined;
-  const model = requested ?? (slug ? undefined : bookable[0]);
+  const car = found?.car ?? null;
+  const communityClosed = !!car?.is_community && !settings.community_bookings_enabled;
 
-  const search = (
+  const search = car && (
     <DateSearch
       d={d}
-      pickupArea={settings.pickup_area}
+      pickupArea={car.area}
       from={period?.from ?? defaults.from}
       to={period?.to ?? defaults.to}
       min={defaults.min}
-      model={model?.status === 'bookable' ? model.slug : undefined}
+      car={car.id}
       className="mt-5"
     />
   );
 
   let body: React.ReactNode;
 
-  if (!model || model.status !== 'bookable') {
-    // Preview / hidden / unknown models can never reach a quote or a payment link.
+  if (!found || !car) {
+    // Cars that are not listed (or do not exist) can never reach a quote or a payment link.
     body = (
       <Message title={d.book.notBookableTitle} body={d.book.notBookableBody}>
+        <Link href="/#fleet" className="btn mt-5">{d.home.fleetTitle}</Link>
+      </Message>
+    );
+  } else if (communityClosed) {
+    body = (
+      <Message title={d.cars.communityOpeningSoon} body={d.cars.communityOpeningSoonBody}>
         <Link href="/#fleet" className="btn mt-5">{d.home.fleetTitle}</Link>
       </Message>
     );
@@ -70,7 +78,8 @@ export default async function BookPage({ searchParams }: PageProps<'/book'>) {
       </>
     );
   } else {
-    const result = await getQuote(model.id, period);
+    const user = await getSessionUser();
+    const result = await getQuote(car.id, period, user?.id ?? null);
     if (!result.ok) {
       const text = fmt((d.errors as Record<string, string>)[result.code] ?? d.errors.generic, {
         hours: settings.lead_time_hours,
@@ -85,17 +94,16 @@ export default async function BookPage({ searchParams }: PageProps<'/book'>) {
     } else if (!result.available) {
       body = (
         <>
-          <Message title={d.book.unavailableTitle} body={fmt(d.book.unavailableBody, { model: model.name })} />
+          <Message title={d.book.unavailableTitle} body={fmt(d.book.unavailableBody, { model: car.model_name })} />
           {search}
         </>
       );
     } else {
       const { quote } = result;
-      const user = await getSessionUser();
       const profile = user
         ? (await createServiceClient().from('profiles').select('full_name, phone').eq('id', user.id).maybeSingle()).data
         : null;
-      const returnTo = `/book?model=${model.slug}&from=${period.from}&to=${period.to}`;
+      const returnTo = `/book?car=${car.id}&from=${period.from}&to=${period.to}`;
       const deadline = new Date(period.start.getTime() - settings.verification_deadline_hours * 3600_000);
       const terms = localized(settings, 'cancellation_terms', locale);
       body = (
@@ -103,21 +111,29 @@ export default async function BookPage({ searchParams }: PageProps<'/book'>) {
           <div className="space-y-5">
             <section className="card" aria-labelledby="summary-title">
               <div className="flex items-center gap-4">
-                <Image src={model.image_url} alt="" width={160} height={90} unoptimized className="h-auto w-28 shrink-0 object-contain sm:w-36" />
+                <Image
+                  src={found.photos[0]}
+                  alt=""
+                  width={160}
+                  height={90}
+                  unoptimized
+                  className={car.cover_photo_path ? 'aspect-[16/10] w-28 shrink-0 rounded-xl object-cover sm:w-36' : 'h-auto w-28 shrink-0 object-contain sm:w-36'}
+                />
                 <div>
-                  <h1 id="summary-title" className="h-display text-2xl sm:text-3xl">{model.name}</h1>
+                  <h1 id="summary-title" className="h-display text-2xl sm:text-3xl">{car.model_name}</h1>
                   <p className="text-sm text-muted">
-                    {fmt(d.common.seats, { n: model.seats })} · {model.transmission === 'manual' ? d.common.manual : d.common.automatic}
+                    {fmt(d.common.seats, { n: car.seats })} · {car.transmission === 'manual' ? d.common.manual : d.common.automatic}
                   </p>
+                  <p className="text-sm text-muted">{fmt(d.cars.hostedBy, { host: car.host_first_name })}</p>
                 </div>
               </div>
               <dl className="mt-3">
                 <div className="row-line"><dt>{d.book.pickupAt}</dt><dd>{formatDateTime(period.start, locale)}</dd></div>
                 <div className="row-line"><dt>{d.book.returnAt}</dt><dd>{formatDateTime(period.end, locale)}</dd></div>
-                <div className="row-line"><dt>{d.book.pickupArea}</dt><dd>{settings.pickup_area}</dd></div>
+                <div className="row-line"><dt>{d.book.pickupArea}</dt><dd>{car.area}</dd></div>
               </dl>
               <p className="field-hint">{d.book.pickupAreaNote}</p>
-              <Link href={`/book?model=${model.slug}`} className="btn-plain -ml-2 mt-1 text-sm underline">{d.book.changeDates}</Link>
+              <Link href={`/book?car=${car.id}`} className="btn-plain -ml-2 mt-1 text-sm underline">{d.book.changeDates}</Link>
             </section>
 
             <section className="card" aria-labelledby="quote-title">
@@ -164,7 +180,7 @@ export default async function BookPage({ searchParams }: PageProps<'/book'>) {
               <h2 id="contact-title" className="text-xl font-bold tracking-tight">{d.book.contactTitle}</h2>
               <p className="mt-1 mb-4 text-sm text-muted">{d.book.contactIntro}</p>
               <CheckoutForm
-                modelId={model.id}
+                vehicleId={car.id}
                 from={period.from}
                 to={period.to}
                 amountLabel={formatRM(quote.rental_total_sen)}

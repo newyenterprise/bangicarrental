@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { klLocal, serviceClient, signOut, testEmail } from './helpers';
+import { businessSerenaId, klLocal, serviceClient, signOut, testEmail } from './helpers';
 
 /**
  * Sign-up from the booking page: name, phone, email and password, confirmed by
@@ -26,7 +26,8 @@ test.describe('sign-up before booking', () => {
     const from = klLocal(9, 10);
     const to = klLocal(11, 10);
 
-    await page.goto(`/book?model=nissan-serena&from=${from}&to=${to}`);
+    const carId = await businessSerenaId();
+    await page.goto(`/book?car=${carId}&from=${from}&to=${to}`);
     await page.getByTestId('account-required').getByRole('link', { name: 'Daftar akaun' }).click();
     await expect(page).toHaveURL(/\/sign-up\?next=/);
 
@@ -44,7 +45,7 @@ test.describe('sign-up before booking', () => {
     await page.locator('#code').fill(data.properties.email_otp);
     await page.getByRole('button', { name: 'Sahkan dan teruskan' }).click();
 
-    await page.waitForURL(/\/book\?model=nissan-serena/);
+    await page.waitForURL(new RegExp(`/book\\?car=${carId}`));
     await expect(page.getByTestId('account-email')).toHaveText(email);
     await expect(page.locator('#name')).toHaveValue('Aina Binti Ali');
     await expect(page.locator('#phone')).toHaveValue('012-345 6789');

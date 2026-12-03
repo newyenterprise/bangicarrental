@@ -168,15 +168,12 @@ describe('catalogue and pricing', () => {
   });
 });
 
-describe('per-model functions kept until the site switches over', () => {
-  it('still quotes and holds a car type through create_booking_hold', async () => {
-    const { rows } = await db.query<{ r: HoldResult }>(
-      'select public.create_booking_hold($1,$2,$3,$4,$5,$6,$7) as r',
-      [serena, at(400), at(401), 'Aina Test', 'old-hold@example.test', '0123456789', 'ms'],
+describe('per-model functions', () => {
+  it('are gone: the site books a specific car', async () => {
+    const left = await db.query(
+      "select proname from pg_proc where pronamespace = 'public'::regnamespace and proname in ('quote_rental', 'model_is_available', 'create_booking_hold')",
     );
-    const b = await one<{ vehicle_id: string; status: string }>('select vehicle_id, status from bookings where id = $1', [rows[0].r.booking_id]);
-    expect(b).toEqual({ vehicle_id: unit, status: 'pending_payment' });
-    await db.query('select public.release_booking_hold($1)', [rows[0].r.booking_id]);
+    expect(left.rows).toEqual([]);
   });
 });
 

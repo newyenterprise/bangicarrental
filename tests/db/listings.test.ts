@@ -99,12 +99,20 @@ describe('listings', () => {
     expect(Object.keys(r.rows[0] as object).sort()).toEqual(
       [
         'id', 'model_id', 'model_name', 'model_slug', 'seats', 'transmission', 'model_year', 'colour', 'description_ms',
-        'description_en', 'area', 'daily_rate_sen', 'deposit_sen', 'host_first_name', 'cover_photo_path', 'sort_order',
+        'description_en', 'area', 'daily_rate_sen', 'deposit_sen', 'host_first_name', 'cover_photo_path', 'sort_order', 'is_community',
       ].sort(),
     );
     expect(Object.keys(r.rows[0] as object)).not.toEqual(expect.arrayContaining(['registration_no', 'address', 'postcode', 'host_id']));
     await expect(asUser(db, null, () => db.query('select 1 from vehicles'))).rejects.toThrow(/permission denied/);
     await expect(asUser(db, null, () => db.query('select 1 from hosts'))).rejects.toThrow(/permission denied/);
+  });
+
+  it('marks a car as community unless the business owns it', async () => {
+    const r = await asUser(db, null, () => db.query('select id, is_community from public_vehicles order by is_community'));
+    expect(r.rows).toEqual([
+      { id: serenaUnit, is_community: false },
+      { id: listedCar, is_community: true },
+    ]);
   });
 
   it('shows the host first name and the first photo as the cover, and hides cars of hidden models', async () => {
@@ -207,10 +215,10 @@ describe('listings', () => {
     expect(none.rows).toEqual([]);
   });
 
-  it('gives a hold created through the existing booking function to the business host', async () => {
+  it('gives a hold on a business car to the business host', async () => {
     const { rows } = await db.query<{ r: { booking_id: string } }>(
-      'select public.create_booking_hold($1,$2,$3,$4,$5,$6,$7) as r',
-      [serena, at(15), at(16), 'Aina Test', 'hold@example.test', '0123456789', 'ms'],
+      'select public.create_vehicle_hold($1,$2,$3,$4,$5,$6,$7,$8) as r',
+      [serenaUnit, at(15), at(16), 'Aina Test', 'hold@example.test', '0123456789', 'ms', null],
     );
     const b = await one<{ host_id: string }>('select host_id from bookings where id = $1', [rows[0].r.booking_id]);
     expect(b.host_id).toBe(businessHost);
