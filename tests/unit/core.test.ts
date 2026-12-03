@@ -313,6 +313,42 @@ describe('emails', () => {
     expect(email.html).toContain('https://x.test/account/bank');
   });
 
+  describe('the refund issued email', () => {
+    const issued = (locale: 'ms' | 'en', data: Record<string, unknown>) =>
+      renderEmail('refund_issued', { booking: booking(), modelName: 'Nissan Serena', settings, locale, data: { amount_sen: 20000, reason: 'Dibatalkan', ...data }, appUrl: 'https://x.test' });
+
+    it.each([
+      ['ms', 'deposit', 'untuk deposit', 'kaedah bayaran asal'],
+      ['ms', 'service_fee', 'untuk caj perkhidmatan', 'kaedah bayaran asal'],
+      ['en', 'deposit', 'for the deposit', 'original payment method'],
+      ['en', 'rental', 'for the rental', 'original payment method'],
+    ] as const)('names what a card refund returned and the original payment method (%s, %s)', (locale, purpose, named, original) => {
+      const email = issued(locale, { purpose });
+      expect(email.text).toContain(named);
+      expect(email.text).toContain(original);
+      expect(email.text).not.toContain(locale === 'ms' ? 'pindahan bank' : 'bank transfer');
+      expect(email.text).not.toMatch(/\{\w+\}|undefined/);
+    });
+
+    it.each([
+      ['ms', 'deposit', 'untuk deposit', 'melalui pindahan bank ke akaun bank anda', 'Rujukan pindahan: TRF-<9>'],
+      ['ms', 'rental', 'untuk sewa', 'melalui pindahan bank ke akaun bank anda', 'Rujukan pindahan: TRF-<9>'],
+      ['en', 'service_fee', 'for the service fee', 'by bank transfer to your bank account', 'Transfer reference: TRF-<9>'],
+      ['en', 'deposit', 'for the deposit', 'by bank transfer to your bank account', 'Transfer reference: TRF-<9>'],
+    ] as const)('says a refund paid by bank transfer went to the renter’s bank account, with the reference (%s, %s)', (locale, purpose, named, paidBy, reference) => {
+      const email = issued(locale, { purpose, transfer_reference: 'TRF-<9>' });
+      expect(email.text).toContain(named);
+      expect(email.text).toContain(paidBy);
+      expect(email.text).toContain(reference);
+      expect(email.text).not.toContain(locale === 'ms' ? 'kaedah bayaran asal' : 'original payment method');
+      expect(email.html).toContain('TRF-&lt;9&gt;');
+    });
+
+    it('treats an old email with no purpose as a rental refund', () => {
+      expect(issued('en', {}).text).toContain('for the rental');
+    });
+  });
+
   it('tells the admin a refund is waiting for a bank transfer, with its amount, purpose and reason', () => {
     const email = renderEmail('admin_refund_pending', {
       booking: booking(), modelName: 'Nissan Serena', settings, locale: 'ms',

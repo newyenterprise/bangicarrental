@@ -27,8 +27,9 @@ export default async function AccountPage() {
         </Link>
         <h1 className="h-display mt-2 text-4xl">{d.password.title}</h1>
         <p className="mt-2 text-sm text-muted">{fmt(d.bookings.signedInAs, { email: user.email })}</p>
-        <p className="mt-1 mb-5">
+        <p className="mt-1 mb-5 flex flex-wrap gap-x-4">
           <Link href="/account/drivers" className="btn-plain -ml-2 text-sm underline">{d.bookings.myDrivers}</Link>
+          <Link href="/account/bank" className="btn-plain text-sm underline">{d.bank.link}</Link>
         </p>
         <section className="card" aria-labelledby="password-title">
           <h2 id="password-title" className="text-xl font-bold tracking-tight">

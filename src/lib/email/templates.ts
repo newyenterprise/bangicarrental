@@ -217,11 +217,16 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
       blocks.push({ button: [e.openDashboard, bookingUrl] });
       return done(fmt(e.cancelledSubject, { reference }), blocks);
     }
+    // A refund the admin paid by bank transfer names the transfer's reference; a card refund went back to the original payment method.
     case 'refund_issued': {
       const amount = typeof data.amount_sen === 'number' ? formatRM(data.amount_sen) : '';
-      const blocks: Block[] = [greeting, { p: fmt(e.refundBody, { amount }) }];
+      const purpose = e.refundPurpose[str('purpose') as keyof typeof e.refundPurpose] ?? e.refundPurpose.rental;
+      const transfer = str('transfer_reference');
+      const blocks: Block[] = [greeting, { p: fmt(transfer ? e.refundTransferBody : e.refundBody, { amount, purpose }) }];
       if (str('reason')) blocks.push({ p: e.refundReason }, { quote: str('reason') });
-      blocks.push({ rows: [[e.reference, reference]] }, { button: [e.openDashboard, bookingUrl] });
+      const rows: [string, string][] = [[e.reference, reference]];
+      if (transfer) rows.push([e.refundTransferRef, transfer]);
+      blocks.push({ rows }, { button: [e.openDashboard, bookingUrl] });
       return done(fmt(e.refundSubject, { reference }), blocks);
     }
     // Never the account number: the renter enters it on the site, and only the admin refund queue shows it.

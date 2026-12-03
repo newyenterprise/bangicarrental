@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { BookingLink, Empty, PageTitle, Section } from '@/components/admin/ui';
-import { HOST_STATUS, LISTING_STATUS, PAYMENT_STATUS, REQUEST_KIND } from '@/lib/admin/labels';
+import { HOST_STATUS, LISTING_STATUS, PAYMENT_STATUS, REFUND_PURPOSE, REQUEST_KIND } from '@/lib/admin/labels';
 import { requireAdmin } from '@/lib/auth';
 import { computeBookingState } from '@/lib/booking-state';
 import { listDriversForBookings } from '@/lib/drivers';
@@ -34,7 +34,7 @@ export default async function AdminTodayPage() {
     db.from('drivers').select('id, full_name, submitted_at').eq('status', 'submitted').order('submitted_at'),
     db.from('agreements').select('id, version, created_at, bookings!inner(id, reference, customer_name, starts_at, status)').eq('status', 'pending_signature').eq('bookings.status', 'confirmed').order('created_at'),
     db.from('bookings').select('id, reference, customer_name, payment_status, total_sen').in('payment_status', ['needs_attention', 'processing']).order('updated_at', { ascending: false }),
-    db.from('refunds').select('id, amount_sen, status, bookings!inner(id, reference, customer_name)').in('status', ['failed', 'pending']).order('created_at', { ascending: false }),
+    db.from('refunds').select('id, amount_sen, status, purpose, bookings!inner(id, reference, customer_name), payments!inner(provider)').in('status', ['failed', 'pending']).order('created_at', { ascending: false }),
     db.from('booking_requests').select('id, kind, created_at, bookings!inner(id, reference, customer_name)').eq('status', 'pending').order('created_at'),
     db.from('email_outbox').select('id', { count: 'exact', head: true }).eq('status', 'failed'),
     // A person who only uploaded a document has not applied yet: the application counts once the terms are accepted.
@@ -91,6 +91,13 @@ export default async function AdminTodayPage() {
   };
   const carLabel = (vehicle: { registration_no: string; vehicle_models?: Joined<{ name: string }> }) =>
     [one(vehicle.vehicle_models ?? null)?.name, vehicle.registration_no].filter(Boolean).join(' · ') || '-';
+
+  // A pending refund of a Billplz or cash payment waits for the admin's bank transfer (the refund queue); any
+  // other pending refund is a card refund Stripe is still processing.
+  type RefundRow = { id: string; amount_sen: number; status: string; purpose: string; bookings: Joined<Ref>; payments: Joined<{ provider: string }> };
+  const refundRows = (refundIssues.data ?? []) as unknown as RefundRow[];
+  const waitingTransfer = refundRows.filter((r) => r.status === 'pending' && one(r.payments)?.provider !== 'stripe');
+  const refundProblems = refundRows.filter((r) => !waitingTransfer.includes(r));
 
   const modeLabel = launch.paymentMode === 'live' ? 'LIVE' : launch.paymentMode === 'test' ? L('UJIAN', 'TEST') : L('Belum ditetapkan', 'Not configured');
   const failedCount = failedEmails.count ?? 0;
@@ -262,8 +269,28 @@ export default async function AdminTodayPage() {
         ))}
       </Section>
 
-      <Section id="payments" title={`${L('Bayaran perlu perhatian', 'Payments needing attention')} (${(attention.data?.length ?? 0) + (refundIssues.data?.length ?? 0)})`}>
-        {(attention.data ?? []).length + (refundIssues.data ?? []).length === 0 && <Empty>{L('Tiada isu bayaran.', 'No payment issues.')}</Empty>}
+      <Section
+        id="refunds"
+        title={`${L('Bayaran balik menunggu pindahan bank', 'Refunds waiting for a bank transfer')} (${waitingTransfer.length})`}
+        aside={<Link href="/admin/refunds" className="text-sm underline">{L('Buka senarai', 'Open the queue')}</Link>}
+      >
+        {waitingTransfer.length === 0 && <Empty>{L('Tiada bayaran balik menunggu.', 'No refunds waiting.')}</Empty>}
+        {waitingTransfer.map((row) => {
+          const booking = one(row.bookings);
+          return booking ? (
+            <BookingLink
+              key={row.id}
+              href={`/admin/refunds#refund-${row.id}`}
+              title={booking.customer_name}
+              meta={`${booking.reference} · ${formatRM(row.amount_sen)} · ${L(...(REFUND_PURPOSE[row.purpose] ?? REFUND_PURPOSE.rental))}`}
+              tags={<span className="tag tag-warn">{L('Menunggu pindahan bank', 'Waiting for transfer')}</span>}
+            />
+          ) : null;
+        })}
+      </Section>
+
+      <Section id="payments" title={`${L('Bayaran perlu perhatian', 'Payments needing attention')} (${(attention.data?.length ?? 0) + refundProblems.length})`}>
+        {(attention.data ?? []).length + refundProblems.length === 0 && <Empty>{L('Tiada isu bayaran.', 'No payment issues.')}</Empty>}
         {(attention.data ?? []).map((b) => (
           <BookingLink
             key={b.id}
@@ -273,8 +300,8 @@ export default async function AdminTodayPage() {
             tags={<span className={b.payment_status === 'needs_attention' ? 'tag tag-danger' : 'tag tag-warn'}>{L(...PAYMENT_STATUS[b.payment_status])}</span>}
           />
         ))}
-        {(refundIssues.data ?? []).map((row) => {
-          const booking = one(row.bookings as Joined<Ref>);
+        {refundProblems.map((row) => {
+          const booking = one(row.bookings);
           return booking ? (
             <BookingLink
               key={row.id}

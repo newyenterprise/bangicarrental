@@ -7,6 +7,7 @@ import { useL } from '@/lib/i18n/client';
 const ITEMS: { href: string; ms: string; en: string }[] = [
   { href: '/admin', ms: 'Hari ini', en: 'Today' },
   { href: '/admin/bookings', ms: 'Tempahan', en: 'Bookings' },
+  { href: '/admin/refunds', ms: 'Bayaran balik', en: 'Refunds' },
   { href: '/admin/calendar', ms: 'Kalendar', en: 'Calendar' },
   { href: '/admin/review', ms: 'Semakan', en: 'Review' },
   { href: '/admin/hosts', ms: 'Hos', en: 'Hosts' },

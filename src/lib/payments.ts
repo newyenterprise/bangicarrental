@@ -8,7 +8,7 @@ import { env, type PaymentProvider } from './env';
 import type { Locale } from './i18n/config';
 import { createServiceClient } from './supabase/server';
 import { formatDateTime } from './time';
-import type { Booking } from './types';
+import type { Booking, RefundPurpose } from './types';
 
 let stripeClient: Stripe | null = null;
 
@@ -402,13 +402,22 @@ async function applyStripeRefund(refund: Stripe.Refund): Promise<string | null> 
     // A failure throws, so the event is not recorded as handled and Stripe delivers it again.
     const { error: depositError } = await db.rpc('record_deposit_refund', { p_refund_id: row.id, p_actor: null });
     if (depositError) throw new Error('record_deposit_refund failed');
-    await notifyRefund(row.booking_id, row.id, row.amount_sen, row.reason);
+    await notifyRefund(row.booking_id, row.id, row.amount_sen, row.reason, { purpose: row.purpose });
   }
   return row.booking_id;
 }
 
-/** Tells the renter a refund reached them. Queued once per refund. */
-export async function notifyRefund(bookingId: string, refundId: string, amountSen: number, reason: string): Promise<void> {
+/**
+ * Tells the renter a refund reached them, naming what it returned. A refund paid by bank transfer carries
+ * the transfer's reference (never the renter's account number). Queued once per refund.
+ */
+export async function notifyRefund(
+  bookingId: string,
+  refundId: string,
+  amountSen: number,
+  reason: string,
+  returned: { purpose: RefundPurpose; transferReference?: string | null },
+): Promise<void> {
   const { data: booking } = await createServiceClient().from('bookings').select('customer_email, locale').eq('id', bookingId).maybeSingle();
   if (!booking) return;
   await enqueueEmail({
@@ -417,6 +426,6 @@ export async function notifyRefund(bookingId: string, refundId: string, amountSe
     locale: booking.locale,
     template: 'refund_issued',
     bookingId,
-    data: { amount_sen: amountSen, reason },
+    data: { amount_sen: amountSen, reason, purpose: returned.purpose, ...(returned.transferReference ? { transfer_reference: returned.transferReference } : {}) },
   });
 }

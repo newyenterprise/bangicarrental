@@ -98,7 +98,7 @@ export async function issueRefund(input: {
         // The refund itself went through; Stripe's refund webhook records the returned deposit again later.
         if (depositError) console.error('[refunds] returned deposit not recorded', request.refund_id, depositError.code);
       }
-      await notifyRefund(input.bookingId, request.refund_id, input.amountSen, input.reason);
+      await notifyRefund(input.bookingId, request.refund_id, input.amountSen, input.reason, { purpose: input.purpose });
     }
     return { ok: true, duplicate: false, status };
   } catch (err) {

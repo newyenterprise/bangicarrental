@@ -112,6 +112,8 @@ describe('issueRefund', () => {
     expect(state.stripeArgs).toMatchObject({ payment_intent: 'pi_1', amount: 20000, metadata: { refund_row_id: 'r1', purpose: 'deposit' } });
     expect(calls.find((c) => c.op === 'rpc' && c.table === 'record_deposit_refund')?.payload).toEqual({ p_refund_id: 'r1', p_actor: 'admin-1' });
     expect(templates()).toEqual(['refund_issued']);
+    // The email names what was returned, and has no transfer reference: it went back to the original payment method.
+    expect((enqueueEmail.mock.calls[0][0] as { data: Record<string, unknown> }).data).toEqual({ amount_sen: 20000, reason: input.reason, purpose: 'deposit' });
   });
 
   it('records no returned deposit for a Stripe rental refund, nor while Stripe is still processing a deposit refund', async () => {

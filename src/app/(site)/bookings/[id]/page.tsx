@@ -83,6 +83,14 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
     agreement = await getCurrentAgreement(id);
     state = computeBookingState({ booking, drivers, documents, agreement });
   }
+  // A refund of a Billplz or cash payment waits for the owner's bank transfer; the renter is asked for bank details if none are saved.
+  const waitingForTransfer = refunds.filter((r) => {
+    const provider = payments.find((p) => p.id === r.payment_id)?.provider;
+    return r.status === 'pending' && !!provider && provider !== 'stripe';
+  });
+  const hasBankDetails = waitingForTransfer.length
+    ? !!(await supabase.from('renter_bank_details').select('user_id').eq('user_id', user.id).maybeSingle()).data
+    : true;
   const copy = nextCopy(d, state.next);
   const base = `/bookings/${id}`;
   const ctaHref =
@@ -160,6 +168,18 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
           )}
         </section>
 
+        {waitingForTransfer.map((r) => (
+          <section key={r.id} className="notice notice-warn" role="status" data-testid="refund-waiting">
+            <p className="font-semibold">{fmt(d.bank.refundWaiting, { amount: formatRM(r.amount_sen) })}</p>
+            {!hasBankDetails && (
+              <p className="mt-1 text-sm">
+                {d.bank.refundNeedsDetails}{' '}
+                <Link href="/account/bank" className="font-semibold underline" data-testid="refund-add-bank">{d.bank.refundAddDetails}</Link>
+              </p>
+            )}
+          </section>
+        ))}
+
         {booking.status === 'confirmed' && (
           <section className="card" aria-labelledby="progress-title">
             <h2 id="progress-title" className="text-lg font-bold">{d.bookings.progress}</h2>
@@ -223,7 +243,7 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
                 <dd data-testid="total-amount"><strong>{formatRM(booking.total_sen)}</strong></dd>
               </div>
             )}
-            {refunds.map((r) => (
+            {refunds.filter((r) => !waitingForTransfer.includes(r)).map((r) => (
               <div key={r.id} className="row-line last:border-b-0">
                 <dt className="text-sm">
                   {fmt(r.status === 'succeeded' ? d.request.refundDone : r.status === 'failed' ? d.request.refundFailed : d.request.refundPending, { amount: formatRM(r.amount_sen) })}
