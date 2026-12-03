@@ -270,10 +270,11 @@ test.describe('renter and admin journey', () => {
     await expect(admin.locator('#status').getByText('Sedia untuk diambil')).toBeVisible();
     const deposit = admin.locator('#deposit');
     expect((await db.from('bookings').select('deposit_status').eq('id', bookingId).single()).data?.deposit_status).toBe('collected');
-    // Nothing to collect in person: the form does not offer "collected" for a deposit paid online.
+    // Nothing to collect or hand back in person: a deposit paid online goes back by refund, so only a deduction is recorded.
     await deposit.locator('summary').click();
     await expect(deposit.getByLabel('Jenis').locator('option[value="collected"]')).toHaveCount(0);
-    await expect(deposit.getByLabel('Jenis').locator('option[value="returned"]')).toHaveCount(1);
+    await expect(deposit.getByLabel('Jenis').locator('option[value="returned"]')).toHaveCount(0);
+    await expect(deposit.getByLabel('Jenis').locator('option[value="deduction"]')).toHaveCount(1);
     await expect(admin.getByText('Kutip deposit')).toHaveCount(0);
 
     // Each handover is two steps: save the readings, add at least four photos, then confirm.
@@ -302,8 +303,17 @@ test.describe('renter and admin journey', () => {
     await handOver('return', '45630', 'Simpan bacaan pulang', 'Sahkan pemulangan');
     await expect.poll(rentalStatus).toBe('returned');
 
-    // Returning the online deposit to the renter is built in a later task: here it stays held.
+    // The online deposit stays held until its release time, 48 hours after the return. The rental status moves
+    // a moment before the release time is written, in the same confirmation.
+    const releaseRow = async () => (await db.from('bookings').select('deposit_release_at, deposit_hold').eq('id', bookingId).single()).data;
+    await expect.poll(async () => (await releaseRow())?.deposit_release_at ?? null).not.toBeNull();
+    const release = await releaseRow();
+    expect(release!.deposit_hold).toBe(false);
+    const hoursAway = (Date.parse(release!.deposit_release_at as string) - Date.now()) / 3600_000;
+    expect(hoursAway).toBeGreaterThan(47);
+    expect(hoursAway).toBeLessThanOrEqual(48);
     await admin.goto(adminUrl);
+    await expect(admin.getByTestId('deposit-release')).toContainText('Dijadualkan');
     await expect(admin.locator('#payment')).toContainText('RM1,235');
     await expectNoHorizontalOverflow(admin, 'admin booking (ms)');
     await setLanguage(admin, 'en');

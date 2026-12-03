@@ -138,7 +138,7 @@ begin
   returning id into v_refund_id;
 
   insert into public.audit_log (actor_id, actor_role, action, booking_id, entity_type, entity_id, metadata)
-  values (p_actor, 'admin', 'refund.requested', p_booking_id, 'refund', v_refund_id::text,
+  values (p_actor, case when p_actor is null then 'system' else 'admin' end, 'refund.requested', p_booking_id, 'refund', v_refund_id::text,
           jsonb_build_object('amount_sen', p_amount_sen, 'purpose', p_purpose, 'reason', trim(p_reason)));
 
   return jsonb_build_object('refund_id', v_refund_id, 'duplicate', false, 'status', 'pending',

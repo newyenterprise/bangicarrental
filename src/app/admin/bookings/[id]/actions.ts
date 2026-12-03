@@ -7,11 +7,12 @@ import { GENERIC_ERROR, INVALID_INPUT, dbError, echo, str, type FormState, type 
 import { ensureAgreementCurrent } from '@/lib/agreements';
 import { audit } from '@/lib/audit';
 import { assertAdmin, type SessionUser } from '@/lib/auth';
+import { releaseDeposit } from '@/lib/deposit';
 import { enqueueEmail } from '@/lib/email/outbox';
 import { confirmHandover, readingsFromForm, saveHandoverReadings } from '@/lib/handover';
 import { isHandoverKind } from '@/lib/handover-rules';
 import { formatRM, parseRM } from '@/lib/money';
-import { isRefundPurpose, issueRefund } from '@/lib/refunds';
+import { isRefundPurpose, issueRefund, refundable } from '@/lib/refunds';
 import { createServiceClient } from '@/lib/supabase/server';
 import { formatDateTime, parseKlLocal } from '@/lib/time';
 
@@ -119,7 +120,11 @@ export async function cashPaymentAction(_prev: FormState, form: FormData): Promi
   return { ok: [`Bayaran tunai ${formatRM(amount)} direkodkan.`, `Cash payment of ${formatRM(amount)} recorded.`] };
 }
 
-/** Security deposit ledger entry: collected, deduction (with reason) or returned. */
+/**
+ * Security deposit ledger entry: collected, deduction (with reason) or returned. A deposit paid online was
+ * collected by the payment and goes back by refund, so for it only a deduction is recorded here, and never
+ * more than is left of it.
+ */
 export async function depositAction(_prev: FormState, form: FormData): Promise<FormState> {
   const actor = await admin();
   if (!actor) return { error: FORBIDDEN };
@@ -133,7 +138,26 @@ export async function depositAction(_prev: FormState, form: FormData): Promise<F
   if (!amount || amount <= 0) return { error: ['Masukkan jumlah dalam RM.', 'Enter an amount in RM.'], values };
   if (kind === 'deduction' && reason.length < 3) return { error: ['Potongan memerlukan sebab.', 'A deduction needs a reason.'], values };
 
-  const { data, error } = await createServiceClient().rpc('record_deposit_transaction', {
+  const db = createServiceClient();
+  const [bookingRead, refundsRead, depositsRead] = await Promise.all([
+    db.from('bookings').select('rental_total_sen, service_fee_sen, deposit_sen, deposit_online').eq('id', id).maybeSingle(),
+    db.from('refunds').select('purpose, amount_sen, status').eq('booking_id', id),
+    db.from('deposit_transactions').select('kind, amount_sen, idempotency_key').eq('booking_id', id),
+  ]);
+  if (bookingRead.error || refundsRead.error || depositsRead.error) return { error: GENERIC_ERROR, values };
+  if (!bookingRead.data) return { error: INVALID_INPUT, values };
+  if (bookingRead.data.deposit_online) {
+    if (kind !== 'deduction') {
+      return { error: ['Deposit ini dibayar online: ia dipulangkan melalui bayaran balik. Rekodkan potongan sahaja di sini.', 'This deposit was paid online: it goes back by refund. Only record a deduction here.'], values };
+    }
+    // A refund of the deposit that is still pending counts too, so the deposit is never given out twice.
+    const left = refundable(bookingRead.data, refundsRead.data ?? [], depositsRead.data ?? []).deposit;
+    if (amount > left) {
+      return { error: [`Potongan melebihi baki deposit (${formatRM(left)}).`, `The deduction is more than is left of the deposit (${formatRM(left)}).`], values };
+    }
+  }
+
+  const { data, error } = await db.rpc('record_deposit_transaction', {
     p_booking_id: id,
     p_kind: kind,
     p_amount_sen: amount,
@@ -146,6 +170,100 @@ export async function depositAction(_prev: FormState, form: FormData): Promise<F
   if (error) return { error: dbError(error), values };
   if (data === 'duplicate') return { warn: ['Transaksi ini sudah direkodkan.', 'This entry was already recorded.'] };
   return { ok: [`Direkodkan: ${formatRM(amount)}.`, `Recorded: ${formatRM(amount)}.`] };
+}
+
+/** Reads the booking for the hold and release actions: only a deposit paid online and still held is changed by them. */
+async function heldOnlineDeposit(id: string) {
+  const { data, error } = await createServiceClient().from('bookings').select('deposit_online, deposit_status, rental_status, deposit_hold').eq('id', id).maybeSingle();
+  if (error) return { error: dbError(error) };
+  if (!data) return { error: INVALID_INPUT };
+  if (!data.deposit_online || data.deposit_status !== 'collected') {
+    return { error: ['Tiada deposit dibayar online yang masih dipegang untuk tempahan ini.', 'This booking has no deposit paid online that is still held.'] as Msg };
+  }
+  return { booking: data };
+}
+
+/**
+ * Holds an online deposit back (for example while damage is checked), with a reason. The release time is kept
+ * as it is: the scheduled task skips a held deposit, and releasing it later does not depend on that time.
+ */
+export async function holdDepositAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const actor = await admin();
+  if (!actor) return { error: FORBIDDEN };
+  const values = echo(form);
+  const id = bookingId(form);
+  const reason = str(form, 'reason').slice(0, 2000);
+  if (!id) return { error: INVALID_INPUT, values };
+  if (reason.length < 3) return { error: ['Nyatakan sebab deposit ditahan.', 'Give the reason for holding the deposit.'], values };
+  const checked = await heldOnlineDeposit(id);
+  if (checked.error) return { error: checked.error, values };
+
+  const { data: held, error } = await createServiceClient()
+    .from('bookings')
+    .update({ deposit_hold: true, deposit_hold_reason: reason, updated_at: new Date().toISOString() })
+    .eq('id', id)
+    .eq('deposit_online', true)
+    .eq('deposit_status', 'collected')
+    .select('id');
+  if (error) return { error: dbError(error), values };
+  if (!held?.length) return { warn: ['Deposit ini sudah diselesaikan.', 'This deposit was already settled.'] };
+  await audit({ actor, action: 'deposit.held', bookingId: id, entityType: 'booking', entityId: id, metadata: { by: 'admin' } });
+  refresh(id);
+  revalidatePath(`/bookings/${id}`);
+  return { ok: ['Deposit ditahan. Ia tidak akan dipulangkan sehingga anda melepaskannya.', 'Deposit held. It will not be returned until you release it.'] };
+}
+
+/**
+ * Releases an online deposit after the car is back: clears the hold and returns what is left now, through the
+ * same path (and the same idempotency key) as the scheduled task. The release time is set to now first, so a
+ * refund that fails here is tried again by the scheduled task.
+ */
+export async function releaseDepositAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const actor = await admin();
+  if (!actor) return { error: FORBIDDEN };
+  const id = bookingId(form);
+  if (!id) return { error: INVALID_INPUT };
+  const checked = await heldOnlineDeposit(id);
+  if (checked.error) return { error: checked.error };
+  if (checked.booking.rental_status !== 'returned') {
+    return { error: ['Kereta belum dipulangkan.', 'The car has not been returned yet.'] };
+  }
+
+  const { error } = await createServiceClient()
+    .from('bookings')
+    .update({ deposit_hold: false, deposit_hold_reason: null, deposit_release_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+    .eq('id', id)
+    .eq('deposit_status', 'collected');
+  if (error) return { error: dbError(error) };
+  await audit({ actor, action: 'deposit.hold_released', bookingId: id, entityType: 'booking', entityId: id, metadata: { was_held: checked.booking.deposit_hold } });
+
+  const outcome = await releaseDeposit(id, actor);
+  refresh(id);
+  revalidatePath(`/bookings/${id}`);
+  revalidatePath('/admin');
+  revalidatePath('/admin/refunds');
+  switch (outcome.kind) {
+    case 'card':
+      return { ok: [`Deposit ${formatRM(outcome.amountSen)} dipulangkan ke kad penyewa.`, `Deposit of ${formatRM(outcome.amountSen)} returned to the renter's card.`] };
+    case 'transfer':
+      return {
+        ok: [
+          `Deposit ${formatRM(outcome.amountSen)} menunggu dalam baris bayaran balik untuk pindahan bank. Buat pindahan kepada penyewa, kemudian rekodkan rujukannya.`,
+          `Deposit of ${formatRM(outcome.amountSen)} is waiting in the refund queue for a bank transfer. Make the transfer to the renter, then record its reference.`,
+        ],
+      };
+    case 'already':
+      return { warn: ['Pemulangan deposit ini sudah dimulakan. Tiada bayaran balik kedua dibuat.', 'Returning this deposit was already started. No second refund was made.'] };
+    case 'nothing_left':
+      return { ok: ['Tiada baki deposit untuk dipulangkan.', 'Nothing is left of the deposit to return.'] };
+    case 'failed':
+      return {
+        error: [
+          `Deposit tidak dapat dipulangkan (${outcome.code}). Sistem akan mencuba lagi; jika ia terus gagal, guna borang Bayaran balik.`,
+          `The deposit could not be returned (${outcome.code}). It will be tried again; if it keeps failing, use the Refund form.`,
+        ],
+      };
+  }
 }
 
 /** Pickup or return readings (odometer, fuel, notes, a return's problem). Does not change the rental status. */

@@ -375,6 +375,85 @@ describe('refund purposes', () => {
   });
 });
 
+describe('returning the deposit', () => {
+  let admin: string;
+  const payByBillplz = async (bookingId: string) => {
+    const bill = `bill_${bookingId}`;
+    const { total_sen } = await one<{ total_sen: number }>('select total_sen from bookings where id = $1', [bookingId]);
+    await db.query("insert into payments (booking_id, provider, checkout_session_id, amount_sen, status) values ($1, 'billplz', $2, $3, 'open')", [bookingId, bill, total_sen]);
+    expect((await one<{ r: string }>('select public.record_payment_success($1,$2,$3,$4) as r', [bookingId, bill, bill, total_sen])).r).toBe('paid');
+  };
+  const refund = async (bookingId: string, amount: number, actor: string | null = admin) =>
+    (
+      await one<{ r: { refund_id: string } }>("select public.request_booking_refund($1, 'deposit', $2, 'Deposit returned', $3, $4) as r", [
+        bookingId, amount, `key-${crypto.randomUUID()}`, actor,
+      ])
+    ).r.refund_id;
+  const deduct = (bookingId: string, amount: number) =>
+    db.query("select public.record_deposit_transaction($1, 'deduction', $2, null, 'Scratch on the door', $3, $4)", [bookingId, amount, `deduct-${crypto.randomUUID()}`, admin]);
+  const settle = async (bookingId: string) => (await one<{ r: string }>('select public.settle_used_deposit($1, null) as r', [bookingId])).r;
+  // A booking of the listed car (deposit 20000, paid online through Billplz) on days `day`..`day + 1`.
+  const paidBooking = async (day: number) => {
+    const b = (await hold(listedCar, at(day), at(day + 1), `release-${day}@example.test`)).booking_id;
+    await payByBillplz(b);
+    return b;
+  };
+
+  beforeAll(async () => {
+    admin = await createUser(db, 'release-admin@example.test', true);
+  });
+
+  it('adds the release columns with nothing scheduled and nothing held', async () => {
+    const b = await paidBooking(40);
+    expect(await one('select deposit_release_at, deposit_hold, deposit_hold_reason from bookings where id = $1', [b])).toEqual({
+      deposit_release_at: null,
+      deposit_hold: false,
+      deposit_hold_reason: null,
+    });
+  });
+
+  it('lowers the deposit refund cap by a deduction', async () => {
+    const b = await paidBooking(42);
+    await deduct(b, 12000);
+    await expect(refund(b, 8001)).rejects.toThrow(/EXCEEDS_PAID/);
+    await refund(b, 8000);
+  });
+
+  it('settles a deposit with nothing left once no refund of it is pending, and says why otherwise', async () => {
+    const b = await paidBooking(44);
+    await deduct(b, 12000);
+    expect(await settle(b)).toBe('left');
+    const pending = await refund(b, 8000);
+    expect(await settle(b)).toBe('pending');
+    // The refund went through at Stripe, but its returned deposit was never recorded.
+    await db.query("update refunds set status = 'succeeded' where id = $1", [pending]);
+    expect(await settle(b)).toBe('settled');
+    expect(await one('select deposit_status from bookings where id = $1', [b])).toEqual({ deposit_status: 'settled' });
+    expect(await one("select actor_id, actor_role from audit_log where booking_id = $1 and action = 'deposit.settled'", [b])).toEqual({
+      actor_id: null,
+      actor_role: 'system',
+    });
+    expect(await settle(b)).toBe('skipped');
+  });
+
+  it('names the system, not an admin, as the one who asked for a refund with no actor', async () => {
+    const b = await paidBooking(46);
+    const bySystem = await refund(b, 5000, null);
+    const byAdmin = await refund(b, 5000);
+    const roles = await db.query<{ entity_id: string; actor_role: string }>("select entity_id, actor_role from audit_log where action = 'refund.requested' and booking_id = $1", [b]);
+    expect(Object.fromEntries(roles.rows.map((r) => [r.entity_id, r.actor_role]))).toEqual({ [bySystem]: 'system', [byAdmin]: 'admin' });
+  });
+
+  it('keeps settling a deposit to the server', async () => {
+    const p = await one(
+      `select has_function_privilege('anon', $1, 'execute') as anon, has_function_privilege('authenticated', $1, 'execute') as authed,
+              has_function_privilege('service_role', $1, 'execute') as service`,
+      ['public.settle_used_deposit(uuid, uuid)'],
+    );
+    expect(p).toEqual({ anon: false, authed: false, service: true });
+  });
+});
+
 describe('fees backfill', () => {
   it('gives every existing booking its rental as the total and as the host\'s earnings, and nothing else', async () => {
     const BEFORE = '20261204000100';

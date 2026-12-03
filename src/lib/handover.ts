@@ -5,6 +5,7 @@ import { dbError, type FormState, type Msg } from './admin/form';
 import { audit } from './audit';
 import { getSessionUser, type SessionUser } from './auth';
 import { isPaid } from './booking-state';
+import { scheduleDepositRelease } from './deposit';
 import { enqueueEmail } from './email/outbox';
 import {
   MIN_HANDOVER_PHOTOS,
@@ -94,6 +95,18 @@ function refresh(bookingId: string): void {
   revalidatePath(`/bookings/${bookingId}`);
 }
 
+/**
+ * Starts the clock on an online deposit once the car is back, or holds it when the return had a problem.
+ * Best effort: the return stands either way, and the admin can still release or hold the deposit by hand.
+ */
+async function afterReturn(bookingId: string, problem: boolean): Promise<void> {
+  try {
+    await scheduleDepositRelease(bookingId, problem);
+  } catch (err) {
+    console.error('[handover] deposit release not scheduled', bookingId, err instanceof Error ? err.message : 'error');
+  }
+}
+
 async function queueReturnProblem(bookingId: string, note: string): Promise<void> {
   await enqueueEmail({
     dedupeKey: `return_problem:${bookingId}`,
@@ -154,8 +167,12 @@ export async function saveHandoverReadings(
     const { error } = await db.from('handovers').update(record).eq('id', existing.id);
     if (error) return { error: dbError(error) };
     await audit({ actor: actor.user, action: `handover.${kind}_updated`, bookingId, entityType: 'handover', entityId: existing.id, metadata });
-    // A problem marked after the return was confirmed still reaches the admin (once).
-    if (problem && existing.completed_at) await queueReturnProblem(bookingId, problemNote);
+    // A problem marked after the return was confirmed still reaches the admin (once). Newly marked, it also holds
+    // the deposit; a later correction of the same record does not hold again a deposit the admin has released.
+    if (problem && existing.completed_at) {
+      await queueReturnProblem(bookingId, problemNote);
+      if (!existing.problem) await afterReturn(bookingId, true);
+    }
     refresh(bookingId);
     return { ok: ['Bacaan dikemas kini.', 'Readings updated.'] };
   }
@@ -187,7 +204,8 @@ export async function saveHandoverReadings(
 /**
  * Confirms a recorded pickup or return: needs at least four photos on the record. A pickup also needs the
  * booking ready (paid, drivers ready, agreement signed) and the car's road tax and insurance not expired today
- * (Kuala Lumpur). Sets completed_at and moves the rental status. A return with a problem tells the admin.
+ * (Kuala Lumpur). Sets completed_at and moves the rental status. A return with a problem tells the admin and
+ * holds a deposit paid online; a return without one schedules that deposit's release.
  */
 export async function confirmHandover(input: { bookingId: string; kind: HandoverKind }, actor: HandoverActor): Promise<FormState> {
   const { bookingId, kind } = input;
@@ -250,7 +268,10 @@ export async function confirmHandover(input: { bookingId: string; kind: Handover
     entityId: record.id,
     metadata: { mileage_km: record.mileage_km, fuel_eighths: record.fuel_eighths, photos: count, problem: record.problem, by: actor.role },
   });
-  if (kind === 'return' && record.problem) await queueReturnProblem(bookingId, record.problem_note);
+  if (kind === 'return') {
+    if (record.problem) await queueReturnProblem(bookingId, record.problem_note);
+    await afterReturn(bookingId, record.problem);
+  }
   refresh(bookingId);
   if (kind === 'pickup') return { ok: ['Pengambilan disahkan. Kereta kini sedang disewa.', 'Pickup confirmed. The car is now on rental.'] };
   return record.problem

@@ -2,11 +2,15 @@ import { expect, test, type Browser, type Page } from '@playwright/test';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { RUN, businessSerenaId, expectNoHorizontalOverflow, serviceClient, setLanguage, signIn, testEmail } from './helpers';
 
+const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xd9]);
+const photo = (name: string) => ({ name, mimeType: 'image/jpeg', buffer: JPEG });
+
 /**
  * A refund of a Billplz payment is a bank transfer the admin makes. The admin asks for a deposit refund,
  * which waits; the renter is asked for bank details and adds them; the admin sees them in the refund queue,
  * records the transfer's reference, and the renter is told. Then a refund on a guest booking, which has no
- * account to hold bank details, can still be marked paid.
+ * account to hold bank details, can still be marked paid. Then the deposit going back after the car is
+ * returned: by itself after the waiting time, or held when the return had a problem until the admin releases it.
  *
  * The Billplz payment is simulated by the database function the Billplz callback calls. All records use
  * *@example.test and are removed afterwards (scripts/cleanup-test-data.mjs removes them too).
@@ -67,6 +71,10 @@ test.describe('refunds by bank transfer', () => {
 
   test.afterAll(async () => {
     if (!db) return;
+    if (bookingIds.length) {
+      const { data: photos } = await db.from('handover_photos').select('storage_path').in('booking_id', bookingIds);
+      if (photos?.length) await db.storage.from('handover-photos').remove(photos.map((p) => p.storage_path as string));
+    }
     // Refunds, payments and the deposit ledger go with their booking; bank details go with the account.
     if (bookingIds.length) await db.from('bookings').delete().in('id', bookingIds);
     await db.from('email_outbox').delete().in('to_email', emails);
@@ -256,5 +264,139 @@ test.describe('refunds by bank transfer', () => {
     expect(guestMail).toEqual([{ to_email: guestEmail, data: { amount_sen: 20000, reason: 'Tempahan dibatalkan', purpose: 'rental', transfer_reference: 'TRF-GUEST' } }]);
     // A rental refund is part of the payment: the booking is partly refunded.
     expect((await db.from('bookings').select('payment_status, refunded_sen').eq('id', bookingId).single()).data).toEqual({ payment_status: 'partially_refunded', refunded_sen: 20000 });
+  });
+
+  test('a return with no problem releases the deposit after the waiting time; a return with a problem holds it until the admin releases it, less a deduction', async ({ browser, request }, testInfo) => {
+    test.setTimeout(240_000);
+    const tag = testInfo.project.name;
+    const renterMail = testEmail(`release-renter-${tag}`);
+    const adminMail = testEmail(`release-admin-${tag}`);
+    emails.push(renterMail, adminMail);
+    const { page: renter, id: renterUser } = await newPage(browser, renterMail);
+    const { page: admin, id: adminUser } = await newPage(browser, adminMail);
+    await db.from('profiles').update({ role: 'admin' }).eq('id', adminUser);
+
+    // The scheduled task, as Coolify calls it every minute.
+    const tick = async () => {
+      const response = await request.post('/api/cron/tick', { headers: { authorization: `Bearer ${process.env.CRON_SECRET}` } });
+      expect(response.status()).toBe(200);
+      return (await response.json()) as { deposits: number };
+    };
+    const booking = async (id: string) =>
+      (await db.from('bookings').select('rental_status, deposit_status, deposit_release_at, deposit_hold, deposit_hold_reason').eq('id', id).single()).data!;
+    const depositRefunds = async (id: string) =>
+      (await db.from('refunds').select('amount_sen, status, idempotency_key').eq('booking_id', id).eq('purpose', 'deposit')).data ?? [];
+    // The pickup is arranged directly; the return goes through the admin's page: readings, four photos, confirm.
+    const returnCar = async (id: string, problem?: string) => {
+      const { error } = await db.from('handovers').insert({ booking_id: id, kind: 'pickup', mileage_km: 1000, fuel_eighths: 8, recorded_by: adminUser, completed_at: new Date().toISOString() });
+      expect(error).toBeNull();
+      await db.from('bookings').update({ rental_status: 'picked_up' }).eq('id', id);
+      await admin.goto(`/admin/bookings/${id}`);
+      const section = admin.locator('#handover-return');
+      await section.getByLabel('Odometer (km)').fill('1250');
+      if (problem) {
+        await section.getByLabel('Ada masalah', { exact: false }).check();
+        await section.getByLabel('Terangkan masalah').fill(problem);
+      }
+      await section.getByRole('button', { name: 'Simpan bacaan pulang' }).click();
+      await expect(admin.getByTestId('handover-return-status')).toContainText('Belum disahkan');
+      await section.locator('input[type="file"]').setInputFiles([1, 2, 3, 4].map((n) => photo(`return-${n}.jpg`)));
+      await expect(admin.getByTestId('handover-return-photo')).toHaveCount(4);
+      await section.getByRole('button', { name: 'Sahkan pemulangan' }).click();
+      await admin.getByRole('button', { name: 'Ya, teruskan' }).click();
+      // The refreshed page comes back with the action's answer, once the deposit's release or hold is set too.
+      await expect(admin.getByTestId('handover-return-status')).toContainText('Disahkan');
+      expect((await booking(id)).rental_status).toBe('returned');
+    };
+
+    const { data: settings } = await db.from('app_settings').select('deposit_release_hours').eq('id', 1).single();
+    await db.from('app_settings').update({ deposit_release_hours: 0 }).eq('id', 1);
+    try {
+      // --- No problem: the deposit is due back at once (0 hours), and the scheduled task returns it ---
+      const calm = await billplzBooking(15, renterMail, renterUser);
+      await returnCar(calm.id);
+      const scheduled = await booking(calm.id);
+      expect(scheduled).toMatchObject({ deposit_status: 'collected', deposit_hold: false });
+      expect(Date.parse(scheduled.deposit_release_at as string)).toBeLessThanOrEqual(Date.now());
+      await renter.goto(`/bookings/${calm.id}`);
+      await expect(renter.getByTestId('deposit-release')).toContainText('RM500 akan dipulangkan kepada anda pada');
+
+      expect((await tick()).deposits).toBeGreaterThanOrEqual(1);
+      // A Billplz payment: the deposit waits in the refund queue for the admin's bank transfer.
+      expect(await depositRefunds(calm.id)).toEqual([{ amount_sen: 50000, status: 'pending', idempotency_key: `deposit-release:${calm.id}` }]);
+      expect((await booking(calm.id)).deposit_release_at).toBeNull();
+      const { data: calmAudit } = await db.from('audit_log').select('action, actor_role').eq('booking_id', calm.id).in('action', ['refund.requested', 'deposit.released', 'deposit.release_scheduled']);
+      expect(calmAudit).toEqual(
+        expect.arrayContaining([
+          { action: 'deposit.release_scheduled', actor_role: 'system' },
+          { action: 'refund.requested', actor_role: 'system' },
+          { action: 'deposit.released', actor_role: 'system' },
+        ]),
+      );
+      await renter.goto(`/bookings/${calm.id}`);
+      await expect(renter.getByTestId('refund-waiting')).toContainText('RM500');
+      await expect(renter.getByTestId('deposit-release')).toHaveCount(0);
+      // The next run finds nothing more to do for it: no second refund.
+      await tick();
+      expect(await depositRefunds(calm.id)).toHaveLength(1);
+
+      // --- A problem at the return: the deposit is held, and the scheduled task leaves it alone ---
+      const note = `Calar pada pintu belakang ${RUN}`;
+      const dented = await billplzBooking(20, renterMail, renterUser);
+      await returnCar(dented.id, note);
+      expect(await booking(dented.id)).toMatchObject({ deposit_status: 'collected', deposit_hold: true, deposit_hold_reason: note, deposit_release_at: null });
+      await tick();
+      expect(await depositRefunds(dented.id)).toEqual([]);
+
+      // The renter is told it is held while the problem is checked, never the note itself.
+      await renter.goto(`/bookings/${dented.id}`);
+      await expect(renter.getByTestId('deposit-release')).toContainText('Ditahan sementara masalah');
+      expect(await renter.content()).not.toContain(note);
+      await setLanguage(renter, 'en');
+      await expect(renter.getByTestId('deposit-release')).toContainText('Held while a problem');
+      await expectNoHorizontalOverflow(renter, 'renter booking with a held deposit (en)');
+      await setLanguage(renter, 'ms');
+
+      // --- Admin: sees why, records a deduction, then releases what is left ---
+      await admin.goto(`/admin/bookings/${dented.id}`);
+      const deposit = admin.locator('#deposit');
+      await expect(admin.getByTestId('deposit-release')).toContainText('Ditahan');
+      await expect(admin.getByTestId('deposit-hold-reason')).toHaveText(note);
+      await deposit.locator('summary', { hasText: 'Rekod transaksi deposit' }).click();
+      await expect(deposit.getByLabel('Jenis').locator('option')).toHaveCount(1);
+      await deposit.locator('#deposit-amount').fill('120');
+      await deposit.locator('#deposit-reason').fill('Membaiki calar pintu belakang');
+      await deposit.getByRole('button', { name: 'Semak dan rekod' }).click();
+      await admin.getByRole('button', { name: 'Ya, teruskan' }).click();
+      await expect(admin.getByText('Direkodkan: RM120')).toBeVisible();
+      await expectNoHorizontalOverflow(admin, 'admin booking with a held deposit (ms)');
+
+      await admin.goto(`/admin/bookings/${dented.id}`);
+      await admin.getByRole('button', { name: 'Pulangkan deposit sekarang' }).click();
+      await expect(admin.getByRole('dialog')).toContainText('RM380');
+      await admin.getByRole('button', { name: 'Ya, teruskan' }).click();
+      await expect(admin.getByText('menunggu dalam baris bayaran balik untuk pindahan bank')).toBeVisible();
+      expect(await depositRefunds(dented.id)).toEqual([{ amount_sen: 38000, status: 'pending', idempotency_key: `deposit-release:${dented.id}` }]);
+      expect(await booking(dented.id)).toMatchObject({ deposit_hold: false, deposit_hold_reason: null, deposit_release_at: null });
+      const { data: dentedAudit } = await db.from('audit_log').select('action, actor_id').eq('booking_id', dented.id).in('action', ['deposit.held', 'deposit.hold_released', 'deposit.released']);
+      expect(dentedAudit).toEqual(
+        expect.arrayContaining([
+          { action: 'deposit.held', actor_id: null },
+          { action: 'deposit.hold_released', actor_id: adminUser },
+          { action: 'deposit.released', actor_id: adminUser },
+        ]),
+      );
+      // It is in the refund queue, for the deposit less the deduction.
+      await admin.goto('/admin/refunds');
+      await expect(admin.getByText(dented.reference).first()).toBeVisible();
+      // Releasing again changes nothing: the same key, no second refund.
+      await admin.goto(`/admin/bookings/${dented.id}`);
+      await admin.getByRole('button', { name: 'Pulangkan deposit sekarang' }).click();
+      await admin.getByRole('button', { name: 'Ya, teruskan' }).click();
+      await expect(admin.getByText('Tiada baki deposit untuk dipulangkan')).toBeVisible();
+      expect(await depositRefunds(dented.id)).toHaveLength(1);
+    } finally {
+      await db.from('app_settings').update({ deposit_release_hours: settings?.deposit_release_hours ?? 48 }).eq('id', 1);
+    }
   });
 });

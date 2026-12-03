@@ -6,6 +6,7 @@ import { DriverStatusTag, StatusTags } from '@/components/renter/StatusTags';
 import { ensureAgreementCurrent, getCurrentAgreement } from '@/lib/agreements';
 import { requireUser } from '@/lib/auth';
 import { computeBookingState, licenceCovers, type NextAction } from '@/lib/booking-state';
+import { depositLeft } from '@/lib/deposit';
 import { MAX_BOOKING_DRIVERS, listAccountDrivers, listBookingDrivers } from '@/lib/drivers';
 import { fmt } from '@/lib/i18n/config';
 import { getI18n } from '@/lib/i18n/server';
@@ -134,6 +135,15 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
   const stepLabel = { done: d.bookings.done, todo: d.bookings.todo, waiting: d.bookings.waiting };
   const sum = (kind: DepositTransaction['kind']) => deposits.filter((x) => x.kind === kind).reduce((a, x) => a + x.amount_sen, 0);
   const depositLabel = d.bookings[depositStatusKey(booking.deposit_status, booking.deposit_online)];
+  // Once the car is back, an online deposit is returned at its release time, or held while a problem is checked.
+  // The admin's reason and the problem note are never shown here.
+  const depositBack = booking.deposit_online && booking.deposit_status === 'collected' && booking.rental_status === 'returned';
+  const depositToReturn = depositLeft(
+    booking.deposit_sen,
+    sum('deduction'),
+    sum('returned'),
+    refunds.filter((r) => r.purpose === 'deposit' && r.status === 'pending').reduce((a, r) => a + r.amount_sen, 0),
+  );
   const requestStatus = { pending: d.request.pending, approved: d.request.approved, declined: d.request.declined };
 
   return (
@@ -233,6 +243,14 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
                 <span className="block text-sm text-muted">{depositLabel}</span>
                 {sum('deduction') > 0 && <span className="block text-sm text-muted">{fmt(d.bookings.depositDeducted, { amount: formatRM(sum('deduction')) })}</span>}
                 {sum('returned') > 0 && <span className="block text-sm text-muted">{fmt(d.bookings.depositReturned, { amount: formatRM(sum('returned')) })}</span>}
+                {depositBack && booking.deposit_hold && (
+                  <span className="block text-sm font-semibold" data-testid="deposit-release">{d.bookings.depositBeingChecked}</span>
+                )}
+                {depositBack && !booking.deposit_hold && booking.deposit_release_at && depositToReturn > 0 && (
+                  <span className="block text-sm font-semibold" data-testid="deposit-release">
+                    {fmt(d.bookings.depositReturnOn, { amount: formatRM(depositToReturn), time: formatDateTime(booking.deposit_release_at, locale) })}
+                  </span>
+                )}
               </dt>
               <dd data-testid="deposit-amount">{formatRM(booking.deposit_sen)}</dd>
             </div>

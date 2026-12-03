@@ -349,6 +349,8 @@ export const en: Dict = {
     depositNotRequired: 'Not required',
     depositDeducted: 'Deducted: {amount}',
     depositReturned: 'Returned: {amount}',
+    depositReturnOn: '{amount} will be returned to you on {time}.',
+    depositBeingChecked: 'Held while a problem found when the car was returned is checked. We will let you know.',
     progress: 'Progress',
     stepPayment: 'Rental payment',
     stepDrivers: 'Driver details and documents',

@@ -21,6 +21,7 @@ import {
 } from '@/lib/admin/labels';
 import { requireAdmin } from '@/lib/auth';
 import { isPaid, licenceCovers, missingDocuments } from '@/lib/booking-state';
+import { depositLeft } from '@/lib/deposit';
 import { PICKUP_BLOCKER_MESSAGE, expiredPapers } from '@/lib/handover-rules';
 import { getLocale, pick } from '@/lib/i18n/server';
 import { formatRM } from '@/lib/money';
@@ -34,8 +35,10 @@ import {
   decideRequestAction,
   confirmHandoverAction,
   depositAction,
+  holdDepositAction,
   moveBookingAction,
   refundAction,
+  releaseDepositAction,
   saveHandoverAction,
 } from './actions';
 
@@ -74,6 +77,10 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
   const returned = deposits.filter((d) => d.kind === 'returned').reduce((s, d) => s + d.amount_sen, 0);
   const held = collected - deducted - returned;
   const collectInPerson = !booking.deposit_online && collected === 0;
+  // An online deposit goes back by refund once the car is back, unless it is held back.
+  const onlineHeld = booking.deposit_online && booking.deposit_status === 'collected';
+  const depositRefundsPending = refunds.filter((r) => r.purpose === 'deposit' && r.status === 'pending').reduce((s, r) => s + r.amount_sen, 0);
+  const depositToReturn = depositLeft(booking.deposit_sen, deducted, returned, depositRefundsPending);
   const hidden = (form: string, extra: Record<string, string> = {}) => ({ booking_id: booking.id, form_id: `${form}-`, ...extra });
 
   // Exactly what still blocks handing over the keys.
@@ -356,6 +363,27 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
           <Row label={L('Potongan', 'Deductions')}>{formatRM(deducted)}</Row>
           <Row label={L('Dipulangkan', 'Returned')}>{formatRM(returned)}</Row>
           <Row label={L('Masih dipegang', 'Still held')}>{formatRM(held)}</Row>
+          {onlineHeld && (
+            <>
+              <Row label={L('Akan dipulangkan', 'Left to return')}>{formatRM(depositToReturn)}</Row>
+              <Row label={L('Pemulangan deposit', 'Deposit return')}>
+                <span data-testid="deposit-release">
+                  {booking.deposit_hold ? (
+                    <>
+                      <span className="tag tag-warn">{L('Ditahan', 'Held back')}</span>
+                      {booking.deposit_hold_reason && <span className="mt-1 block text-sm whitespace-pre-line" data-testid="deposit-hold-reason">{booking.deposit_hold_reason}</span>}
+                    </>
+                  ) : booking.deposit_release_at ? (
+                    `${L('Dijadualkan', 'Scheduled for')} ${formatDateTime(booking.deposit_release_at, locale)}`
+                  ) : booking.rental_status === 'returned' ? (
+                    L('Belum dijadualkan', 'Not scheduled')
+                  ) : (
+                    L('Selepas kereta dipulangkan', 'After the car is returned')
+                  )}
+                </span>
+              </Row>
+            </>
+          )}
         </dl>
         {deposits.map((d) => (
           <div key={d.id} className="row-line text-sm">
@@ -366,6 +394,28 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
             <span>{formatRM(d.amount_sen)}</span>
           </div>
         ))}
+        {onlineHeld && booking.rental_status === 'returned' && (
+          <div className="mt-3 space-y-3" data-testid="deposit-release-forms">
+            <AdminForm
+              action={releaseDepositAction}
+              hidden={hidden('release')}
+              fields={[]}
+              submitLabel={L('Pulangkan deposit sekarang', 'Return the deposit now')}
+              confirm={L(`Pulangkan ${formatRM(depositToReturn)} kepada penyewa sekarang?`, `Return ${formatRM(depositToReturn)} to the renter now?`)}
+            />
+            {!booking.deposit_hold && (
+              <Disclosure summary={L('Tahan deposit', 'Hold the deposit')}>
+                <AdminForm
+                  action={holdDepositAction}
+                  hidden={hidden('hold')}
+                  submitLabel={L('Tahan deposit', 'Hold the deposit')}
+                  secondary
+                  fields={[{ name: 'reason', label: L('Sebab (admin sahaja)', 'Reason (admin only)'), type: 'textarea', rows: 2, required: true }]}
+                />
+              </Disclosure>
+            )}
+          </div>
+        )}
         {booking.status === 'confirmed' && (
           <Disclosure summary={L('Rekod transaksi deposit', 'Record a deposit entry')}>
             <AdminForm
@@ -380,15 +430,24 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
                   label: L('Jenis', 'Type'),
                   type: 'select',
                   required: true,
-                  defaultValue: collectInPerson ? 'collected' : 'returned',
-                  options: [
-                    // A deposit paid online was collected by the payment, so only an in-person one is recorded here.
-                    ...(booking.deposit_online ? [] : [{ value: 'collected', label: L('Dikutip daripada penyewa', 'Collected from renter') }]),
-                    { value: 'deduction', label: L('Potongan (perlu sebab)', 'Deduction (reason required)') },
-                    { value: 'returned', label: L('Dipulangkan kepada penyewa', 'Returned to renter') },
-                  ],
+                  defaultValue: collectInPerson ? 'collected' : booking.deposit_online ? 'deduction' : 'returned',
+                  // A deposit paid online was collected by the payment and goes back by refund: only a deduction is recorded here.
+                  options: booking.deposit_online
+                    ? [{ value: 'deduction', label: L('Potongan (perlu sebab)', 'Deduction (reason required)') }]
+                    : [
+                        { value: 'collected', label: L('Dikutip daripada penyewa', 'Collected from renter') },
+                        { value: 'deduction', label: L('Potongan (perlu sebab)', 'Deduction (reason required)') },
+                        { value: 'returned', label: L('Dipulangkan kepada penyewa', 'Returned to renter') },
+                      ],
                 },
-                { name: 'amount', label: L('Jumlah (RM)', 'Amount (RM)'), required: true, inputMode: 'decimal', defaultValue: collectInPerson ? (booking.deposit_sen / 100).toFixed(2) : held > 0 ? (held / 100).toFixed(2) : '' },
+                {
+                  name: 'amount',
+                  label: L('Jumlah (RM)', 'Amount (RM)'),
+                  required: true,
+                  inputMode: 'decimal',
+                  // A deduction's amount is the admin's to decide; a return in person is usually all that is held.
+                  defaultValue: collectInPerson ? (booking.deposit_sen / 100).toFixed(2) : !booking.deposit_online && held > 0 ? (held / 100).toFixed(2) : '',
+                },
                 {
                   name: 'method',
                   label: L('Kaedah', 'Method'),

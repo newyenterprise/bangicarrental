@@ -351,6 +351,8 @@ export const ms = {
     depositNotRequired: 'Tidak diperlukan',
     depositDeducted: 'Potongan: {amount}',
     depositReturned: 'Dipulangkan: {amount}',
+    depositReturnOn: '{amount} akan dipulangkan kepada anda pada {time}.',
+    depositBeingChecked: 'Ditahan sementara masalah semasa pemulangan kereta disemak. Kami akan maklumkan anda.',
     progress: 'Kemajuan',
     stepPayment: 'Bayaran sewa',
     stepDrivers: 'Butiran dan dokumen pemandu',

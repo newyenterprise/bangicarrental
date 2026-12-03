@@ -243,6 +243,12 @@ export type Booking = {
   deposit_online: boolean;
   /** What the renter pays online: rental, service fee and deposit. */
   total_sen: number;
+  /** When an online deposit is returned by itself; set when the return is confirmed without a problem. */
+  deposit_release_at: string | null;
+  /** An online deposit held back (a problem at the return, or the admin's decision) until the admin releases it. */
+  deposit_hold: boolean;
+  /** Why the deposit is held back. Admin only: never shown to the renter. */
+  deposit_hold_reason: string | null;
   quote: Record<string, unknown>;
   refunded_sen: number;
   details_version: number;

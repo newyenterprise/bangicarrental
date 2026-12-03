@@ -44,6 +44,7 @@ export function fakeSupabase(handler: FakeHandler) {
       in: filter('in'),
       is: filter('is'),
       lt: filter('lt'),
+      lte: filter('lte'),
       gte: filter('gte'),
       order: () => builder,
       range: () => builder,
