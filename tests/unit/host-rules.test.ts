@@ -7,11 +7,13 @@ import {
   canTogglePause,
   hasBlockers,
   hostCanEditListing,
+  MAX_PICKUP_INSTRUCTIONS,
   isListingDecision,
   listingBlockers,
   listingMissing,
   needsReview,
   normalisePostcode,
+  pickupInstructionsFor,
   postcodeAllowed,
   rateIssues,
   statusAfterHostChange,
@@ -180,6 +182,29 @@ describe('host changes to a car', () => {
   });
 });
 
+describe('pickup instructions shown to a renter', () => {
+  const car = (ms: string, en: string) => ({ pickup_instructions_ms: ms, pickup_instructions_en: en });
+  const settingsText = 'No. 1, Jalan Bisnes, Bangi';
+
+  it("uses the car's own instructions, in the renter's language or else the other one", () => {
+    expect(pickupInstructionsFor(car('Arahan', 'Directions'), false, 'en', settingsText)).toBe('Directions');
+    expect(pickupInstructionsFor(car('Arahan', ''), false, 'en', settingsText)).toBe('Arahan');
+    expect(pickupInstructionsFor(car('Arahan', 'Directions'), true, 'ms', settingsText)).toBe('Arahan');
+  });
+
+  it("falls back to the settings only for the business's own car", () => {
+    expect(pickupInstructionsFor(car('', ' '), true, 'ms', settingsText)).toBe(settingsText);
+    expect(pickupInstructionsFor(car('', ''), false, 'ms', settingsText)).toBe('');
+    expect(pickupInstructionsFor(null, false, 'en', settingsText)).toBe('');
+  });
+});
+
+describe('pickup instruction length', () => {
+  it("allows a car's instructions to be as long as the settings' (the business's cars were given that text)", () => {
+    expect(MAX_PICKUP_INSTRUCTIONS).toBe(4000);
+  });
+});
+
 describe('what blocks a listing', () => {
   const today = new Date('2030-12-20T02:00:00Z');
   const limits = { min_daily_rate_sen: 8000, max_daily_rate_sen: 20000, max_deposit_sen: 50000 };
@@ -191,7 +216,31 @@ describe('what blocks a listing', () => {
 
   it('reports what is missing, the price problems and an age that is too old', () => {
     const old = { ...completeVehicle, model_year: 2015, daily_rate_sen: 30000 };
-    expect(listingBlockers(old, limits, 1, papers, 10, today, true)).toEqual({ missing: ['photos'], rate: ['rate_high'], tooOld: true });
+    expect(listingBlockers(old, limits, 1, papers, 10, today, true)).toEqual({ missing: ['photos'], rate: ['rate_high'], tooOld: true, warnings: { missing: [], tooOld: false } });
+  });
+
+  it('holds a community car to the whole checklist', () => {
+    const bare = { ...completeVehicle, model_year: null, area: '', address: '', road_tax_expiry: null, insurance_expiry: null };
+    const blockers = listingBlockers(bare, limits, 0, new Set(), 10, today, true);
+    expect(blockers.missing).toEqual(['year', 'area', 'address', 'photos', 'grant', 'road_tax', 'insurance', 'road_tax_expiry', 'insurance_expiry']);
+    expect(hasBlockers(blockers)).toBe(true);
+  });
+
+  it('lets the business list a car with a registration number and a price, warning about the rest', () => {
+    // The business's migrated car: no photos, papers, expiry dates, address or year, and an old one at that.
+    const migrated = { ...completeVehicle, model_year: null, address: '', road_tax_expiry: null, insurance_expiry: null };
+    const blockers = listingBlockers(migrated, limits, 0, new Set(), 10, today, false);
+    expect(hasBlockers(blockers)).toBe(false);
+    expect(blockers.warnings.missing).toEqual(['year', 'address', 'photos', 'grant', 'road_tax', 'insurance', 'road_tax_expiry', 'insurance_expiry']);
+    const old = listingBlockers({ ...completeVehicle, model_year: 2001 }, limits, 3, papers, 10, today, false);
+    expect(hasBlockers(old)).toBe(false);
+    expect(old.warnings.tooOld).toBe(true);
+  });
+
+  it('still needs a registration number and a daily price for a business car', () => {
+    const blockers = listingBlockers({ ...completeVehicle, registration_no: ' ', daily_rate_sen: 0 }, limits, 3, papers, 10, today, false);
+    expect(blockers.missing).toEqual(['registration', 'rate']);
+    expect(hasBlockers(blockers)).toBe(true);
   });
 
   it('holds only a community host to the price limits', () => {

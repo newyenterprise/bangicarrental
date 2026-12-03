@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { GENERIC_ERROR, echo, str, type FormState, type Msg } from '@/lib/admin/form';
 import { audit } from '@/lib/audit';
 import { assertAdmin, type SessionUser } from '@/lib/auth';
+import { MAX_PICKUP_INSTRUCTIONS, businessHostNames } from '@/lib/host/rules';
 import { getLaunchStatus, getSettings } from '@/lib/settings';
 import { createServiceClient } from '@/lib/supabase/server';
 
@@ -30,8 +31,8 @@ const Settings = z.object({
   contact_phone: text(30),
   contact_email: optionalEmail,
   pickup_area: text(80).min(2),
-  pickup_instructions_ms: text(4000),
-  pickup_instructions_en: text(4000),
+  pickup_instructions_ms: text(MAX_PICKUP_INSTRUCTIONS),
+  pickup_instructions_en: text(MAX_PICKUP_INSTRUCTIONS),
   operating_hours_ms: text(500),
   operating_hours_en: text(500),
   cancellation_terms_ms: text(4000),
@@ -58,16 +59,52 @@ export async function saveSettingsAction(_prev: FormState, form: FormData): Prom
     return { error: [`Semak medan ini: ${fields}`, `Check these fields: ${fields}`], values };
   }
 
+  const db = createServiceClient();
   const before = await getSettings();
   const changed = Object.keys(parsed.data).filter((key) => String((before as unknown as Record<string, unknown>)[key]) !== String((parsed.data as Record<string, unknown>)[key]));
-  if (changed.length === 0) return { ok: ['Tiada perubahan.', 'Nothing changed.'], values };
-  const { error } = await createServiceClient()
-    .from('app_settings')
-    .update({ ...parsed.data, updated_at: new Date().toISOString(), updated_by: actor.id })
-    .eq('id', 1);
-  if (error) return { error: GENERIC_ERROR, values };
-  // Field names only: the audit log does not copy addresses or instructions.
-  await audit({ actor, action: 'settings.updated', entityType: 'app_settings', entityId: '1', metadata: { changed } });
+
+  // The business host (the one host with no account) carries the business's names: its legal
+  // name is the registered company name (or the display name when there is none) and is the
+  // party named in the agreement; its display name is shown on the business's cars.
+  const { data: businessHost, error: hostError } = await db.from('hosts').select('id, legal_name, display_name').eq('is_business', true).maybeSingle();
+  if (hostError) return { error: GENERIC_ERROR, values };
+  const hostNames = businessHostNames(parsed.data);
+  const hostChanged = !!businessHost && (businessHost.legal_name !== hostNames.legal_name || businessHost.display_name !== hostNames.display_name);
+
+  if (changed.length === 0 && !hostChanged) return { ok: ['Tiada perubahan.', 'Nothing changed.'], values };
+  if (changed.length > 0) {
+    const { error } = await db
+      .from('app_settings')
+      .update({ ...parsed.data, updated_at: new Date().toISOString(), updated_by: actor.id })
+      .eq('id', 1);
+    if (error) return { error: GENERIC_ERROR, values };
+    // Field names only: the audit log does not copy addresses or instructions.
+    await audit({ actor, action: 'settings.updated', entityType: 'app_settings', entityId: '1', metadata: { changed } });
+  }
+  if (businessHost && hostChanged) {
+    const { error } = await db
+      .from('hosts')
+      .update({ ...hostNames, updated_at: new Date().toISOString() })
+      .eq('id', businessHost.id);
+    if (error) {
+      return {
+        error: [
+          'Tetapan disimpan, tetapi nama hos perniagaan tidak dapat dikemas kini. Simpan sekali lagi.',
+          'Settings saved, but the business host’s name could not be updated. Save again.',
+        ],
+        values,
+      };
+    }
+    await audit({
+      actor,
+      action: 'host.business_names_updated',
+      entityType: 'host',
+      entityId: businessHost.id,
+      metadata: { changed: (['legal_name', 'display_name'] as const).filter((key) => businessHost[key] !== hostNames[key]) },
+    });
+    revalidatePath('/admin/listings');
+    revalidatePath('/cars', 'layout');
+  }
   revalidatePath('/admin/settings');
   revalidatePath('/admin');
   revalidatePath('/');

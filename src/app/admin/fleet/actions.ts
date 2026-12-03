@@ -45,8 +45,9 @@ function parseLimit(input: string): number | null | undefined {
 
 /**
  * Create or edit a car type: how it appears publicly, and the price limits hosts must stay inside.
- * The price itself now lives on each car. A limit is refused when a listed car, or one waiting for
- * review, would break it; the message names those cars so the admin can ask the host to change them first.
+ * The price itself now lives on each car. A limit is refused when a community host's listed car, or one
+ * waiting for review, would break it; the message names those cars so the admin can ask the host to change
+ * them first. The business's own cars are not held to the limits.
  */
 export async function saveModelAction(_prev: FormState, form: FormData): Promise<FormState> {
   const actor = await admin();
@@ -81,11 +82,13 @@ export async function saveModelAction(_prev: FormState, form: FormData): Promise
 
   const db = createServiceClient();
   if (id) {
-    // Cars that are on the site or waiting for review must already fit inside the new limits.
+    // Community cars that are on the site or waiting for review must already fit inside the new limits.
+    // The business's own cars are exempt from the limits, as everywhere else.
     const { data: cars, error: carsError } = await db
       .from('vehicles')
-      .select('registration_no, label, daily_rate_sen, deposit_sen')
+      .select('registration_no, label, daily_rate_sen, deposit_sen, hosts!inner(is_business)')
       .eq('model_id', id.data)
+      .eq('hosts.is_business', false)
       .in('listing_status', ['listed', 'pending_review']);
     // A failed read must not look like "no car breaks the limits".
     if (carsError) return { error: GENERIC_ERROR, values };

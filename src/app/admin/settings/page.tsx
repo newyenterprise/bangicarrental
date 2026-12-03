@@ -84,18 +84,23 @@ export default async function AdminSettingsPage() {
       </Section>
 
       <Section id="business" title={L('Tetapan perniagaan', 'Business settings')}>
+        <p className="field-hint mb-3">
+          {L('Arahan ambil setiap kereta syarikat disunting pada kereta itu di ', "Each of the business's cars has its own pickup instructions, edited on the car in ")}
+          <Link href="/admin/listings" className="underline">{L('Admin > Senarai', 'Admin > Listings')}</Link>
+          {L('. Nama di bawah juga dikemas kini pada hos perniagaan.', '. The names below are also saved on the business host.')}
+        </p>
         <AdminForm
           action={saveSettingsAction}
           hidden={{ form_id: 'settings-' }}
           submitLabel={L('Simpan tetapan', 'Save settings')}
           fields={[
-            { name: 'company_name', label: L('Nama syarikat berdaftar', 'Registered company name'), defaultValue: settings.company_name, hint: L('Digunakan dalam perjanjian.', 'Used in the agreement.') },
-            { name: 'display_name', label: L('Nama paparan', 'Display name'), required: true, defaultValue: settings.display_name },
+            { name: 'company_name', label: L('Nama syarikat berdaftar', 'Registered company name'), defaultValue: settings.company_name, hint: L('Nama sah hos perniagaan: pihak yang dinamakan dalam perjanjian bagi kereta syarikat. Jika kosong, nama paparan digunakan.', "The business host's legal name: the party named in the agreement for the business's cars. When empty, the display name is used.") },
+            { name: 'display_name', label: L('Nama paparan', 'Display name'), required: true, defaultValue: settings.display_name, hint: L('Nama laman ini, dan nama hos yang dipaparkan pada kereta syarikat.', "The site's name, and the host name shown on the business's cars.") },
             { name: 'contact_phone', label: L('Telefon untuk pelanggan', 'Customer contact phone'), type: 'tel', inputMode: 'tel', defaultValue: settings.contact_phone },
             { name: 'contact_email', label: L('Emel untuk pelanggan', 'Customer contact email'), type: 'email', inputMode: 'email', defaultValue: settings.contact_email },
             { name: 'pickup_area', label: L('Kawasan ambil (dipaparkan kepada umum)', 'Pickup area (shown publicly)'), required: true, defaultValue: settings.pickup_area },
-            { name: 'pickup_instructions_ms', label: L('Arahan ambil kereta (BM) — peribadi', 'Pickup instructions (BM) — private'), type: 'textarea', rows: 4, defaultValue: settings.pickup_instructions_ms, hint: L('Alamat penuh dan arahan. Hanya dipaparkan kepada penyewa yang sedia untuk ambil kereta.', 'Full address and directions. Only shown to renters who are ready for pickup.') },
-            { name: 'pickup_instructions_en', label: L('Arahan ambil kereta (English) — peribadi', 'Pickup instructions (English) — private'), type: 'textarea', rows: 4, defaultValue: settings.pickup_instructions_en },
+            { name: 'pickup_instructions_ms', label: L('Arahan ambil lalai untuk kereta syarikat (BM) — peribadi', "Default pickup instructions for the business's cars (BM) — private"), type: 'textarea', rows: 4, defaultValue: settings.pickup_instructions_ms, hint: L('Digunakan hanya untuk kereta syarikat yang tiada arahan sendiri, dan hanya dipaparkan kepada penyewa yang sedia untuk ambil kereta. Kereta hos komuniti tidak pernah menggunakannya. Arahan setiap kereta disunting di Admin > Senarai.', "Used only for the business's cars that have no instructions of their own, and only shown to renters who are ready for pickup. Community hosts' cars never use it. Each car's own instructions are edited in Admin > Listings.") },
+            { name: 'pickup_instructions_en', label: L('Arahan ambil lalai untuk kereta syarikat (English) — peribadi', "Default pickup instructions for the business's cars (English) — private"), type: 'textarea', rows: 4, defaultValue: settings.pickup_instructions_en },
             { name: 'operating_hours_ms', label: L('Waktu operasi (BM)', 'Operating hours (BM)'), type: 'textarea', rows: 2, defaultValue: settings.operating_hours_ms },
             { name: 'operating_hours_en', label: L('Waktu operasi (English)', 'Operating hours (English)'), type: 'textarea', rows: 2, defaultValue: settings.operating_hours_en },
             { name: 'cancellation_terms_ms', label: L('Terma pembatalan (BM)', 'Cancellation terms (BM)'), type: 'textarea', rows: 5, defaultValue: settings.cancellation_terms_ms, hint: L('Dipaparkan sebelum bayaran dan dimasukkan ke dalam perjanjian. Nyatakan tarikh akhir dan jumlah bayaran balik dengan tepat.', 'Shown before payment and included in the agreement. State deadlines and refund amounts precisely.') },

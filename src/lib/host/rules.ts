@@ -5,6 +5,8 @@ export const MIN_LISTING_PHOTOS = 3;
 export const MAX_LISTING_PHOTOS = 10;
 /** The listing-photos bucket refuses anything larger. */
 export const MAX_LISTING_PHOTO_BYTES = 5 * 1024 * 1024;
+/** The longest pickup instructions, on a car and in the settings (the business's cars were given the settings' text). */
+export const MAX_PICKUP_INSTRUCTIONS = 4000;
 
 export type RateIssue = 'rate_low' | 'rate_high' | 'deposit_high';
 export type ListingGap =
@@ -109,11 +111,22 @@ export function statusAfterHostChange(status: ListingStatus, reviewNeeded: boole
   return (status === 'listed' || status === 'paused') && reviewNeeded ? 'pending_review' : status;
 }
 
-export type ListingBlockers = { missing: ListingGap[]; rate: RateIssue[]; tooOld: boolean };
+/** What stops a car from being listed, and (`warnings`) what is worth adding but does not stop it. */
+export type ListingBlockers = {
+  missing: ListingGap[];
+  rate: RateIssue[];
+  tooOld: boolean;
+  warnings: { missing: ListingGap[]; tooOld: boolean };
+};
+
+/** All a business car needs to be listed: the rest of the checklist is shown to the admin as a warning. */
+const BUSINESS_REQUIRED: readonly ListingGap[] = ['registration', 'rate'];
 
 /**
- * Everything that stops a car from being listed. Prices are only held to the car type's limits for a community
- * host's car (`checkRates`); the business sets its own. A missing model year is reported as missing, not as too old.
+ * Everything that stops a car from being listed. A community host's car (`community`) needs the whole checklist,
+ * a model year under the age limit and prices inside the car type's limits. A car of the business host needs only
+ * a registration number and a daily price above zero: its other gaps and its age are warnings, and the business
+ * sets its own prices. A missing model year is reported as missing, not as too old.
  */
 export function listingBlockers(
   v: Vehicle,
@@ -122,13 +135,37 @@ export function listingBlockers(
   docs: Set<string>,
   maxAgeYears: number,
   today: Date,
-  checkRates: boolean,
+  community: boolean,
 ): ListingBlockers {
+  const missing = listingMissing(v, photos, docs);
+  const tooOld = v.model_year !== null && !vehicleAgeOk(v.model_year, maxAgeYears, today);
+  if (community) return { missing, rate: rateIssues(v, limits), tooOld, warnings: { missing: [], tooOld: false } };
   return {
-    missing: listingMissing(v, photos, docs),
-    rate: checkRates ? rateIssues(v, limits) : [],
-    tooOld: v.model_year !== null && !vehicleAgeOk(v.model_year, maxAgeYears, today),
+    missing: missing.filter((gap) => BUSINESS_REQUIRED.includes(gap)),
+    rate: [],
+    tooOld: false,
+    warnings: { missing: missing.filter((gap) => !BUSINESS_REQUIRED.includes(gap)), tooOld },
   };
 }
 
 export const hasBlockers = (b: ListingBlockers): boolean => b.missing.length > 0 || b.rate.length > 0 || b.tooOld;
+
+/** The business host's names, taken from the business settings. */
+export function businessHostNames(settings: { company_name: string; display_name: string }): { legal_name: string; display_name: string } {
+  return { legal_name: settings.company_name.trim() || settings.display_name.trim(), display_name: settings.display_name.trim() };
+}
+
+/**
+ * The pickup instructions a renter sees: the car's own, in their language or else the other one. Only a car of
+ * the business host falls back to the business's default instructions from the settings; a community car with
+ * none of its own shows none.
+ */
+export function pickupInstructionsFor(
+  car: Pick<Vehicle, 'pickup_instructions_ms' | 'pickup_instructions_en'> | null,
+  isBusinessCar: boolean,
+  locale: 'ms' | 'en',
+  businessDefault: string,
+): string {
+  const own = (car?.[`pickup_instructions_${locale}`] || car?.[`pickup_instructions_${locale === 'ms' ? 'en' : 'ms'}`] || '').trim();
+  return own || (isBusinessCar ? businessDefault.trim() : '');
+}

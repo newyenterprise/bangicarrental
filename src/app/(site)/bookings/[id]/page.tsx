@@ -10,6 +10,7 @@ import { MAX_BOOKING_DRIVERS, listAccountDrivers, listBookingDrivers } from '@/l
 import { fmt } from '@/lib/i18n/config';
 import { getI18n } from '@/lib/i18n/server';
 import type { Dict } from '@/lib/i18n/ms';
+import { pickupInstructionsFor } from '@/lib/host/rules';
 import { formatRM } from '@/lib/money';
 import { UUID } from '@/lib/renter/data';
 import { getSettings, localized } from '@/lib/settings';
@@ -93,15 +94,16 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
   // booking is ready only the area is shown; the registration, exact address and instructions come after.
   const service = createServiceClient();
   const [{ data: car }, { data: handoverRows }, { data: photoRows }] = await Promise.all([
-    service.from('vehicles').select('registration_no, area, address, pickup_instructions_ms, pickup_instructions_en').eq('id', booking.vehicle_id).maybeSingle(),
+    service.from('vehicles').select('registration_no, area, address, pickup_instructions_ms, pickup_instructions_en, hosts(is_business)').eq('id', booking.vehicle_id).maybeSingle(),
     supabase.from('handovers').select('id, kind').eq('booking_id', id),
     service.from('handover_photos').select('id, handover_id').eq('booking_id', id).order('created_at'),
   ]);
   const pickupOpen = state.readyForPickup || booking.rental_status !== 'not_started';
   const registration = pickupOpen ? (car?.registration_no ?? '') : '';
   const address = pickupOpen ? (car?.address ?? '').trim() : '';
-  const carInstructions = (car?.[`pickup_instructions_${locale}`] || car?.[`pickup_instructions_${locale === 'ms' ? 'en' : 'ms'}`] || '').trim();
-  const instructions = carInstructions || localized(settings, 'pickup_instructions', locale);
+  // The settings' instructions are the default for the business's own cars only.
+  const carHost = (Array.isArray(car?.hosts) ? car.hosts[0] : car?.hosts) as { is_business?: boolean } | null | undefined;
+  const instructions = pickupInstructionsFor(car ?? null, !!carHost?.is_business, locale, localized(settings, 'pickup_instructions', locale));
   const photosOf = (kind: 'pickup' | 'return') => {
     const handover = (handoverRows ?? []).find((h) => h.kind === kind);
     return handover ? (photoRows ?? []).filter((p) => p.handover_id === handover.id) : [];

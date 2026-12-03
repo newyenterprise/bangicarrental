@@ -15,6 +15,7 @@ import type { Host, Vehicle, VehicleModel, VehiclePhoto } from '../types';
 import { assertHostVehicle } from './auth';
 import { rateIssueMessage } from './limits';
 import {
+  MAX_PICKUP_INSTRUCTIONS,
   hostCanEditListing,
   listingBlockers,
   needsReview,
@@ -171,8 +172,9 @@ const CarFields = z.object({
     .trim()
     .transform((value) => normalisePostcode(value))
     .pipe(z.string().regex(/^(\d{5})?$/)),
-  pickup_instructions_ms: Text(1000),
-  pickup_instructions_en: Text(1000),
+  // As long as the settings' instructions, which the business's cars were given when they moved over.
+  pickup_instructions_ms: Text(MAX_PICKUP_INSTRUCTIONS),
+  pickup_instructions_en: Text(MAX_PICKUP_INSTRUCTIONS),
   prep_buffer_minutes: z.coerce.number().int().min(0).max(2880),
   // Admin only: read here so they are checked, but only an admin's save keeps them (see `row` below).
   label: Text(60),
