@@ -376,19 +376,18 @@ describe('row level security', () => {
     renterA = await createUser(db, 'renter-a@example.test');
     renterB = await createUser(db, 'renter-b@example.test');
     admin = await createUser(db, 'owner@example.test', true);
-    bookingA = (await hold(unit, at(120), at(121), 'renter-a@example.test')).booking_id;
-    bookingB = (await hold(unit, at(123), at(124), 'renter-b@example.test')).booking_id;
+    // The renter is on the booking before it is paid, so the driver is created for their account.
+    bookingA = (await hold(unit, at(120), at(121), 'renter-a@example.test', renterA)).booking_id;
+    bookingB = (await hold(unit, at(123), at(124), 'renter-b@example.test', renterB)).booking_id;
     for (const [id, session] of [[bookingA, 'cs_ra'], [bookingB, 'cs_rb']]) {
       await db.query('select public.record_payment_success($1,$2,$3,$4)', [id, session, 'pi_' + session, 35000]);
     }
-    await db.query('update bookings set renter_id=$1 where id=$2', [renterA, bookingA]);
-    await db.query('update bookings set renter_id=$1 where id=$2', [renterB, bookingB]);
     const template = (await one<{ id: string }>("select id from agreement_templates where locale='ms'")).id;
     for (const id of [bookingA, bookingB]) {
-      const driver = (await one<{ id: string }>('select id from drivers where booking_id=$1', [id])).id;
+      const driver = (await one<{ driver_id: string }>('select driver_id from booking_drivers where booking_id=$1', [id])).driver_id;
       await db.query(
-        `insert into documents (booking_id, driver_id, kind, storage_path, mime_type, size_bytes) values ($1,$2,'licence',$3,'image/jpeg',1000)`,
-        [id, driver, `${id}/licence.jpg`],
+        `insert into documents (driver_id, kind, storage_path, mime_type, size_bytes) values ($1,'licence',$2,'image/jpeg',1000)`,
+        [driver, `${id}/licence.jpg`],
       );
       await db.query(
         `insert into agreements (booking_id, version, template_id, locale, title, rendered_body, details_hash, status) values ($1,1,$2,'ms','t','b','h','signed')`,
@@ -399,15 +398,20 @@ describe('row level security', () => {
 
   const count = async (table: string) => (await one<{ n: number }>(`select count(*)::int as n from ${table}`)).n;
 
-  it('shows a renter only their own booking, documents, agreement and payments', async () => {
+  it('shows a renter only their own booking, drivers, documents, agreement and payments', async () => {
     await asUser(db, renterA, async () => {
       const { rows } = await db.query<{ id: string }>('select id from bookings');
       expect(rows.map((r) => r.id)).toEqual([bookingA]);
-      for (const table of ['drivers', 'documents', 'agreements', 'payments']) {
+      for (const table of ['booking_drivers', 'agreements', 'payments']) {
         expect(await count(table)).toBe(1);
         expect((await one<{ booking_id: string }>(`select booking_id from ${table}`)).booking_id).toBe(bookingA);
       }
-      expect((await db.query('select 1 from documents where booking_id=$1', [bookingB])).rows).toHaveLength(0);
+      // drivers and documents belong to the account, not to a booking
+      expect(await count('drivers')).toBe(1);
+      expect((await one<{ owner_id: string }>('select owner_id from drivers')).owner_id).toBe(renterA);
+      expect(await count('documents')).toBe(1);
+      expect((await one<{ storage_path: string }>('select storage_path from documents')).storage_path).toBe(`${bookingA}/licence.jpg`);
+      expect((await db.query('select 1 from documents where storage_path=$1', [`${bookingB}/licence.jpg`])).rows).toHaveLength(0);
       expect((await db.query('select 1 from agreements where booking_id=$1', [bookingB])).rows).toHaveLength(0);
     });
   });
@@ -436,7 +440,7 @@ describe('row level security', () => {
         `update bookings set payment_status='paid', rental_total_sen=1`,
         `update vehicle_models set daily_rate_sen=1`,
         `update drivers set status='approved'`,
-        `insert into verification_decisions (booking_id, driver_id, decision) select booking_id, id, 'approved' from drivers`,
+        `insert into verification_decisions (driver_id, decision) select id, 'approved' from drivers`,
         `delete from documents`,
         `insert into occupancy (vehicle_id, period, kind) select vehicle_id, tstzrange(now(), now() + interval '1 day', '[)'), 'block' from bookings`,
       ];

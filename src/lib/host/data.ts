@@ -22,8 +22,7 @@ export async function listHostBookings(): Promise<HostBooking[]> {
 
 /**
  * One of the host's bookings with its drivers (name, verified, last four
- * licence characters only). Null when it is not theirs. The drivers view is
- * added with account-level drivers; until then the list is empty.
+ * licence characters only). Null when it is not theirs.
  */
 export async function getHostBooking(id: string): Promise<{ booking: HostBooking; drivers: HostBookingDriver[] } | null> {
   if (!UUID.test(id)) return null;
@@ -31,11 +30,11 @@ export async function getHostBooking(id: string): Promise<{ booking: HostBooking
   const { data: booking, error } = await supabase.from('host_bookings').select('*').eq('id', id).maybeSingle();
   if (error) throw new Error('Could not load booking');
   if (!booking) return null;
-  // The error is ignored on purpose: the view does not exist until Task 7, which removes this ignore.
-  const { data: drivers } = await supabase
+  const { data: drivers, error: driversError } = await supabase
     .from('host_booking_drivers')
     .select('*')
     .eq('booking_id', id)
     .order('is_primary', { ascending: false });
+  if (driversError) throw new Error('Could not load booking drivers');
   return { booking: booking as HostBooking, drivers: (drivers ?? []) as HostBookingDriver[] };
 }
