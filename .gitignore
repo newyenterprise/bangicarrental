@@ -33,6 +33,7 @@ yarn-error.log*
 # env files (never commit real values; the template is kept)
 .env*
 !.env.example
+!.env.rehearsal.example
 
 # tests
 /test-results

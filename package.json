@@ -11,6 +11,10 @@
     "test": "vitest run tests/unit tests/db",
     "test:integration": "vitest run tests/integration",
     "test:e2e": "playwright test",
+    "stack:start": "node scripts/local-stack.mjs start",
+    "stack:reset": "supabase db reset",
+    "stack:stop": "supabase stop --no-backup",
+    "test:local": "node scripts/local-stack.mjs test",
     "db:push": "supabase db push",
     "admin:grant": "node scripts/grant-admin.mjs",
     "cleanup:test-data": "node scripts/cleanup-test-data.mjs"

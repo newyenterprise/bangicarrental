@@ -1,14 +1,16 @@
 import { defineConfig, devices } from '@playwright/test';
 import { config } from 'dotenv';
 
-config({ path: '.env.local', quiet: true });
+// ENV_FILE picks the settings file: .env.local by default, .env.rehearsal for the local stack (pnpm test:local).
+config({ path: process.env.ENV_FILE || '.env.local', quiet: true });
 
 const baseURL = process.env.E2E_BASE_URL || 'http://localhost:3000';
 
 /**
  * Browser tests at phone and desktop widths. They need a running app that is
- * connected to the (test) Supabase project: `pnpm test:e2e` starts `pnpm dev`
- * unless E2E_BASE_URL points at an already running site.
+ * connected to a test Supabase project: `pnpm test:e2e` starts `pnpm dev`
+ * unless E2E_BASE_URL points at an already running site. `pnpm test:local` runs
+ * them against the local Supabase stack with its own dev server on port 3100.
  */
 export default defineConfig({
   testDir: './tests/e2e',

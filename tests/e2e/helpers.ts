@@ -7,7 +7,7 @@ export const testEmail = (name: string) => `e2e-${RUN}-${name}@example.test`;
 
 function required(name: string): string {
   const value = process.env[name];
-  if (!value) throw new Error(`${name} is required for e2e tests (.env.local)`);
+  if (!value) throw new Error(`${name} is required for e2e tests (the ENV_FILE, .env.local by default)`);
   return value;
 }
 

@@ -7,6 +7,10 @@
 //                                          email and audit entry (use once, before the
 //                                          first real customer; never after)
 //
+// The settings come from the file named by ENV_FILE (default .env.local). The script runs
+// only against a local Supabase stack (ENV_FILE=.env.rehearsal); to run it against any other
+// project, such as production, add --remote to every command above.
+//
 // For test accounts (*@example.test) it removes, in this order: the photos and papers
 // of their cars and their own host papers (files and rows), their bookings and every
 // other booking made with a test email, the admin blocks on their cars, their cars,
@@ -25,12 +29,14 @@
 // with a non-zero code.
 import { config } from 'dotenv';
 import { createClient } from '@supabase/supabase-js';
+import { isLocalSupabaseUrl } from './local-stack.mjs';
 
-config({ path: '.env.local', quiet: true });
+config({ path: process.env.ENV_FILE || '.env.local', quiet: true });
 config({ quiet: true });
 
 const args = process.argv.slice(2);
 const all = args.includes('--all');
+const remote = args.includes('--remote');
 const confirmArg = args.find((a) => a.startsWith('--confirm'));
 const confirmed = all ? confirmArg === '--confirm=WIPE-ALL-BOOKINGS' : confirmArg === '--confirm';
 const TEST_DOMAIN = '@example.test';
@@ -49,6 +55,11 @@ const url = process.env.SUPABASE_URL;
 const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
 if (!url || !key) {
   console.error('SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set (see .env.example).');
+  process.exit(1);
+}
+if (!remote && !isLocalSupabaseUrl(url)) {
+  console.error(`Refusing to run: ${new URL(url).host} is not a local Supabase stack.`);
+  console.error('Use ENV_FILE=.env.rehearsal for the local stack, or add --remote to run against the project in the settings file.');
   process.exit(1);
 }
 const db = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
