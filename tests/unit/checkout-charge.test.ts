@@ -107,6 +107,20 @@ describe('the amount charged at checkout', () => {
     expect(payment(fake)).toMatchObject({ amount_sen: 70000 });
   });
 
+  it('refuses, before Stripe charges anything, lines that do not add up to the booking total', async () => {
+    const fake = newFake();
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    // The rental, fee and deposit come to 123500, but the booking says 120000.
+    await expect(createCheckout('stripe', input({ total_sen: 120000 }))).rejects.toThrow('PAYMENT_UNAVAILABLE');
+    expect(state.stripeArgs).toBeNull();
+    expect(payment(fake)).toBeUndefined();
+    // An in-person deposit is not a line: a total that still counts it is refused too.
+    await expect(createCheckout('stripe', input({ deposit_online: false, service_fee_sen: 0, total_sen: 120000 }))).rejects.toThrow('PAYMENT_UNAVAILABLE');
+    expect(state.stripeArgs).toBeNull();
+    expect(logged).toHaveBeenCalledWith('[payments] checkout lines do not add up to the booking total', 'b1');
+    logged.mockRestore();
+  });
+
   it('charges Billplz the total, described as before', async () => {
     const fake = newFake();
     await createCheckout('billplz', input());

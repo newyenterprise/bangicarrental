@@ -61,6 +61,12 @@ export async function createCheckoutSession(input: {
       description: en ? 'Returned after the car is returned' : 'Dipulangkan selepas kereta dipulangkan',
     },
   ].filter((line) => line.amountSen > 0);
+  // The renter must be charged exactly what the payment is confirmed against: a mismatch would take the money and
+  // then leave the booking needing attention, so nothing is charged.
+  if (lines.reduce((sum, line) => sum + line.amountSen, 0) !== booking.total_sen) {
+    console.error('[payments] checkout lines do not add up to the booking total', booking.id);
+    throw new Error('PAYMENT_UNAVAILABLE');
+  }
   const session = await stripe.checkout.sessions.create(
     {
       mode: 'payment',
