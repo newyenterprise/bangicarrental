@@ -42,7 +42,7 @@ const collected = (id: string) => ({ kind: 'collected', amount_sen: 50000, idemp
 
 describe('releaseDueDeposits', () => {
   // A small stand-in for the bookings table: what the scheduled task lists and what it changes.
-  type Row = { deposit_hold: boolean; deposit_hold_reason: string | null; deposit_release_at: string | null };
+  type Row = { deposit_hold: boolean; deposit_release_at: string | null };
   let rows: Record<string, Row>;
   let ledgers: Record<string, Ledger>;
   let calls: FakeCall[];
@@ -53,7 +53,7 @@ describe('releaseDueDeposits', () => {
 
   function setup(due: string[]) {
     for (const id of due) {
-      rows[id] = { deposit_hold: false, deposit_hold_reason: null, deposit_release_at: new Date(Date.now() - 60_000).toISOString() };
+      rows[id] = { deposit_hold: false, deposit_release_at: new Date(Date.now() - 60_000).toISOString() };
       ledgers[id] ??= { refunds: [], deposits: [collected(id)] };
     }
     const fake = fakeSupabase((call: FakeCall): FakeResult => {
@@ -131,9 +131,17 @@ describe('releaseDueDeposits', () => {
     issueRefund.mockResolvedValue(refundFails);
     setup(['b1']);
     expect(await releaseDueDeposits()).toBe(0);
-    expect(rows.b1).toMatchObject({ deposit_hold: true, deposit_hold_reason: RELEASE_FAILED_REASON });
+    expect(rows.b1).toMatchObject({ deposit_hold: true });
+    // The reason is for the admin only: it goes into the audit entry, never onto the booking the renter reads.
+    expect(rows.b1).not.toHaveProperty('deposit_hold_reason');
     expect(RELEASE_FAILED_REASON).toBe('Bayaran balik automatik gagal / Automatic refund failed');
-    expect(audit).toHaveBeenCalledWith({ action: 'deposit.release_failed', bookingId: 'b1', entityType: 'booking', entityId: 'b1', metadata: { code: 'PROVIDER_FAILED' } });
+    expect(audit).toHaveBeenCalledWith({
+      action: 'deposit.release_failed',
+      bookingId: 'b1',
+      entityType: 'booking',
+      entityId: 'b1',
+      metadata: { code: 'PROVIDER_FAILED', reason: RELEASE_FAILED_REASON },
+    });
 
     issueRefund.mockClear();
     expect(await releaseDueDeposits()).toBe(0);
@@ -145,7 +153,7 @@ describe('releaseDueDeposits', () => {
     setup(['b1']);
     await releaseDueDeposits();
     expect(rows.b1.deposit_hold).toBe(true);
-    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ action: 'deposit.release_failed', metadata: { code: 'EXCEEDS_PAID' } }));
+    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ action: 'deposit.release_failed', metadata: { code: 'EXCEEDS_PAID', reason: RELEASE_FAILED_REASON } }));
   });
 
   it('does not let twenty failing deposits keep a healthy one waiting: it is returned on the second run', async () => {
@@ -188,7 +196,7 @@ describe('releaseDueDeposits', () => {
     readFails = false;
     issueRefund.mockResolvedValue({ ok: false, code: 'FAILED' } satisfies RefundResult); // no code: a connection error
     expect(await releaseDueDeposits()).toBe(0);
-    for (const id of ['b1', 'b2']) expect(rows[id]).toMatchObject({ deposit_hold: false, deposit_hold_reason: null, deposit_release_at: expect.any(String) });
+    for (const id of ['b1', 'b2']) expect(rows[id]).toMatchObject({ deposit_hold: false, deposit_release_at: expect.any(String) });
     expect(audit).not.toHaveBeenCalled();
   });
 
@@ -239,9 +247,11 @@ describe('scheduleDepositRelease', () => {
 
   it('holds the deposit with the problem as the reason when the return had a problem', async () => {
     await scheduleDepositRelease('b1', true);
-    expect(update().payload).toMatchObject({ deposit_hold: true, deposit_hold_reason: 'Dent on the rear door' });
+    expect(update().payload).toMatchObject({ deposit_hold: true });
     expect(update().payload).not.toHaveProperty('deposit_release_at');
-    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ action: 'deposit.held', bookingId: 'b1' }));
+    // The problem note is the hold's reason: in the audit entry only, never on the booking the renter reads.
+    expect(update().payload).not.toHaveProperty('deposit_hold_reason');
+    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ action: 'deposit.held', bookingId: 'b1', metadata: { by: 'return_problem', reason: 'Dent on the rear door' } }));
   });
 });
 

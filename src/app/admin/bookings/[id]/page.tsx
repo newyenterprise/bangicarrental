@@ -21,7 +21,7 @@ import {
 } from '@/lib/admin/labels';
 import { requireAdmin } from '@/lib/auth';
 import { isPaid, licenceCovers, missingDocuments } from '@/lib/booking-state';
-import { depositLeft } from '@/lib/deposit';
+import { depositLeft, readHoldReasons } from '@/lib/deposit';
 import { PICKUP_BLOCKER_MESSAGE, expiredPapers } from '@/lib/handover-rules';
 import { getLocale, pick } from '@/lib/i18n/server';
 import { formatRM } from '@/lib/money';
@@ -54,11 +54,14 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
   const { booking, model, vehicle, drivers, documents, agreements, currentAgreement, payments, refunds, requests, handovers, handoverPhotos, deposits, state } = bundle;
 
   const db = createServiceClient();
-  const [{ data: unitRows }, { data: hostRow }, { data: ledgerRows }] = await Promise.all([
+  const [{ data: unitRows }, { data: hostRow }, { data: ledgerRows }, holdReasons] = await Promise.all([
     db.from('vehicles').select('*, vehicle_models(name)').eq('active', true).order('created_at'),
     db.from('hosts').select('id, is_business, display_name, legal_name').eq('id', booking.host_id).maybeSingle(),
     db.from('host_ledger').select('kind, amount_sen, idempotency_key, payout_id').eq('booking_id', booking.id),
+    // Why the deposit is held back: in the hold's audit entry only, never on the booking (the renter reads it).
+    booking.deposit_hold ? readHoldReasons([booking.id]).catch(() => null) : Promise.resolve(null),
   ]);
+  const holdReason = holdReasons?.get(booking.id)?.reason ?? null;
   const units = (unitRows ?? []) as (Vehicle & { vehicle_models: { name: string } | null })[];
   // A community host earns the rental less the commission, and may be given a deposit deduction; the business keeps both.
   const community = !!hostRow && !hostRow.is_business;
@@ -397,7 +400,7 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
                   {booking.deposit_hold ? (
                     <>
                       <span className="tag tag-warn">{L('Ditahan', 'Held back')}</span>
-                      {booking.deposit_hold_reason && <span className="mt-1 block text-sm whitespace-pre-line" data-testid="deposit-hold-reason">{booking.deposit_hold_reason}</span>}
+                      {holdReason && <span className="mt-1 block text-sm whitespace-pre-line" data-testid="deposit-hold-reason">{holdReason}</span>}
                     </>
                   ) : booking.deposit_release_at ? (
                     `${L('Dijadualkan', 'Scheduled for')} ${formatDateTime(booking.deposit_release_at, locale)}`

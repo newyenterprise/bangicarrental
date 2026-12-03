@@ -249,10 +249,11 @@ export type Booking = {
   total_sen: number;
   /** When an online deposit is returned by itself; set when the return is confirmed without a problem. */
   deposit_release_at: string | null;
-  /** An online deposit held back (a problem at the return, or the admin's decision) until the admin releases it. */
+  /**
+   * An online deposit held back (a problem at the return, the admin's decision, or a failed automatic refund) until
+   * the admin releases it. Why is in the hold's audit entry only: the renter reads every column of their booking.
+   */
   deposit_hold: boolean;
-  /** Why the deposit is held back. Admin only: never shown to the renter. */
-  deposit_hold_reason: string | null;
   quote: Record<string, unknown>;
   refunded_sen: number;
   details_version: number;

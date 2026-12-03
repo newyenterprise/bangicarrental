@@ -7,12 +7,14 @@
 -- deposit was taken at pickup is not touched.
 
 -- ---------------------------------------------------------------------------
--- Bookings: when the deposit is due back, and whether it is held back
+-- Bookings: when the deposit is due back, and whether it is held back. The
+-- reason for a hold is not stored here: a renter reads every column of their
+-- own booking, so the reason goes only into the hold's audit log entry, which
+-- only admins read.
 -- ---------------------------------------------------------------------------
 alter table public.bookings
   add column deposit_release_at timestamptz,
-  add column deposit_hold boolean not null default false,
-  add column deposit_hold_reason text;
+  add column deposit_hold boolean not null default false;
 
 -- The scheduled task looks for deposits that are due.
 create index bookings_deposit_release_idx on public.bookings (deposit_release_at) where deposit_release_at is not null;

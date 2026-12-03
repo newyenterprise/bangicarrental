@@ -405,11 +405,31 @@ describe('returning the deposit', () => {
 
   it('adds the release columns with nothing scheduled and nothing held', async () => {
     const b = await paidBooking(40);
-    expect(await one('select deposit_release_at, deposit_hold, deposit_hold_reason from bookings where id = $1', [b])).toEqual({
+    expect(await one('select deposit_release_at, deposit_hold from bookings where id = $1', [b])).toEqual({
       deposit_release_at: null,
       deposit_hold: false,
-      deposit_hold_reason: null,
     });
+  });
+
+  it('keeps the reason for a hold out of every column the renter can read: it is only in the admin-only audit log', async () => {
+    const renter = await createUser(db, 'hold-reason-renter@example.test');
+    const b = await paidBooking(48);
+    await db.query('update bookings set renter_id = $1 where id = $2', [renter, b]);
+    const reason = 'Admin only: renter seemed to have damaged the bumper';
+    // What the hold actions write: the flag on the booking, the reason in the audit entry.
+    await db.query('update bookings set deposit_hold = true where id = $1', [b]);
+    await db.query(
+      "insert into audit_log (actor_id, actor_role, action, booking_id, entity_type, entity_id, metadata) values ($1, 'admin', 'deposit.held', $2, 'booking', $4, $3)",
+      [admin, b, JSON.stringify({ by: 'admin', reason }), b],
+    );
+    const own = await asUser(db, renter, () => db.query<Record<string, unknown>>('select * from bookings where id = $1', [b]));
+    expect(own.rows).toHaveLength(1);
+    expect(Object.keys(own.rows[0])).not.toContain('deposit_hold_reason');
+    expect(JSON.stringify(own.rows[0])).not.toContain(reason);
+    expect(own.rows[0].deposit_hold).toBe(true);
+    const audit = await asUser(db, renter, () => db.query('select metadata from audit_log where booking_id = $1', [b]));
+    expect(audit.rows).toHaveLength(0);
+    expect((await asUser(db, admin, () => db.query("select metadata from audit_log where booking_id = $1 and action = 'deposit.held'", [b]))).rows).toEqual([{ metadata: { by: 'admin', reason } }]);
   });
 
   it('lowers the deposit refund cap by a deduction', async () => {

@@ -120,7 +120,6 @@ const booking = (over: Partial<Booking> = {}): Booking => ({
   total_sen: 123500,
   deposit_release_at: null,
   deposit_hold: false,
-  deposit_hold_reason: null,
   quote: {},
   refunded_sen: 0,
   details_version: 1,

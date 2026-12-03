@@ -310,7 +310,7 @@ test.describe('refunds by bank transfer', () => {
       return (await response.json()) as { deposits: number };
     };
     const booking = async (id: string) =>
-      (await db.from('bookings').select('rental_status, deposit_status, deposit_release_at, deposit_hold, deposit_hold_reason').eq('id', id).single()).data!;
+      (await db.from('bookings').select('rental_status, deposit_status, deposit_release_at, deposit_hold').eq('id', id).single()).data!;
     const depositRefunds = async (id: string) =>
       (await db.from('refunds').select('amount_sen, status, idempotency_key').eq('booking_id', id).eq('purpose', 'deposit')).data ?? [];
     const returnCar = (id: string, problem?: string) => confirmReturn(admin, adminUser, id, problem);
@@ -350,7 +350,10 @@ test.describe('refunds by bank transfer', () => {
       const note = `Calar pada pintu belakang ${RUN}`;
       const dented = await billplzBooking(20, renterMail, renterUser);
       await returnCar(dented.id, note);
-      expect(await booking(dented.id)).toMatchObject({ deposit_status: 'collected', deposit_hold: true, deposit_hold_reason: note, deposit_release_at: null });
+      expect(await booking(dented.id)).toMatchObject({ deposit_status: 'collected', deposit_hold: true, deposit_release_at: null });
+      // The note is the hold's reason, kept in the admin-only audit log and not on the booking the renter reads.
+      const { data: holdEntry } = await db.from('audit_log').select('metadata').eq('booking_id', dented.id).eq('action', 'deposit.held').single();
+      expect(holdEntry!.metadata).toEqual({ by: 'return_problem', reason: note });
       await tick();
       expect(await depositRefunds(dented.id)).toEqual([]);
 
@@ -383,7 +386,7 @@ test.describe('refunds by bank transfer', () => {
       await admin.getByRole('button', { name: 'Ya, teruskan' }).click();
       await expect(admin.getByText('menunggu dalam baris bayaran balik untuk pindahan bank')).toBeVisible();
       expect(await depositRefunds(dented.id)).toEqual([{ amount_sen: 38000, status: 'pending', idempotency_key: `deposit-release:${dented.id}` }]);
-      expect(await booking(dented.id)).toMatchObject({ deposit_hold: false, deposit_hold_reason: null, deposit_release_at: null });
+      expect(await booking(dented.id)).toMatchObject({ deposit_hold: false, deposit_release_at: null });
       const { data: dentedAudit } = await db.from('audit_log').select('action, actor_id').eq('booking_id', dented.id).in('action', ['deposit.held', 'deposit.hold_released', 'deposit.released']);
       expect(dentedAudit).toEqual(
         expect.arrayContaining([

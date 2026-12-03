@@ -7,8 +7,13 @@ import type { Booking, DepositTransaction, Refund } from './types';
 
 /** Bookings released per scheduled run; the rest wait for the next minute. */
 const RELEASE_BATCH = 20;
-/** Why the scheduled task held a deposit whose refund cannot succeed by retrying. Shown to the admin only. */
+/**
+ * Why the scheduled task held a deposit whose refund cannot succeed by retrying. Shown to the admin only: like
+ * every hold reason it is written to the hold's audit entry, never to the booking, whose every column the renter reads.
+ */
 export const RELEASE_FAILED_REASON = 'Bayaran balik automatik gagal / Automatic refund failed';
+/** The audit actions that hold a deposit back; their metadata carries the reason ('reason') and who held it ('by'). */
+export const HOLD_ACTIONS = ['deposit.held', 'deposit.release_failed'] as const;
 /**
  * Refusals that the same request would meet again: the database turned the refund down, or the refund itself
  * failed (its row is 'failed'). A read or settle error, or an error with no code, may pass on the next run.
@@ -25,16 +30,18 @@ export function depositLeft(depositSen: number, deductions: number, returned: nu
 /**
  * Called when a return is confirmed (or a problem is marked on a confirmed return). Only a deposit paid online
  * and still held is touched; a booking whose deposit was taken at pickup keeps its old handling. With a problem
- * the deposit is held back, with the handover's problem note as the reason, until the admin releases it; the
- * release time is left as it was. Without one it is released deposit_release_hours from now.
+ * the deposit is held back, with the handover's problem note as the reason (in the audit entry only), until the
+ * admin releases it; the release time is left as it was. Without one it is released deposit_release_hours from now.
  */
 export async function scheduleDepositRelease(bookingId: string, problem: boolean): Promise<void> {
   const db = createServiceClient();
   let change: Partial<Booking>;
+  let reason: string | null = null;
   if (problem) {
     const { data: handover, error } = await db.from('handovers').select('problem_note').eq('booking_id', bookingId).eq('kind', 'return').maybeSingle();
     if (error) throw new Error(`return problem not read: ${error.code}`);
-    change = { deposit_hold: true, deposit_hold_reason: (handover?.problem_note ?? '').trim() || null };
+    change = { deposit_hold: true };
+    reason = (handover?.problem_note ?? '').trim() || null;
   } else {
     const { data: settings, error } = await db.from('app_settings').select('deposit_release_hours').eq('id', 1).single();
     if (error || !settings) throw new Error(`release hours not read: ${error?.code}`);
@@ -54,7 +61,7 @@ export async function scheduleDepositRelease(bookingId: string, problem: boolean
     bookingId,
     entityType: 'booking',
     entityId: bookingId,
-    metadata: problem ? { by: 'return_problem' } : { release_at: change.deposit_release_at },
+    metadata: problem ? { by: 'return_problem', reason } : { release_at: change.deposit_release_at },
   });
 }
 
@@ -139,17 +146,49 @@ export async function releaseDeposit(bookingId: string, actor: SessionUser | nul
 }
 
 /**
- * Takes a deposit whose release failed for good out of the scheduled task's queue: it is held back with a
- * system reason for the admin, who can return it with "return now" (a new attempt under a new key) or the Refund form.
+ * Takes a deposit whose release failed for good out of the scheduled task's queue: it is held back, with a
+ * system reason in the audit entry for the admin, who can return it with "return now" (a new attempt under a new
+ * key) or the Refund form.
  */
 async function holdAfterFailure(bookingId: string, code: string): Promise<void> {
   const { error } = await createServiceClient()
     .from('bookings')
-    .update({ deposit_hold: true, deposit_hold_reason: RELEASE_FAILED_REASON, updated_at: new Date().toISOString() })
+    .update({ deposit_hold: true, updated_at: new Date().toISOString() })
     .eq('id', bookingId)
     .eq('deposit_status', 'collected');
   if (error) console.error('[deposit] failed release not held', bookingId, error.code);
-  await audit({ action: 'deposit.release_failed', bookingId, entityType: 'booking', entityId: bookingId, metadata: { code } });
+  await audit({ action: 'deposit.release_failed', bookingId, entityType: 'booking', entityId: bookingId, metadata: { code, reason: RELEASE_FAILED_REASON } });
+}
+
+/** Why a deposit is held back, from the latest hold audit entry: the reason, who held it, when, and whether a failed release did. */
+export type HoldReason = { reason: string | null; by: string | null; at: string; releaseFailed: boolean };
+
+type HoldAuditRow = { booking_id: string | null; action: string; metadata: Record<string, unknown> | null; created_at: string };
+
+/** The latest hold of each booking among audit entries of HOLD_ACTIONS, newest first or in any order. */
+export function latestHolds(rows: HoldAuditRow[]): Map<string, HoldReason> {
+  const holds = new Map<string, HoldReason>();
+  for (const row of [...rows].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))) {
+    if (!row.booking_id || holds.has(row.booking_id) || !(HOLD_ACTIONS as readonly string[]).includes(row.action)) continue;
+    const meta = row.metadata ?? {};
+    const reason = typeof meta.reason === 'string' && meta.reason.trim() ? meta.reason : null;
+    const releaseFailed = row.action === 'deposit.release_failed';
+    holds.set(row.booking_id, { reason, by: releaseFailed ? 'system' : typeof meta.by === 'string' ? meta.by : null, at: row.created_at, releaseFailed });
+  }
+  return holds;
+}
+
+/** Admin pages only (read with the service client after the admin check): why each of these deposits is held back. */
+export async function readHoldReasons(bookingIds: string[]): Promise<Map<string, HoldReason>> {
+  if (!bookingIds.length) return new Map();
+  const { data, error } = await createServiceClient()
+    .from('audit_log')
+    .select('booking_id, action, metadata, created_at')
+    .in('booking_id', bookingIds)
+    .in('action', [...HOLD_ACTIONS])
+    .order('created_at', { ascending: false });
+  if (error) throw new Error(`hold reasons not read: ${error.code}`);
+  return latestHolds((data ?? []) as HoldAuditRow[]);
 }
 
 /**

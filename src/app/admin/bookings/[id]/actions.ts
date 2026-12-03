@@ -219,8 +219,10 @@ async function heldOnlineDeposit(id: string) {
 }
 
 /**
- * Holds an online deposit back (for example while damage is checked), with a reason. The release time is kept
- * as it is: the scheduled task skips a held deposit, and releasing it later does not depend on that time.
+ * Holds an online deposit back (for example while damage is checked), with a reason. The reason is for admins
+ * only, so it goes into the audit entry and never onto the booking, whose every column the renter can read. The
+ * release time is kept as it is: the scheduled task skips a held deposit, and releasing it later does not depend
+ * on that time.
  */
 export async function holdDepositAction(_prev: FormState, form: FormData): Promise<FormState> {
   const actor = await admin();
@@ -235,14 +237,14 @@ export async function holdDepositAction(_prev: FormState, form: FormData): Promi
 
   const { data: held, error } = await createServiceClient()
     .from('bookings')
-    .update({ deposit_hold: true, deposit_hold_reason: reason, updated_at: new Date().toISOString() })
+    .update({ deposit_hold: true, updated_at: new Date().toISOString() })
     .eq('id', id)
     .eq('deposit_online', true)
     .eq('deposit_status', 'collected')
     .select('id');
   if (error) return { error: dbError(error), values };
   if (!held?.length) return { warn: ['Deposit ini sudah diselesaikan.', 'This deposit was already settled.'] };
-  await audit({ actor, action: 'deposit.held', bookingId: id, entityType: 'booking', entityId: id, metadata: { by: 'admin' } });
+  await audit({ actor, action: 'deposit.held', bookingId: id, entityType: 'booking', entityId: id, metadata: { by: 'admin', reason } });
   refresh(id);
   revalidatePath(`/bookings/${id}`);
   return { ok: ['Deposit ditahan. Ia tidak akan dipulangkan sehingga anda melepaskannya.', 'Deposit held. It will not be returned until you release it.'] };
@@ -266,7 +268,7 @@ export async function releaseDepositAction(_prev: FormState, form: FormData): Pr
 
   const { error } = await createServiceClient()
     .from('bookings')
-    .update({ deposit_hold: false, deposit_hold_reason: null, deposit_release_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+    .update({ deposit_hold: false, deposit_release_at: new Date().toISOString(), updated_at: new Date().toISOString() })
     .eq('id', id)
     .eq('deposit_status', 'collected');
   if (error) return { error: dbError(error) };
