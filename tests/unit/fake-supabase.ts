@@ -51,6 +51,7 @@ export function fakeSupabase(handler: FakeHandler) {
       limit: () => builder,
       single: () => builder,
       maybeSingle: () => builder,
+      abortSignal: () => builder,
       then: <T>(resolve: (value: Awaited<ReturnType<typeof answer>>) => T, reject?: (reason: unknown) => T) => answer(call).then(resolve, reject),
     };
     return builder;

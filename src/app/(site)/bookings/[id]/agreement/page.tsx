@@ -65,8 +65,9 @@ export default async function AgreementPage({ params }: PageProps<'/bookings/[id
 
   let agreements = await loadAgreements();
   let agreement = agreements.find((a) => a.status !== 'superseded') ?? null;
-  if (!agreement && driversReady(booking, drivers) && booking.status === 'confirmed') {
-    // Generated lazily in case it was not created at approval time (for example no template was published yet).
+  if ((!agreement || agreement.status === 'pending_signature') && driversReady(booking, drivers) && booking.status === 'confirmed') {
+    // Generated lazily in case it was not created at approval time (for example no template was published yet), and
+    // regenerated when the unsigned one is stale (a new template version was published since it was made).
     await ensureAgreementCurrent(id);
     agreements = await loadAgreements();
     agreement = agreements.find((a) => a.status !== 'superseded') ?? null;

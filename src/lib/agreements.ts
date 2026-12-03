@@ -113,13 +113,57 @@ function hashIsCurrent(loaded: Loaded, stored: string): boolean {
   return stored === detailsHash(loaded) || (loaded.host.is_business && stored === detailsHash(loaded, false));
 }
 
+/** A template as the agreement code reads it. */
+export type TemplateChoice = Pick<AgreementTemplate, 'id' | 'locale' | 'version' | 'status' | 'title' | 'body'>;
+
+/** The placeholder only the agreement text for a deposit paid online uses ("paid online: rental, fee and deposit"). */
+const TOTAL_PAID = /\{\{\s*total_paid\s*\}\}/;
+
+/**
+ * The template an agreement for this booking is made from. A booking whose deposit is paid online gets the
+ * published template of its language (or of the first published language). A booking whose deposit is taken in
+ * person (made before the fees) must never get the "paid online" text: it gets the newest published or archived
+ * template of that language that does not use {{total_paid}}, or the published one when there is none. Drafts are
+ * never used. Null when nothing is published.
+ */
+export function chooseTemplate<T extends TemplateChoice>(templates: T[], booking: Pick<Booking, 'locale' | 'deposit_online'>): T | null {
+  const published = templates.filter((t) => t.status === 'published');
+  const current = published.find((t) => t.locale === booking.locale) ?? published[0];
+  if (!current) return null;
+  if (booking.deposit_online) return current;
+  const withoutTotal = templates
+    .filter((t) => t.locale === current.locale && (t.status === 'published' || t.status === 'archived') && !TOTAL_PAID.test(t.body))
+    .sort((a, b) => b.version - a.version);
+  return withoutTotal[0] ?? current;
+}
+
+/**
+ * Whether an agreement still stands for the booking. Changed details always need a new one. An agreement still
+ * waiting for a signature must also be made from the template the booking gets now (chooseTemplate), so publishing a
+ * new version regenerates the unsigned ones; a signed agreement is never touched by a template change. With no
+ * template published, an agreement whose details match is kept.
+ */
+export function agreementIsCurrent(loaded: Loaded, agreement: Pick<Agreement, 'details_hash' | 'status' | 'template_id'>, template: Pick<AgreementTemplate, 'id'> | null): boolean {
+  if (!hashIsCurrent(loaded, agreement.details_hash)) return false;
+  if (agreement.status === 'signed' || !template) return true;
+  return agreement.template_id === template.id;
+}
+
+/** The templates an agreement can be made from: published and archived (drafts are never used). */
+async function usableTemplates(): Promise<TemplateChoice[]> {
+  const { data } = await createServiceClient().from('agreement_templates').select('id, locale, version, status, title, body').in('status', ['published', 'archived']);
+  return (data ?? []) as TemplateChoice[];
+}
+
 export type EnsureResult = 'created' | 'unchanged' | 'not_ready' | 'no_template';
 
 /**
  * Makes sure the booking has an agreement that matches its current details.
- * Called after a driver is approved and after any material change. When the
- * details differ from the current agreement, that one is kept as superseded
- * and a new version is generated for signature.
+ * Called after a driver is approved and after any material change, and before
+ * an unsigned agreement is shown. When the details differ from the current
+ * agreement, or an unsigned one was made from a template the booking no longer
+ * gets (a new version was published), that one is kept as superseded and a new
+ * version is generated for signature (agreementIsCurrent).
  */
 export async function ensureAgreementCurrent(bookingId: string, actor: SessionUser | null = null): Promise<EnsureResult> {
   const db = createServiceClient();
@@ -129,12 +173,9 @@ export async function ensureAgreementCurrent(bookingId: string, actor: SessionUs
   if (booking.status !== 'confirmed' || !driversReady(booking, drivers)) return 'not_ready';
 
   const hash = detailsHash(loaded);
-  const current = await getCurrentAgreement(bookingId);
-  if (current && hashIsCurrent(loaded, current.details_hash)) return 'unchanged';
-
-  const { data: templates } = await db.from('agreement_templates').select('*').eq('status', 'published');
-  const published = (templates ?? []) as AgreementTemplate[];
-  const template = published.find((t) => t.locale === booking.locale) ?? published[0];
+  const [current, templates] = await Promise.all([getCurrentAgreement(bookingId), usableTemplates()]);
+  const template = chooseTemplate(templates, booking);
+  if (current && agreementIsCurrent(loaded, current, template)) return 'unchanged';
   if (!template) return 'no_template';
 
   const locale: Locale = template.locale;
@@ -200,8 +241,8 @@ export async function signAgreement(input: {
 
   const loaded = await load(agreement.booking_id);
   if (!loaded || loaded.booking.renter_id !== input.user.id) return { ok: false, code: 'errFailed' };
-  // Details changed while the page was open: do not sign a stale version.
-  if (!hashIsCurrent(loaded, agreement.details_hash)) {
+  // Details changed, or a new template version was published, while the page was open: do not sign a stale version.
+  if (!agreementIsCurrent(loaded, agreement, chooseTemplate(await usableTemplates(), loaded.booking))) {
     await ensureAgreementCurrent(agreement.booking_id);
     return { ok: false, code: 'errStale' };
   }

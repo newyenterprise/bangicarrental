@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { PDFDocument } from 'pdf-lib';
 import { computeBookingState, driverDetailsComplete, missingDocuments } from '@/lib/booking-state';
-import { agreementMoneyValues, detailsHash, normalizeTemplateText, renderTemplate, type Loaded } from '@/lib/agreements';
+import { agreementIsCurrent, agreementMoneyValues, chooseTemplate, detailsHash, normalizeTemplateText, renderTemplate, type Loaded } from '@/lib/agreements';
 import { driverEditable, licenceCovers } from '@/lib/drivers';
 import { BOOKINGLESS_TEMPLATES, renderEmail, type EmailTemplate } from '@/lib/email/templates';
 import { daysUntil, remindablePapers, EXPIRY_REMINDER_DAYS } from '@/lib/host/expiry';
@@ -585,6 +585,64 @@ describe('agreement money', () => {
     expect(detailsHash(loaded(booking()))).toBe(base);
     expect(detailsHash(loaded(booking({ service_fee_sen: 3600 })))).not.toBe(base);
     expect(detailsHash(loaded(booking({ total_sen: 123600 })))).not.toBe(base);
+  });
+});
+
+describe('which agreement template a booking gets, and when an unsigned agreement is stale', () => {
+  const loaded = (b: Booking): Loaded => ({
+    booking: b,
+    drivers: [{ ...driver({ status: 'approved' }), booking_id: b.id, is_primary: true }] as unknown as Loaded['drivers'],
+    host: { legal_name: 'Bangi Enterprise', is_business: true },
+    model: {} as Loaded['model'],
+    vehicle: { id: 'v1', registration_no: 'ABC 1234' } as Loaded['vehicle'],
+  });
+  const template = (id: string, locale: 'ms' | 'en', version: number, status: 'published' | 'archived' | 'draft', body: string) => ({ id, locale, version, status, title: 't', body });
+  // v1: the deposit at pickup; v2 (published): the deposit paid online, naming {{ total_paid }}.
+  const msV1 = template('ms-1', 'ms', 1, 'archived', 'Deposit {{deposit}} dibayar semasa ambil.');
+  const msV2 = template('ms-2', 'ms', 2, 'published', 'Jumlah dibayar: {{ total_paid }}.');
+  const msV3Draft = template('ms-3', 'ms', 3, 'draft', 'Draf {{deposit}}.');
+  const enV2 = template('en-2', 'en', 2, 'published', 'Total paid: {{total_paid}}.');
+  const all = [msV1, msV2, msV3Draft, enV2];
+  const online = booking();
+  const inPerson = booking({ deposit_online: false, service_fee_pct: 0, service_fee_sen: 0, total_sen: 70000 });
+
+  it('gives a booking whose deposit is paid online the published template of its language', () => {
+    expect(chooseTemplate(all, online)?.id).toBe('ms-2');
+    expect(chooseTemplate(all, { ...online, locale: 'en' })?.id).toBe('en-2');
+  });
+
+  it('gives a booking whose deposit is taken in person the newest published or archived template without {{total_paid}}', () => {
+    const msV0 = template('ms-0', 'ms', 0, 'archived', 'Lama {{deposit}}.');
+    expect(chooseTemplate([msV0, ...all], inPerson)?.id).toBe('ms-1');
+    // A draft is never used, whatever it says.
+    expect(chooseTemplate([msV2, msV3Draft], inPerson)?.id).toBe('ms-2');
+  });
+
+  it('falls back to the published template when every template of the language names {{total_paid}}', () => {
+    expect(chooseTemplate([msV2, enV2], inPerson)?.id).toBe('ms-2');
+  });
+
+  it('has no template when nothing is published', () => {
+    expect(chooseTemplate([msV1, msV3Draft], online)).toBeNull();
+  });
+
+  it('treats an unsigned agreement made from another template as stale, so publishing regenerates it', () => {
+    const hash = detailsHash(loaded(online));
+    expect(agreementIsCurrent(loaded(online), { details_hash: hash, status: 'pending_signature', template_id: 'ms-1' }, msV2)).toBe(false);
+    expect(agreementIsCurrent(loaded(online), { details_hash: hash, status: 'pending_signature', template_id: 'ms-2' }, msV2)).toBe(true);
+    // An in-person booking keeps an unsigned agreement made from the old text: it is still its template.
+    const oldHash = detailsHash(loaded(inPerson));
+    expect(agreementIsCurrent(loaded(inPerson), { details_hash: oldHash, status: 'pending_signature', template_id: 'ms-1' }, chooseTemplate(all, inPerson))).toBe(true);
+  });
+
+  it('never touches a signed agreement because of a template change', () => {
+    const hash = detailsHash(loaded(online));
+    expect(agreementIsCurrent(loaded(online), { details_hash: hash, status: 'signed', template_id: 'ms-1' }, msV2)).toBe(true);
+  });
+
+  it('still treats changed booking details as stale, signed or not, and keeps an agreement when no template is published', () => {
+    expect(agreementIsCurrent(loaded(online), { details_hash: 'other', status: 'signed', template_id: 'ms-2' }, msV2)).toBe(false);
+    expect(agreementIsCurrent(loaded(online), { details_hash: detailsHash(loaded(online)), status: 'pending_signature', template_id: 'ms-1' }, null)).toBe(true);
   });
 });
 
