@@ -37,6 +37,13 @@ export default async function CarPage({ params, searchParams }: PageProps<'/cars
   const communityClosed = car.is_community && !settings.community_bookings_enabled;
   const hasPhotos = !!car.cover_photo_path;
   const description = (locale === 'en' ? car.description_en || car.description_ms : car.description_ms || car.description_en).trim();
+  // What comes on top of the daily rate, so the price is no surprise at the quote.
+  const extras = [
+    settings.renter_fee_pct > 0 ? fmt(d.cars.extraFee, { pct: settings.renter_fee_pct }) : '',
+    car.deposit_sen > 0 ? fmt(d.cars.extraDeposit, { amount: formatRM(car.deposit_sen) }) : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
   const transmission = car.transmission === 'manual' ? d.common.manual : d.common.automatic;
 
   return (
@@ -92,16 +99,8 @@ export default async function CarPage({ params, searchParams }: PageProps<'/cars
                   {formatRM(car.daily_rate_sen)} <small className="font-normal text-muted">{d.common.perDay}</small>
                 </dd>
               </div>
-              {car.deposit_sen > 0 && (
-                <div className="row-line border-b-0">
-                  <dt>
-                    {d.cars.deposit} <span className="tag ml-1">{d.book.payAtPickup}</span>
-                    <span className="mt-1 block text-sm font-normal text-muted">{d.cars.depositNote}</span>
-                  </dt>
-                  <dd data-testid="car-deposit">{formatRM(car.deposit_sen)}</dd>
-                </div>
-              )}
             </dl>
+            {extras && <p className="mt-2 text-sm text-muted" data-testid="car-price-extras">{extras}</p>}
 
             {communityClosed ? (
               <div className="notice mt-4" data-testid="opening-soon">

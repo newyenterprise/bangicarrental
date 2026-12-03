@@ -109,6 +109,18 @@ function layout(company: string, blocks: Block[], footer: string): { html: strin
   };
 }
 
+/**
+ * The lines of what was paid: the rental, the service fee and the deposit when each applies, then the total.
+ * A booking made before fees has neither, so it shows its rental and total only.
+ */
+function priceRows(booking: Booking, [rental, serviceFee, deposit, total]: [string, string, string, string]): [string, string][] {
+  const rows: [string, string][] = [[rental, formatRM(booking.rental_total_sen)]];
+  if (booking.service_fee_sen > 0) rows.push([serviceFee, formatRM(booking.service_fee_sen)]);
+  if (booking.deposit_online && booking.deposit_sen > 0) rows.push([deposit, formatRM(booking.deposit_sen)]);
+  rows.push([total, formatRM(booking.total_sen)]);
+  return rows;
+}
+
 export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmail {
   const { booking } = ctx;
   if (!booking) return renderBookinglessEmail(template, ctx);
@@ -138,11 +150,15 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
       const deadline = new Date(new Date(booking.starts_at).getTime() - settings.verification_deadline_hours * 3600_000);
       const blocks: Block[] = [
         greeting,
-        { p: fmt(e.paymentConfirmedBody, { amount: formatRM(booking.rental_total_sen) }) },
+        { p: fmt(e.paymentConfirmedBody, { amount: formatRM(booking.total_sen) }) },
         summary,
+        { rows: priceRows(booking, [e.priceRental, fmt(e.priceServiceFee, { pct: booking.service_fee_pct }), e.priceDeposit, e.priceTotal]) },
         { p: fmt(e.paymentConfirmedNext, { deadline: formatDateTime(deadline, locale) }) },
       ];
-      if (booking.deposit_sen > 0) blocks.push({ p: fmt(e.depositReminder, { amount: formatRM(booking.deposit_sen) }) });
+      if (booking.deposit_sen > 0) {
+        // A booking made before the deposit was paid online still takes it in person.
+        blocks.push({ p: fmt(booking.deposit_online ? e.depositHeldNote : e.depositReminder, { amount: formatRM(booking.deposit_sen) }) });
+      }
       blocks.push({ button: [e.openDashboard, bookingUrl] }, access);
       return done(fmt(e.paymentConfirmedSubject, { reference }), blocks);
     }
@@ -202,8 +218,9 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
     // Operator alerts: short, bilingual in one message, link to the admin booking page.
     case 'admin_booking_paid':
       return done(`Tempahan baharu dibayar / New paid booking · ${reference}`, [
-        { p: `${booking.customer_name} telah membayar ${formatRM(booking.rental_total_sen)}. / ${booking.customer_name} paid ${formatRM(booking.rental_total_sen)}.` },
+        { p: `${booking.customer_name} telah membayar ${formatRM(booking.total_sen)}. / ${booking.customer_name} paid ${formatRM(booking.total_sen)}.` },
         summary,
+        { rows: priceRows(booking, ['Sewa / Rental', `Caj perkhidmatan / Service fee (${booking.service_fee_pct}%)`, 'Deposit / Deposit', 'Jumlah dibayar / Total paid']) },
         { button: ['Buka tempahan / Open booking', adminUrl] },
       ]);
     case 'admin_documents_review':

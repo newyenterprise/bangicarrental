@@ -33,7 +33,7 @@ export default async function AdminTodayPage() {
     db.from('bookings').select('*').eq('status', 'confirmed').neq('rental_status', 'returned').gte('ends_at', range.from).lt('ends_at', range.to).order('ends_at'),
     db.from('drivers').select('id, full_name, submitted_at').eq('status', 'submitted').order('submitted_at'),
     db.from('agreements').select('id, version, created_at, bookings!inner(id, reference, customer_name, starts_at, status)').eq('status', 'pending_signature').eq('bookings.status', 'confirmed').order('created_at'),
-    db.from('bookings').select('id, reference, customer_name, payment_status, rental_total_sen').in('payment_status', ['needs_attention', 'processing']).order('updated_at', { ascending: false }),
+    db.from('bookings').select('id, reference, customer_name, payment_status, total_sen').in('payment_status', ['needs_attention', 'processing']).order('updated_at', { ascending: false }),
     db.from('refunds').select('id, amount_sen, status, bookings!inner(id, reference, customer_name)').in('status', ['failed', 'pending']).order('created_at', { ascending: false }),
     db.from('booking_requests').select('id, kind, created_at, bookings!inner(id, reference, customer_name)').eq('status', 'pending').order('created_at'),
     db.from('email_outbox').select('id', { count: 'exact', head: true }).eq('status', 'failed'),
@@ -269,7 +269,7 @@ export default async function AdminTodayPage() {
             key={b.id}
             href={`/admin/bookings/${b.id}#payment`}
             title={b.customer_name}
-            meta={`${b.reference} · ${formatRM(b.rental_total_sen)}`}
+            meta={`${b.reference} · ${formatRM(b.total_sen)}`}
             tags={<span className={b.payment_status === 'needs_attention' ? 'tag tag-danger' : 'tag tag-warn'}>{L(...PAYMENT_STATUS[b.payment_status])}</span>}
           />
         ))}

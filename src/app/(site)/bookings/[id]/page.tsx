@@ -126,7 +126,8 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
   const sum = (kind: DepositTransaction['kind']) => deposits.filter((x) => x.kind === kind).reduce((a, x) => a + x.amount_sen, 0);
   const depositLabel = {
     due: d.bookings.depositDue,
-    collected: d.bookings.depositCollected,
+    // A deposit paid online is held until the car is returned; one taken in person was received.
+    collected: booking.deposit_online ? d.bookings.depositHeld : d.bookings.depositCollected,
     settled: d.bookings.depositSettled,
     not_required: d.bookings.depositNotRequired,
   }[booking.deposit_status];
@@ -191,7 +192,7 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
         <section className="card" aria-labelledby="charges-title">
           <h2 id="charges-title" className="text-lg font-bold">{d.bookings.charges}</h2>
           <dl className="mt-1">
-            <div className="row-line">
+            <div className="row-line last:border-b-0">
               <dt>
                 {d.bookings.rentalCharge}
                 <span className="block text-sm text-muted">
@@ -203,18 +204,15 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
                   </a>
                 ))}
               </dt>
-              <dd>{formatRM(booking.rental_total_sen)}</dd>
+              <dd data-testid="rental-amount">{formatRM(booking.rental_total_sen)}</dd>
             </div>
-            {refunds.map((r) => (
-              <div key={r.id} className="row-line">
-                <dt className="text-sm">
-                  {fmt(r.status === 'succeeded' ? d.request.refundDone : r.status === 'failed' ? d.request.refundFailed : d.request.refundPending, { amount: formatRM(r.amount_sen) })}
-                  <span className="block text-muted">{formatDate(r.created_at, locale)}</span>
-                </dt>
-                <dd>{r.status === 'succeeded' ? `-${formatRM(r.amount_sen)}` : ''}</dd>
+            {booking.service_fee_sen > 0 && (
+              <div className="row-line last:border-b-0">
+                <dt>{fmt(d.bookings.serviceFee, { pct: booking.service_fee_pct })}</dt>
+                <dd data-testid="service-fee-amount">{formatRM(booking.service_fee_sen)}</dd>
               </div>
-            ))}
-            <div className="row-line border-b-0">
+            )}
+            <div className="row-line last:border-b-0">
               <dt>
                 {d.bookings.deposit}
                 <span className="block text-sm text-muted">{depositLabel}</span>
@@ -223,6 +221,22 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
               </dt>
               <dd data-testid="deposit-amount">{formatRM(booking.deposit_sen)}</dd>
             </div>
+            {/* A booking made before the deposit was paid online was charged its rental alone. */}
+            {booking.deposit_online && (
+              <div className="row-line last:border-b-0">
+                <dt><strong>{d.bookings.totalPaid}</strong></dt>
+                <dd data-testid="total-amount"><strong>{formatRM(booking.total_sen)}</strong></dd>
+              </div>
+            )}
+            {refunds.map((r) => (
+              <div key={r.id} className="row-line last:border-b-0">
+                <dt className="text-sm">
+                  {fmt(r.status === 'succeeded' ? d.request.refundDone : r.status === 'failed' ? d.request.refundFailed : d.request.refundPending, { amount: formatRM(r.amount_sen) })}
+                  <span className="block text-muted">{formatDate(r.created_at, locale)}</span>
+                </dt>
+                <dd>{r.status === 'succeeded' ? `-${formatRM(r.amount_sen)}` : ''}</dd>
+              </div>
+            ))}
           </dl>
           {deposits.filter((x) => x.kind === 'deduction' && x.reason).length > 0 && (
             <ul className="mt-2 space-y-1 text-sm text-muted">

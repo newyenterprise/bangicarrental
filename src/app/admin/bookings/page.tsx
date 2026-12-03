@@ -86,7 +86,7 @@ export default async function AdminBookingsPage({ searchParams }: PageProps<'/ad
             key={b.id}
             href={`/admin/bookings/${b.id}`}
             title={`${b.customer_name} · ${b.reference}`}
-            meta={`${formatDateTime(b.starts_at, locale)} → ${formatDateTime(b.ends_at, locale)} · ${formatRM(b.rental_total_sen)} · ${hostLabel.get(b.host_id) ?? '-'}`}
+            meta={`${formatDateTime(b.starts_at, locale)} → ${formatDateTime(b.ends_at, locale)} · ${formatRM(b.total_sen)} · ${hostLabel.get(b.host_id) ?? '-'}`}
             tags={
               <>
                 <StatusTag status={b.status} labels={BOOKING_STATUS} L={L} />

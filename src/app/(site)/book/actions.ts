@@ -86,7 +86,15 @@ export async function startCheckout(_prev: CheckoutState, form: FormData): Promi
     booking_id: string;
     reference: string;
     hold_minutes: number;
-    quote: { model_name: string; days: number; rental_total_sen: number };
+    quote: {
+      model_name: string;
+      days: number;
+      rental_total_sen: number;
+      service_fee_sen: number;
+      deposit_sen: number;
+      deposit_online: boolean;
+      total_sen: number;
+    };
   };
 
   const checkoutInput = {
@@ -95,6 +103,10 @@ export async function startCheckout(_prev: CheckoutState, form: FormData): Promi
       reference: result.reference,
       customer_email: user.email,
       rental_total_sen: result.quote.rental_total_sen,
+      service_fee_sen: result.quote.service_fee_sen,
+      deposit_sen: result.quote.deposit_sen,
+      deposit_online: result.quote.deposit_online,
+      total_sen: result.quote.total_sen,
       days: result.quote.days,
       starts_at: start.toISOString(),
       ends_at: end.toISOString(),
@@ -121,6 +133,18 @@ export async function startCheckout(_prev: CheckoutState, form: FormData): Promi
     return { error: 'PAYMENT_UNAVAILABLE', values };
   }
 
-  await audit({ action: 'booking.hold_created', bookingId: result.booking_id, entityType: 'booking', entityId: result.booking_id, metadata: { provider: usedProvider } });
+  await audit({
+    action: 'booking.hold_created',
+    bookingId: result.booking_id,
+    entityType: 'booking',
+    entityId: result.booking_id,
+    metadata: {
+      provider: usedProvider,
+      rental_total_sen: result.quote.rental_total_sen,
+      service_fee_sen: result.quote.service_fee_sen,
+      deposit_sen: result.quote.deposit_sen,
+      total_sen: result.quote.total_sen,
+    },
+  });
   redirect(checkoutUrl);
 }

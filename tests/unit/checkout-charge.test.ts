@@ -1,0 +1,155 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fakeSupabase } from './fake-supabase';
+
+const state = vi.hoisted(() => ({ client: null as unknown, stripeArgs: null as unknown, billplzArgs: null as unknown }));
+const audit = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/supabase/server', () => ({ createServiceClient: () => state.client }));
+vi.mock('@/lib/agreements', () => ({ ensureAgreementCurrent: vi.fn() }));
+vi.mock('@/lib/audit', () => ({ audit }));
+vi.mock('@/lib/auth', () => ({ getSessionUser: async () => ({ id: 'u1', email: 'aina@example.test' }) }));
+vi.mock('@/lib/catalogue', () => ({ errorCode: (message?: string) => message ?? 'FAILED' }));
+vi.mock('@/lib/settings', () => ({
+  getLaunchStatus: async () => ({ paymentMode: 'test', bookingsOpen: true, provider: 'stripe', backup: null }),
+  getSettings: async () => ({}),
+  localized: () => '',
+}));
+vi.mock('next/navigation', () => ({
+  redirect: (url: string) => {
+    throw new Error(`REDIRECT ${url}`);
+  },
+}));
+vi.mock('@/lib/email/outbox', () => ({ enqueueEmail: vi.fn() }));
+vi.mock('@/lib/billplz', () => ({
+  billplzBaseUrl: () => 'https://billplz.test',
+  createBill: async (args: unknown) => {
+    state.billplzArgs = args;
+    return { id: 'bill_1', url: 'https://billplz.test/bills/bill_1' };
+  },
+  deleteBill: vi.fn(),
+  getBill: vi.fn(),
+}));
+vi.mock('stripe', () => {
+  class Stripe {
+    checkout = {
+      sessions: {
+        create: async (args: unknown) => {
+          state.stripeArgs = args;
+          return { id: 'cs_test_1', url: 'https://checkout.stripe.test/cs_test_1', livemode: false };
+        },
+      },
+    };
+    static errors = { StripeError: class extends Error {} };
+  }
+  return { default: Stripe };
+});
+
+process.env.STRIPE_SECRET_KEY = 'sk_test_unit';
+const { createCheckout } = await import('@/lib/payments');
+const { startCheckout } = await import('@/app/(site)/book/actions');
+
+const booking = {
+  id: 'b1',
+  reference: 'BCR-TEST22',
+  customer_email: 'aina@example.test',
+  rental_total_sen: 70000,
+  service_fee_sen: 3500,
+  deposit_sen: 50000,
+  deposit_online: true,
+  total_sen: 123500,
+  days: 2,
+  starts_at: '2031-01-03T02:00:00Z',
+  ends_at: '2031-01-05T02:00:00Z',
+};
+const input = (over: Partial<typeof booking> = {}) => ({ booking: { ...booking, ...over }, customerName: 'Aina Binti Ali', modelName: 'Nissan Serena', locale: 'ms' as const, holdMinutes: 30 });
+
+type Line = { price_data: { unit_amount: number; product_data: { name: string } } };
+const lines = () => (state.stripeArgs as { line_items: Line[] }).line_items;
+
+function newFake() {
+  const fake = fakeSupabase(() => ({}));
+  state.client = fake.client;
+  return fake;
+}
+const payment = (fake: ReturnType<typeof newFake>) => fake.calls.find((c) => c.table === 'payments' && c.op === 'insert')?.payload;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  state.stripeArgs = null;
+  state.billplzArgs = null;
+});
+
+describe('the amount charged at checkout', () => {
+  it('charges Stripe the rental, the service fee and the deposit as three lines that add up to the total', async () => {
+    const fake = newFake();
+    await createCheckout('stripe', input());
+    expect(lines().map((l) => l.price_data.unit_amount)).toEqual([70000, 3500, 50000]);
+    expect(lines().map((l) => l.price_data.product_data.name)).toEqual(['Sewa Nissan Serena · 2 hari', 'Caj perkhidmatan', 'Deposit boleh dipulangkan']);
+    expect(lines().reduce((sum, l) => sum + l.price_data.unit_amount, 0)).toBe(123500);
+    expect(payment(fake)).toMatchObject({ provider: 'stripe', checkout_session_id: 'cs_test_1', amount_sen: 123500 });
+  });
+
+  it('names the lines in English for an English renter', async () => {
+    newFake();
+    await createCheckout('stripe', { ...input(), locale: 'en' });
+    expect(lines().map((l) => l.price_data.product_data.name)).toEqual(['Nissan Serena rental · 2 day(s)', 'Service fee', 'Refundable deposit']);
+  });
+
+  it('leaves out a line of nothing', async () => {
+    newFake();
+    await createCheckout('stripe', input({ service_fee_sen: 0, deposit_sen: 0, total_sen: 70000 }));
+    expect(lines().map((l) => l.price_data.unit_amount)).toEqual([70000]);
+  });
+
+  it('does not charge a deposit that is taken in person', async () => {
+    const fake = newFake();
+    await createCheckout('stripe', input({ service_fee_sen: 0, deposit_online: false, total_sen: 70000 }));
+    expect(lines().map((l) => l.price_data.unit_amount)).toEqual([70000]);
+    expect(payment(fake)).toMatchObject({ amount_sen: 70000 });
+  });
+
+  it('charges Billplz the total, described as before', async () => {
+    const fake = newFake();
+    await createCheckout('billplz', input());
+    expect(state.billplzArgs).toMatchObject({ amountSen: 123500, reference: 'BCR-TEST22' });
+    expect((state.billplzArgs as { description: string }).description).toMatch(/^BCR-TEST22 · Sewa Nissan Serena, 2 hari · /);
+    expect(payment(fake)).toMatchObject({ provider: 'billplz', checkout_session_id: 'bill_1', amount_sen: 123500 });
+  });
+});
+
+describe('starting a checkout', () => {
+  it('records what was charged in the audit trail and sends the renter to pay the total', async () => {
+    const fake = fakeSupabase((call) => {
+      if (call.op === 'rpc' && call.table === 'create_vehicle_hold') {
+        return {
+          data: {
+            booking_id: 'b1',
+            reference: 'BCR-TEST22',
+            hold_minutes: 30,
+            quote: { model_name: 'Nissan Serena', days: 2, rental_total_sen: 70000, service_fee_sen: 3500, deposit_sen: 50000, deposit_online: true, total_sen: 123500 },
+          },
+        };
+      }
+      return {};
+    });
+    state.client = fake.client;
+    const form = new FormData();
+    form.set('name', 'Aina Binti Ali');
+    form.set('phone', '012-345 6789');
+    form.set('agree', 'on');
+    form.set('vehicle_id', '11111111-1111-4111-8111-111111111111');
+    form.set('from', '2031-01-03T10:00');
+    form.set('to', '2031-01-05T10:00');
+    form.set('locale', 'ms');
+
+    await expect(startCheckout({}, form)).rejects.toThrow('REDIRECT https://checkout.stripe.test/cs_test_1');
+    expect(lines().map((l) => l.price_data.unit_amount)).toEqual([70000, 3500, 50000]);
+    expect(payment(fake)).toMatchObject({ amount_sen: 123500 });
+    expect(audit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'booking.hold_created',
+        bookingId: 'b1',
+        metadata: { provider: 'stripe', rental_total_sen: 70000, service_fee_sen: 3500, deposit_sen: 50000, total_sen: 123500 },
+      }),
+    );
+  });
+});

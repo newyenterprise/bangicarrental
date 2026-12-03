@@ -66,7 +66,9 @@ test.describe('public site', () => {
     await expect(page.getByTestId('car-host')).toContainText('Hos:');
     await expect(page.getByTestId('car-area')).not.toBeEmpty();
     await expect(page.getByTestId('car-rate')).toContainText('RM350');
-    await expect(page.getByTestId('car-deposit')).toBeVisible();
+    // What comes on top of the daily rate is stated up front.
+    await expect(page.getByTestId('car-price-extras')).toContainText('+ 5% caj perkhidmatan');
+    await expect(page.getByTestId('car-price-extras')).toContainText('deposit RM500 dibayar semasa tempahan dan dipulangkan selepas pemulangan');
     await expect(page.getByRole('link', { name: /Semua kereta/ })).toBeVisible();
     await page.goto(`/cars/${MISSING_CAR}`);
     await expect(page.getByText('Halaman tidak dijumpai')).toBeVisible();
@@ -125,21 +127,38 @@ test.describe('public site', () => {
     }
   });
 
-  test('date search on a car page leads to an itemised quote that separates the deposit', async ({ page }) => {
+  test('date search on a car page leads to an itemised quote with the service fee and the refundable deposit', async ({ page }) => {
     await page.goto(`/cars/${carId}`);
     await page.locator('input[name="from"]').fill(from);
     await page.locator('input[name="to"]').fill(to);
     await page.getByRole('button', { name: /Semak tarikh/ }).click();
     await page.waitForURL(/\/book\?car=/);
-    await expect(page.getByTestId('pay-now')).toHaveText('RM700');
     await expect(page.getByText('Sewa 2 hari × RM350')).toBeVisible();
-    await expect(page.getByTestId('deposit')).toBeVisible();
-    await expect(page.getByText('Bayar semasa ambil', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('rental')).toHaveText('RM700');
+    await expect(page.getByTestId('service-fee')).toHaveText('RM35');
+    await expect(page.getByText('Caj perkhidmatan (5%)')).toBeVisible();
+    await expect(page.getByTestId('deposit')).toHaveText('RM500');
+    await expect(page.getByTestId('pay-now')).toHaveText('RM1,235');
+    // The deposit is paid now, not at pickup.
+    await expect(page.getByText('Bayar semasa ambil')).toHaveCount(0);
+    await expect(page.getByText('Dibayar sekarang bersama sewa dan dipulangkan selepas kereta dipulangkan.')).toBeVisible();
     await expect(page.getByText(/dibundarkan ke hari penuh berikutnya/)).toBeVisible();
     await expect(page.getByText('Pembatalan dan bayaran balik')).toBeVisible();
     // one hour later tips it into a third day
     await page.goto(`/book?car=${carId}&from=${from}&to=${klLocal(7, 11)}`);
-    await expect(page.getByTestId('pay-now')).toHaveText('RM1,050');
+    await expect(page.getByTestId('rental')).toHaveText('RM1,050');
+    await expect(page.getByTestId('service-fee')).toHaveText('RM52.50');
+    await expect(page.getByTestId('pay-now')).toHaveText('RM1,602.50');
+    // one day: RM350.00 + RM17.50 + RM500.00 = RM867.50
+    await page.goto(`/book?car=${carId}&from=${from}&to=${klLocal(6, 10)}`);
+    await expect(page.getByTestId('rental')).toHaveText('RM350');
+    await expect(page.getByTestId('service-fee')).toHaveText('RM17.50');
+    await expect(page.getByTestId('deposit')).toHaveText('RM500');
+    await expect(page.getByTestId('pay-now')).toHaveText('RM867.50');
+    await setLanguage(page, 'en');
+    await expect(page.getByText('Service fee (5%)')).toBeVisible();
+    await expect(page.getByText('Refundable deposit')).toBeVisible();
+    await expect(page.getByText('Pay now')).toBeVisible();
   });
 
   test('searching dates on the home page marks which cars are free', async ({ page }) => {
@@ -160,7 +179,7 @@ test.describe('public site', () => {
 
   test('paying needs an account; sign-up and sign-in links keep the quote', async ({ page }) => {
     await page.goto(`/book?car=${carId}&from=${from}&to=${to}`);
-    await expect(page.getByTestId('pay-now')).toHaveText('RM700');
+    await expect(page.getByTestId('pay-now')).toHaveText('RM1,235');
     const box = page.getByTestId('account-required');
     await expect(box).toBeVisible();
     await expect(page.locator('#name')).toHaveCount(0);
@@ -181,7 +200,7 @@ test.describe('public site', () => {
     await setLanguage(page, 'en');
     expect(page.url()).toBe(url);
     await expect(page.getByText('Pay now')).toBeVisible();
-    await expect(page.getByTestId('pay-now')).toHaveText('RM700');
+    await expect(page.getByTestId('pay-now')).toHaveText('RM1,235');
     await expect(page.locator('#name')).toHaveValue('Aina Binti Ali');
     await expect(page.locator('#phone')).toHaveValue('012-345 6789');
 

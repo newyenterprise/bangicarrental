@@ -39,7 +39,10 @@ export type CheckoutOutcome = 'paid' | 'processing' | 'open' | 'expired' | 'need
  * holds a unit. The session expires before the hold does.
  */
 export async function createCheckoutSession(input: {
-  booking: Pick<Booking, 'id' | 'reference' | 'customer_email' | 'rental_total_sen' | 'days' | 'starts_at' | 'ends_at'>;
+  booking: Pick<
+    Booking,
+    'id' | 'reference' | 'customer_email' | 'rental_total_sen' | 'service_fee_sen' | 'deposit_sen' | 'deposit_online' | 'total_sen' | 'days' | 'starts_at' | 'ends_at'
+  >;
   modelName: string;
   locale: Locale;
   holdMinutes: number;
@@ -47,24 +50,31 @@ export async function createCheckoutSession(input: {
   const { booking, modelName, locale, holdMinutes } = input;
   const stripe = getStripe();
   const period = `${formatDateTime(booking.starts_at, locale)} – ${formatDateTime(booking.ends_at, locale)}`;
+  // What the renter pays, line by line. A line of 0 is left out (Stripe does not accept it), and the
+  // lines add up to booking.total_sen, which is also what the payment is confirmed against.
+  const en = locale === 'en';
+  const lines = [
+    { amountSen: booking.rental_total_sen, name: en ? `${modelName} rental · ${booking.days} day(s)` : `Sewa ${modelName} · ${booking.days} hari`, description: period },
+    { amountSen: booking.service_fee_sen, name: en ? 'Service fee' : 'Caj perkhidmatan', description: undefined },
+    {
+      amountSen: booking.deposit_online ? booking.deposit_sen : 0,
+      name: en ? 'Refundable deposit' : 'Deposit boleh dipulangkan',
+      description: en ? 'Returned after the car is returned' : 'Dipulangkan selepas kereta dipulangkan',
+    },
+  ].filter((line) => line.amountSen > 0);
   const session = await stripe.checkout.sessions.create(
     {
       mode: 'payment',
       // Payment methods are chosen by Stripe from what the account has enabled (cards, FPX).
       currency: 'myr',
-      line_items: [
-        {
-          quantity: 1,
-          price_data: {
-            currency: 'myr',
-            unit_amount: booking.rental_total_sen,
-            product_data: {
-              name: locale === 'en' ? `${modelName} rental · ${booking.days} day(s)` : `Sewa ${modelName} · ${booking.days} hari`,
-              description: period,
-            },
-          },
+      line_items: lines.map((line) => ({
+        quantity: 1,
+        price_data: {
+          currency: 'myr',
+          unit_amount: line.amountSen,
+          product_data: { name: line.name, ...(line.description ? { description: line.description } : {}) },
         },
-      ],
+      })),
       customer_email: booking.customer_email,
       client_reference_id: booking.id,
       metadata: { booking_id: booking.id, reference: booking.reference },
@@ -86,7 +96,7 @@ export async function createCheckoutSession(input: {
     booking_id: booking.id,
     provider: 'stripe',
     checkout_session_id: session.id,
-    amount_sen: booking.rental_total_sen,
+    amount_sen: booking.total_sen,
     status: 'open',
     livemode: session.livemode,
   });
@@ -104,7 +114,7 @@ async function createBillplzCheckout(input: CheckoutInput): Promise<string> {
   const bill = await createBill({
     email: booking.customer_email,
     name: input.customerName,
-    amountSen: booking.rental_total_sen,
+    amountSen: booking.total_sen,
     description: `${booking.reference} · ${what} · ${period}`,
     reference: booking.reference,
     callbackUrl: `${env.appUrl}/api/billplz/callback`,
@@ -115,7 +125,7 @@ async function createBillplzCheckout(input: CheckoutInput): Promise<string> {
     booking_id: booking.id,
     provider: 'billplz',
     checkout_session_id: bill.id,
-    amount_sen: booking.rental_total_sen,
+    amount_sen: booking.total_sen,
     status: 'open',
     livemode: !env.billplzSandbox,
   });

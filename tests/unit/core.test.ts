@@ -396,6 +396,36 @@ describe('emails', () => {
     expect(renderEmail('listing_approved', args).text).toContain('Aina');
   });
 
+  it('lists the rental, the service fee, the deposit and the total paid in the payment emails, in both languages', () => {
+    const args = { booking: booking(), modelName: 'Nissan Serena', settings, data: {}, appUrl: 'https://x.test' };
+    const ms = renderEmail('payment_confirmed', { ...args, locale: 'ms' }).text;
+    expect(ms).toContain('Sewa: RM700');
+    expect(ms).toContain('Caj perkhidmatan (5%): RM35');
+    expect(ms).toContain('Deposit boleh dipulangkan: RM500');
+    expect(ms).toContain('Jumlah dibayar: RM1,235');
+    expect(ms).not.toContain('semasa ambil kereta');
+    const en = renderEmail('payment_confirmed', { ...args, locale: 'en' }).text;
+    expect(en).toContain('Rental: RM700');
+    expect(en).toContain('Service fee (5%): RM35');
+    expect(en).toContain('Refundable deposit: RM500');
+    expect(en).toContain('Total paid: RM1,235');
+    expect(en).not.toContain('when you collect the car');
+    const admin = renderEmail('admin_booking_paid', { ...args, locale: 'ms' }).text;
+    for (const line of ['Sewa / Rental: RM700', 'Caj perkhidmatan / Service fee (5%): RM35', 'Deposit / Deposit: RM500', 'Jumlah dibayar / Total paid: RM1,235']) {
+      expect(admin).toContain(line);
+    }
+    expect(admin).toContain('RM1,235');
+  });
+
+  it('keeps the old wording for a booking made before the deposit was paid online', () => {
+    const old = booking({ deposit_online: false, service_fee_pct: 0, service_fee_sen: 0, total_sen: 70000 });
+    const ms = renderEmail('payment_confirmed', { booking: old, modelName: 'Nissan Serena', settings, locale: 'ms', data: {}, appUrl: 'https://x.test' }).text;
+    expect(ms).toContain('Deposit keselamatan RM500 (boleh dipulangkan) dibayar semasa ambil kereta.');
+    expect(ms).toContain('Jumlah dibayar: RM700');
+    expect(ms).not.toContain('Caj perkhidmatan');
+    expect(ms).not.toContain('Deposit boleh dipulangkan');
+  });
+
   it('refuses to render a booking email without a booking', () => {
     expect(() => renderEmail('payment_confirmed', { booking: null, modelName: '', settings, locale: 'ms', data: {}, appUrl: 'https://x.test' })).toThrow();
   });

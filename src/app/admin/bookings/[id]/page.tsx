@@ -59,6 +59,7 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
   const deducted = deposits.filter((d) => d.kind === 'deduction').reduce((s, d) => s + d.amount_sen, 0);
   const returned = deposits.filter((d) => d.kind === 'returned').reduce((s, d) => s + d.amount_sen, 0);
   const held = collected - deducted - returned;
+  const collectInPerson = !booking.deposit_online && collected === 0;
   const hidden = (form: string, extra: Record<string, string> = {}) => ({ booking_id: booking.id, form_id: `${form}-`, ...extra });
 
   // Exactly what still blocks handing over the keys.
@@ -102,7 +103,7 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
       <Section id="status" title={L('Status', 'Status')} aside={state.readyForPickup && booking.rental_status === 'not_started' ? <span className="tag tag-live">{L('Sedia untuk diambil', 'Ready for pickup')}</span> : undefined}>
         <dl>
           <Row label={L('Tempahan', 'Booking')}><StatusTag status={booking.status} labels={BOOKING_STATUS} L={L} /></Row>
-          <Row label={L('Bayaran sewa', 'Rental payment')}><StatusTag status={booking.payment_status} labels={PAYMENT_STATUS} L={L} /></Row>
+          <Row label={L('Bayaran', 'Payment')}><StatusTag status={booking.payment_status} labels={PAYMENT_STATUS} L={L} /></Row>
           <Row label={L('Semakan pemandu', 'Driver verification')}>
             {drivers.length === 0 ? '-' : state.allApproved ? <span className="tag tag-live">{L('Semua diluluskan', 'All approved')}</span> : <span className="tag tag-warn">{`${drivers.filter((d) => d.status === 'approved' && licenceCovers(d, booking.ends_at)).length}/${drivers.length} ${L('diluluskan', 'approved')}`}</span>}
           </Row>
@@ -172,14 +173,21 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
         )}
       </Section>
 
-      <Section id="payment" title={L('Bayaran sewa', 'Rental payment')}>
+      <Section id="payment" title={L('Bayaran', 'Payment')}>
         <dl>
-          <Row label={L('Jumlah sewa', 'Rental total')}>{formatRM(booking.rental_total_sen)}</Row>
+          <Row label={L('Sewa', 'Rental')}>{formatRM(booking.rental_total_sen)}</Row>
+          {booking.service_fee_sen > 0 && (
+            <Row label={`${L('Caj perkhidmatan', 'Service fee')} (${booking.service_fee_pct}%)`}>{formatRM(booking.service_fee_sen)}</Row>
+          )}
+          {booking.deposit_online && booking.deposit_sen > 0 && (
+            <Row label={L('Deposit boleh dipulangkan', 'Refundable deposit')}>{formatRM(booking.deposit_sen)}</Row>
+          )}
+          <Row label={L('Jumlah bayaran', 'Total payment')}>{formatRM(booking.total_sen)}</Row>
           <Row label={L('Diterima', 'Received')}>{formatRM(paidTotal)}</Row>
           <Row label={L('Dipulangkan', 'Refunded')}>{formatRM(booking.refunded_sen)}</Row>
-          <Row label={L('Hasil sewa bersih', 'Net rental revenue')}>{formatRM(paidTotal - booking.refunded_sen)}</Row>
+          <Row label={L('Diterima bersih', 'Net received')}>{formatRM(paidTotal - booking.refunded_sen)}</Row>
         </dl>
-        <p className="field-hint">{L('Deposit keselamatan direkodkan berasingan di bawah dan bukan sebahagian daripada hasil sewa.', 'The security deposit is recorded separately below and is not part of rental revenue.')}</p>
+        <p className="field-hint">{L('Jumlah diterima termasuk caj perkhidmatan dan deposit. Deposit dipegang untuk penyewa dan direkodkan di bahagian Deposit di bawah.', 'The amount received includes the service fee and the deposit. The deposit is held for the renter and recorded in the Deposit section below.')}</p>
 
         <h3 className="mt-4 font-bold">{L('Rekod bayaran', 'Payment records')}</h3>
         {payments.length === 0 && <Empty>{L('Tiada rekod bayaran.', 'No payment records.')}</Empty>}
@@ -350,14 +358,15 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
                   label: L('Jenis', 'Type'),
                   type: 'select',
                   required: true,
-                  defaultValue: collected === 0 ? 'collected' : 'returned',
+                  defaultValue: collectInPerson ? 'collected' : 'returned',
                   options: [
-                    { value: 'collected', label: L('Dikutip daripada penyewa', 'Collected from renter') },
+                    // A deposit paid online was collected by the payment, so only an in-person one is recorded here.
+                    ...(booking.deposit_online ? [] : [{ value: 'collected', label: L('Dikutip daripada penyewa', 'Collected from renter') }]),
                     { value: 'deduction', label: L('Potongan (perlu sebab)', 'Deduction (reason required)') },
                     { value: 'returned', label: L('Dipulangkan kepada penyewa', 'Returned to renter') },
                   ],
                 },
-                { name: 'amount', label: L('Jumlah (RM)', 'Amount (RM)'), required: true, inputMode: 'decimal', defaultValue: collected === 0 ? (booking.deposit_sen / 100).toFixed(2) : held > 0 ? (held / 100).toFixed(2) : '' },
+                { name: 'amount', label: L('Jumlah (RM)', 'Amount (RM)'), required: true, inputMode: 'decimal', defaultValue: collectInPerson ? (booking.deposit_sen / 100).toFixed(2) : held > 0 ? (held / 100).toFixed(2) : '' },
                 {
                   name: 'method',
                   label: L('Kaedah', 'Method'),

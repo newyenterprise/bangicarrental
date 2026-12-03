@@ -10,6 +10,7 @@ import { defaultPeriod, getPublicCar, getQuote, readPeriod } from '@/lib/catalog
 import { fmt } from '@/lib/i18n/config';
 import { getI18n } from '@/lib/i18n/server';
 import { formatRM } from '@/lib/money';
+import { priceBreakdown } from '@/lib/pricing';
 import { getLaunchStatus, getSettings, localized } from '@/lib/settings';
 import { formatDateTime } from '@/lib/time';
 import { CheckoutForm } from './CheckoutForm';
@@ -100,6 +101,7 @@ export default async function BookPage({ searchParams }: PageProps<'/book'>) {
       );
     } else {
       const { quote } = result;
+      const price = priceBreakdown(quote);
       const profile = user
         ? (await createServiceClient().from('profiles').select('full_name, phone').eq('id', user.id).maybeSingle()).data
         : null;
@@ -141,24 +143,30 @@ export default async function BookPage({ searchParams }: PageProps<'/book'>) {
               <dl>
                 <div className="row-line">
                   <dt>{fmt(d.book.rentalLine, { days: quote.days, rate: formatRM(quote.daily_rate_sen) })}</dt>
-                  <dd>{formatRM(quote.rental_total_sen)}</dd>
+                  <dd data-testid="rental">{formatRM(price.rental)}</dd>
                 </div>
-                <div className="row-line bg-mist/60 px-3">
+                {price.serviceFee > 0 && (
+                  <div className="row-line">
+                    <dt>{fmt(d.book.serviceFeeLine, { pct: quote.service_fee_pct })}</dt>
+                    <dd data-testid="service-fee">{formatRM(price.serviceFee)}</dd>
+                  </div>
+                )}
+                {price.deposit > 0 && (
+                  <div className="row-line">
+                    <dt>
+                      {d.book.depositLine}
+                      <span className="mt-1 block text-sm text-muted">{d.book.depositNote}</span>
+                    </dt>
+                    <dd data-testid="deposit">{formatRM(price.deposit)}</dd>
+                  </div>
+                )}
+                <div className="row-line border-b-0 bg-mist/60 px-3">
                   <dt>
                     <strong>{d.book.payNow}</strong>
                     <span className="block text-sm text-muted">{d.book.payNowNote}</span>
                   </dt>
-                  <dd className="text-xl" data-testid="pay-now">{formatRM(quote.rental_total_sen)}</dd>
+                  <dd className="text-xl" data-testid="pay-now">{formatRM(price.total)}</dd>
                 </div>
-                {quote.deposit_sen > 0 && (
-                  <div className="row-line border-b-0">
-                    <dt>
-                      {d.book.depositLine} <span className="tag ml-1">{d.book.payAtPickup}</span>
-                      <span className="mt-1 block text-sm text-muted">{d.book.depositNote}</span>
-                    </dt>
-                    <dd data-testid="deposit">{formatRM(quote.deposit_sen)}</dd>
-                  </div>
-                )}
               </dl>
               <p className="notice mt-2 text-sm">{d.book.roundingNote}</p>
             </section>
@@ -183,7 +191,7 @@ export default async function BookPage({ searchParams }: PageProps<'/book'>) {
                 vehicleId={car.id}
                 from={period.from}
                 to={period.to}
-                amountLabel={formatRM(quote.rental_total_sen)}
+                amountLabel={formatRM(price.total)}
                 holdMinutes={settings.hold_minutes}
                 leadTimeHours={settings.lead_time_hours}
                 maxDays={settings.max_rental_days}

@@ -7,8 +7,8 @@ import { businessSerenaId, expectNoHorizontalOverflow, serviceClient, setLanguag
  * The whole post-payment journey, through the real pages:
  * renter submits a licence -> admin requests a correction -> renter resubmits
  * -> admin approves -> renter signs -> both download the same signed PDF ->
- * admin records the deposit, then the pickup and the return (readings, four
- * photos, confirm). Then the same renter books again: the approved driver
+ * admin records the pickup and the return (readings, four photos, confirm; the
+ * deposit was already collected by the online payment). Then the same renter books again: the approved driver
  * is reused, and editing that driver withdraws the approval from every
  * upcoming booking at once.
  *
@@ -130,7 +130,12 @@ test.describe('renter and admin journey', () => {
     await renter.goto(bookingUrl);
     await expect(renter.getByTestId('reference')).toHaveText(reference);
     await expect(renter.getByTestId('next-details')).toBeVisible();
+    // The renter's booking shows every line of what was paid: rental, service fee, deposit and the total.
+    await expect(renter.getByTestId('rental-amount')).toHaveText('RM700');
+    await expect(renter.getByTestId('service-fee-amount')).toHaveText('RM35');
     await expect(renter.getByTestId('deposit-amount')).toHaveText('RM500');
+    await expect(renter.getByTestId('total-amount')).toHaveText('RM1,235');
+    await expect(renter.getByText('Perlu dibayar semasa ambil kereta')).toHaveCount(0);
     await expectNoHorizontalOverflow(renter, 'renter booking (ms)');
 
     // The booking's main driver now belongs to the renter's account and is the renter themselves.
@@ -260,19 +265,16 @@ test.describe('renter and admin journey', () => {
     await renter.goto(bookingUrl);
     await expect(renter.getByTestId('next-ready')).toBeVisible();
 
-    // --- Admin: deposit collected, pickup, return, deposit returned ---
+    // --- Admin: the deposit was collected by the payment; pickup and return ---
     await admin.goto(adminUrl);
     await expect(admin.locator('#status').getByText('Sedia untuk diambil')).toBeVisible();
     const deposit = admin.locator('#deposit');
-    const recordDeposit = async (kind: string) => {
-      await deposit.locator('summary').click();
-      await deposit.getByLabel('Jenis').selectOption(kind);
-      await deposit.getByLabel(/^Jumlah \(RM\)/).fill('500');
-      await deposit.getByRole('button', { name: 'Semak dan rekod' }).click();
-      await admin.getByRole('button', { name: 'Ya, teruskan' }).click();
-    };
-    await recordDeposit('collected');
-    await expect.poll(async () => (await db.from('bookings').select('deposit_status').eq('id', bookingId).single()).data?.deposit_status).toBe('collected');
+    expect((await db.from('bookings').select('deposit_status').eq('id', bookingId).single()).data?.deposit_status).toBe('collected');
+    // Nothing to collect in person: the form does not offer "collected" for a deposit paid online.
+    await deposit.locator('summary').click();
+    await expect(deposit.getByLabel('Jenis').locator('option[value="collected"]')).toHaveCount(0);
+    await expect(deposit.getByLabel('Jenis').locator('option[value="returned"]')).toHaveCount(1);
+    await expect(admin.getByText('Kutip deposit')).toHaveCount(0);
 
     // Each handover is two steps: save the readings, add at least four photos, then confirm.
     const rentalStatus = async () => (await db.from('bookings').select('rental_status').eq('id', bookingId).single()).data?.rental_status;
@@ -300,28 +302,29 @@ test.describe('renter and admin journey', () => {
     await handOver('return', '45630', 'Simpan bacaan pulang', 'Sahkan pemulangan');
     await expect.poll(rentalStatus).toBe('returned');
 
+    // Returning the online deposit to the renter is built in a later task: here it stays held.
     await admin.goto(adminUrl);
-    await recordDeposit('returned');
-    await expect.poll(async () => (await db.from('bookings').select('deposit_status').eq('id', bookingId).single()).data?.deposit_status).toBe('settled');
+    await expect(admin.locator('#payment')).toContainText('RM1,235');
     await expectNoHorizontalOverflow(admin, 'admin booking (ms)');
     await setLanguage(admin, 'en');
     await expectNoHorizontalOverflow(admin, 'admin booking (en)');
 
-    // --- The books: rental revenue and the deposit are separate, and every step names who did it ---
-    const { data: final } = await db.from('bookings').select('payment_status, rental_status, deposit_status, rental_total_sen, refunded_sen').eq('id', bookingId).single();
-    expect(final).toEqual({ payment_status: 'paid', rental_status: 'returned', deposit_status: 'settled', rental_total_sen: 70000, refunded_sen: 0 });
+    // --- The books: the payment is the total, the deposit is held, and every step names who did it ---
+    const { data: final } = await db.from('bookings').select('payment_status, rental_status, deposit_status, rental_total_sen, service_fee_sen, total_sen, refunded_sen').eq('id', bookingId).single();
+    expect(final).toEqual({ payment_status: 'paid', rental_status: 'returned', deposit_status: 'collected', rental_total_sen: 70000, service_fee_sen: 3500, total_sen: 123500, refunded_sen: 0 });
     const { data: payments } = await db.from('payments').select('amount_sen, status').eq('booking_id', bookingId);
-    expect(payments).toEqual([{ amount_sen: 70000, status: 'succeeded' }]);
-    const { data: ledger } = await db.from('deposit_transactions').select('kind, amount_sen, recorded_by').eq('booking_id', bookingId).order('created_at');
-    expect(ledger!.map((l) => [l.kind, l.amount_sen])).toEqual([['collected', 50000], ['returned', 50000]]);
+    expect(payments).toEqual([{ amount_sen: 123500, status: 'succeeded' }]);
+    // The payment collected the deposit: one ledger row, taken online, recorded by nobody.
+    const { data: ledger } = await db.from('deposit_transactions').select('kind, amount_sen, method').eq('booking_id', bookingId).order('created_at');
+    expect(ledger).toEqual([{ kind: 'collected', amount_sen: 50000, method: 'online' }]);
     const { data: handovers } = await db.from('handovers').select('kind, mileage_km, recorded_by, completed_at').eq('booking_id', bookingId).order('recorded_at');
     expect(handovers!.map((h) => [h.kind, h.mileage_km])).toEqual([['pickup', 45210], ['return', 45630]]);
     for (const h of handovers!) expect(h.completed_at, `${h.kind} confirmed`).not.toBeNull();
     const adminId = userIds[1];
-    for (const row of [...ledger!, ...handovers!]) expect(row.recorded_by).toBe(adminId);
+    for (const row of handovers!) expect(row.recorded_by).toBe(adminId);
     const { data: auditRows } = await db.from('audit_log').select('action').eq('booking_id', bookingId);
     const actions = new Set(auditRows!.map((a) => a.action));
-    for (const action of ['agreement.generated', 'agreement.signed', 'agreement.downloaded', 'handover.pickup_recorded', 'handover.pickup', 'handover.return_recorded', 'handover.return', 'handover.photo_added', 'deposit.collected', 'deposit.returned']) {
+    for (const action of ['agreement.generated', 'agreement.signed', 'agreement.downloaded', 'handover.pickup_recorded', 'handover.pickup', 'handover.return_recorded', 'handover.return', 'handover.photo_added']) {
       expect(actions, `audit entry ${action}`).toContain(action);
     }
     // The driver and their documents belong to the account, so their entries name the driver or document.

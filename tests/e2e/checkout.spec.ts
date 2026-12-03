@@ -29,7 +29,7 @@ test.describe('stripe test checkout', () => {
     const offset = 200 + (Math.floor(Date.now() / 60_000) % 150);
     await page.goto(`/book?car=${await businessSerenaId()}&from=${klLocal(offset, 10)}&to=${klLocal(offset + 2, 10)}`);
     await expect(page.getByText('Mod ujian')).toBeVisible();
-    await expect(page.getByTestId('pay-now')).toHaveText('RM700');
+    await expect(page.getByTestId('pay-now')).toHaveText('RM1,235');
     await page.locator('#name').fill('Aina Binti Ali');
     await page.locator('#phone').fill('012-345 6789');
     await page.locator('input[name="agree"]').check();
@@ -42,7 +42,7 @@ test.describe('stripe test checkout', () => {
     const { data: hold } = await db.from('occupancy').select('kind').eq('booking_id', pending!.id).single();
     expect(hold!.kind).toBe('hold');
 
-    await expect(page.getByText(/RM\s?700|MYR\s?700/).first()).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText(/RM\s?1,235|MYR\s?1,235/).first()).toBeVisible({ timeout: 30_000 });
     // Stripe renders parts of this page in frames and changes its markup over time,
     // so look for each control in every frame.
     const inAnyFrame = async (selectors: string[], timeout = 30_000) => {
@@ -81,7 +81,7 @@ test.describe('stripe test checkout', () => {
     const { data: booking } = await db.from('bookings').select('id, reference, status, payment_status').eq('customer_email', email).single();
     expect(booking).toMatchObject({ reference, status: 'confirmed', payment_status: 'paid' });
     const { data: payment } = await db.from('payments').select('status, amount_sen, livemode, payment_intent_id').eq('booking_id', booking!.id).single();
-    expect(payment).toMatchObject({ status: 'succeeded', amount_sen: 70000, livemode: false });
+    expect(payment).toMatchObject({ status: 'succeeded', amount_sen: 123500, livemode: false });
     expect(payment!.payment_intent_id).toMatch(/^pi_/);
     const { data: occupancy } = await db.from('occupancy').select('kind').eq('booking_id', booking!.id).single();
     expect(occupancy!.kind).toBe('booking');
