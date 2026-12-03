@@ -56,3 +56,13 @@ export async function createUser(db: PGlite, email: string, admin = false): Prom
   if (admin) await db.query("update public.profiles set role = 'admin' where id = $1", [rows[0].id]);
   return rows[0].id;
 }
+
+/** Inserts a resident host row for a user and returns the host id. */
+export async function createHost(db: PGlite, userId: string, status = 'approved'): Promise<string> {
+  const { rows } = await db.query<{ id: string }>(
+    `insert into public.hosts (user_id, is_business, legal_name, display_name, status)
+     values ($1, false, 'Test Host', 'Test Host', $2) returning id`,
+    [userId, status],
+  );
+  return rows[0].id;
+}
