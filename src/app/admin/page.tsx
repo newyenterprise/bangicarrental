@@ -4,6 +4,7 @@ import { HOST_STATUS, LISTING_STATUS, PAYMENT_STATUS, REFUND_PURPOSE, REQUEST_KI
 import { requireAdmin } from '@/lib/auth';
 import { platformIncomeThisMonth } from '@/lib/admin/income';
 import { computeBookingState } from '@/lib/booking-state';
+import { readHoldReasons } from '@/lib/deposit';
 import { listDriversForBookings } from '@/lib/drivers';
 import { bookingConcerns, type BookingConcern } from '@/lib/host/concerns';
 import { listPayable } from '@/lib/host/ledger';
@@ -30,7 +31,7 @@ export default async function AdminTodayPage() {
   const dayEnd = new Date(dayStart.getTime() + 86_400_000);
   const range = { from: dayStart.toISOString(), to: dayEnd.toISOString() };
 
-  const [pickups, returns, awaiting, unsigned, attention, refundIssues, requests, failedEmails, applications, listings, upcoming, payable, income] = await Promise.all([
+  const [pickups, returns, awaiting, unsigned, attention, refundIssues, requests, failedEmails, applications, listings, upcoming, payable, income, heldDeposits] = await Promise.all([
     db.from('bookings').select('*').eq('status', 'confirmed').eq('rental_status', 'not_started').gte('starts_at', range.from).lt('starts_at', range.to).order('starts_at'),
     db.from('bookings').select('*').eq('status', 'confirmed').neq('rental_status', 'returned').gte('ends_at', range.from).lt('ends_at', range.to).order('ends_at'),
     db.from('drivers').select('id, full_name, submitted_at').eq('status', 'submitted').order('submitted_at'),
@@ -53,6 +54,8 @@ export default async function AdminTodayPage() {
     // A failure here leaves a message in its own section instead of taking the whole page down.
     listPayable().catch(() => null),
     platformIncomeThisMonth().catch(() => null),
+    // Online deposits held back: a problem at the return, the admin's hold, or an automatic refund that failed for good.
+    db.from('bookings').select('id, reference, customer_name, deposit_sen').eq('deposit_online', true).eq('deposit_status', 'collected').eq('deposit_hold', true).order('updated_at'),
   ]);
 
   // Ready-for-pickup needs drivers, documents and the current agreement for today's bookings.
@@ -104,6 +107,12 @@ export default async function AdminTodayPage() {
   const refundRows = (refundIssues.data ?? []) as unknown as RefundRow[];
   const waitingTransfer = refundRows.filter((r) => r.status === 'pending' && one(r.payments)?.provider !== 'stripe');
   const refundProblems = refundRows.filter((r) => !waitingTransfer.includes(r));
+
+  type HeldRow = Ref & { deposit_sen: number };
+  const held = (heldDeposits.data ?? []) as HeldRow[];
+  // Why each is held is in its audit entry only (the renter reads the booking); a failed read only loses the tags.
+  const holdReasons = held.length ? await readHoldReasons(held.map((b) => b.id)).catch(() => null) : null;
+  const releaseFailed = held.filter((b) => holdReasons?.get(b.id)?.releaseFailed);
 
   const modeLabel = launch.paymentMode === 'live' ? 'LIVE' : launch.paymentMode === 'test' ? L('UJIAN', 'TEST') : L('Belum ditetapkan', 'Not configured');
   const failedCount = failedEmails.count ?? 0;
@@ -292,6 +301,36 @@ export default async function AdminTodayPage() {
               tags={<span className="tag tag-warn">{L('Menunggu pindahan bank', 'Waiting for transfer')}</span>}
             />
           ) : null;
+        })}
+      </Section>
+
+      <Section id="held-deposits" title={`${L('Deposit ditahan', 'Deposits held back')} (${held.length})`}>
+        {releaseFailed.length > 0 && (
+          <p className="notice notice-danger mb-2 text-sm font-semibold" data-testid="deposit-release-failed">
+            {L(
+              `${releaseFailed.length} deposit tidak dapat dipulangkan secara automatik. Buka tempahan untuk memulangkannya.`,
+              `${releaseFailed.length} deposit(s) could not be returned automatically. Open the booking to return it.`,
+            )}
+          </p>
+        )}
+        {held.length === 0 && <Empty>{L('Tiada deposit ditahan.', 'No deposits held back.')}</Empty>}
+        {held.map((b) => {
+          const failed = !!holdReasons?.get(b.id)?.releaseFailed;
+          return (
+            <BookingLink
+              key={b.id}
+              href={`/admin/bookings/${b.id}#deposit`}
+              title={b.customer_name}
+              meta={`${b.reference} · ${formatRM(b.deposit_sen)}`}
+              tags={
+                failed ? (
+                  <span className="tag tag-danger">{L('Bayaran balik automatik gagal', 'Automatic refund failed')}</span>
+                ) : (
+                  <span className="tag tag-warn">{L('Ditahan', 'Held back')}</span>
+                )
+              }
+            />
+          );
         })}
       </Section>
 

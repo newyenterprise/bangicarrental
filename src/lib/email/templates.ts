@@ -20,6 +20,7 @@ export type EmailTemplate =
   | 'admin_documents_review'
   | 'admin_payment_attention'
   | 'admin_refund_pending'
+  | 'admin_deposit_release_failed'
   | 'admin_request_received'
   | 'admin_agreement_signed'
   | 'host_booking_paid'
@@ -277,6 +278,16 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
         { button: ['Buka tempahan / Open booking', adminUrl] },
       ]);
     }
+    // The scheduled task held a deposit whose automatic refund cannot succeed by retrying. No bank details here.
+    case 'admin_deposit_release_failed':
+      return done(`Deposit tidak dapat dipulangkan / Deposit could not be returned · ${reference}`, [
+        {
+          p: 'Pemulangan automatik deposit dalam talian gagal dan deposit kini ditahan. Buka tempahan untuk memulangkannya sekarang atau melalui borang Bayaran balik. / The automatic return of the online deposit failed and the deposit is now held. Open the booking to return it now or with the Refund form.',
+        },
+        { rows: [['Kod ralat / Error code', str('code') || '-']] },
+        summary,
+        { button: ['Buka tempahan / Open booking', adminUrl] },
+      ]);
     case 'admin_request_received':
       return done(`Permintaan pelanggan / Customer request · ${reference}`, [
         { p: `Permintaan baharu: ${str('kind')}. / New request: ${str('kind')}.` },

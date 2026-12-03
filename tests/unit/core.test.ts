@@ -293,6 +293,7 @@ describe('emails', () => {
     'booking_cancelled', 'refund_issued', 'admin_booking_paid', 'admin_documents_review', 'admin_payment_attention',
     'admin_request_received', 'admin_agreement_signed', 'host_booking_paid', 'admin_booking_on_unlisted_car',
     'admin_return_problem', 'admin_handover_refused', 'refund_bank_details_needed', 'admin_refund_pending',
+    'admin_deposit_release_failed',
   ];
   const data = { driver: 'Aina', reason: 'Gambar lesen kabur', kind: 'cancellation', status: 'approved', response: 'OK', amount_sen: 20000 };
 
@@ -361,6 +362,21 @@ describe('emails', () => {
     expect(email.text).toContain('Caj perkhidmatan / Service fee');
     expect(email.html).toContain('Dibatalkan &lt;awal&gt;');
     expect(email.html).toContain('https://x.test/admin/bookings/b1');
+  });
+
+  it('tells the admin in Malay and English that a deposit could not be returned and is held, with the reference and the error code only', () => {
+    const email = renderEmail('admin_deposit_release_failed', {
+      booking: booking(), modelName: 'Nissan Serena', settings, locale: 'en', data: { code: 'EXCEEDS_PAID' }, appUrl: 'https://x.test',
+    });
+    expect(email.subject).toContain('Deposit tidak dapat dipulangkan');
+    expect(email.subject).toContain('Deposit could not be returned');
+    expect(email.subject).toContain('BCR-TEST22');
+    expect(email.text).toContain('EXCEEDS_PAID');
+    expect(email.text).toContain('ditahan');
+    expect(email.text).toContain('held');
+    expect(email.html).toContain('https://x.test/admin/bookings/b1');
+    // Nothing about the renter's bank account.
+    expect(email.text).not.toMatch(/akaun bank|account number|account_no/i);
   });
 
   it("puts the host's note in the return-problem and cannot-hand-over alerts, escaped", () => {

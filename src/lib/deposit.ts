@@ -1,5 +1,6 @@
 import 'server-only';
 import { audit } from './audit';
+import { enqueueEmail } from './email/outbox';
 import type { SessionUser } from './auth';
 import { issueRefund, refundable } from './refunds';
 import { createServiceClient } from './supabase/server';
@@ -166,8 +167,9 @@ export async function releaseDeposit(bookingId: string, actor: SessionUser | nul
 
 /**
  * Takes a deposit whose release failed for good out of the scheduled task's queue: it is held back, with a
- * system reason in the audit entry for the admin, who can return it with "return now" (a new attempt under a new
- * key) or the Refund form.
+ * system reason in the audit entry, and the admin is emailed once (the booking and the error code, nothing about
+ * the bank account) and sees it on Today. They can return it with "return now" (a new attempt under a new key) or
+ * the Refund form.
  */
 async function holdAfterFailure(bookingId: string, code: string): Promise<void> {
   const { error } = await createServiceClient()
@@ -177,6 +179,7 @@ async function holdAfterFailure(bookingId: string, code: string): Promise<void> 
     .eq('deposit_status', 'collected');
   if (error) console.error('[deposit] failed release not held', bookingId, error.code);
   await audit({ action: 'deposit.release_failed', bookingId, entityType: 'booking', entityId: bookingId, metadata: { code, reason: RELEASE_FAILED_REASON } });
+  await enqueueEmail({ dedupeKey: `deposit_release_failed:${bookingId}`, to: 'admin', locale: 'ms', template: 'admin_deposit_release_failed', bookingId, data: { code } });
 }
 
 /** Why a deposit is held back, from the latest hold audit entry: the reason, who held it, when, and whether a failed release did. */

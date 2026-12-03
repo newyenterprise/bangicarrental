@@ -5,8 +5,10 @@ import { fakeSupabase, hasFilter, type FakeCall, type FakeResult } from './fake-
 const state = vi.hoisted(() => ({ client: null as unknown }));
 const issueRefund = vi.hoisted(() => vi.fn());
 const audit = vi.hoisted(() => vi.fn());
+const enqueueEmail = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/supabase/server', () => ({ createServiceClient: () => state.client }));
 vi.mock('@/lib/audit', () => ({ audit }));
+vi.mock('@/lib/email/outbox', () => ({ enqueueEmail }));
 vi.mock('@/lib/refunds', async (original) => ({ ...(await original<typeof import('@/lib/refunds')>()), issueRefund }));
 
 const { RELEASE_FAILED_REASON, awardDeduction, depositLeft, releaseDueDeposits, releaseKey, scheduleDepositRelease, scheduleMissedReleases } = await import('@/lib/deposit');
@@ -96,6 +98,7 @@ describe('releaseDueDeposits', () => {
   beforeEach(() => {
     issueRefund.mockReset();
     audit.mockReset();
+    enqueueEmail.mockReset();
     vi.spyOn(console, 'error').mockImplementation(() => {});
     settleResult = 'settled';
     readFails = false;
@@ -154,6 +157,16 @@ describe('releaseDueDeposits', () => {
       metadata: { code: 'PROVIDER_FAILED', reason: RELEASE_FAILED_REASON },
     });
 
+    // The admin is told once, with the booking and the error code (no bank details).
+    expect(enqueueEmail).toHaveBeenCalledWith({
+      dedupeKey: 'deposit_release_failed:b1',
+      to: 'admin',
+      locale: 'ms',
+      template: 'admin_deposit_release_failed',
+      bookingId: 'b1',
+      data: { code: 'PROVIDER_FAILED' },
+    });
+
     issueRefund.mockClear();
     expect(await releaseDueDeposits()).toBe(0);
     expect(issueRefund).not.toHaveBeenCalled();
@@ -209,6 +222,7 @@ describe('releaseDueDeposits', () => {
     expect(await releaseDueDeposits()).toBe(0);
     for (const id of ['b1', 'b2']) expect(rows[id]).toMatchObject({ deposit_hold: false, deposit_release_at: expect.any(String) });
     expect(audit).not.toHaveBeenCalled();
+    expect(enqueueEmail).not.toHaveBeenCalled();
   });
 
   it('settles a deposit the deductions used up, without a refund', async () => {
