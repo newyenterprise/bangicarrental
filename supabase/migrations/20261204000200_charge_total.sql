@@ -6,9 +6,10 @@
 -- When the deposit was paid online it is recorded in the deposit ledger.
 
 -- ---------------------------------------------------------------------------
--- Records a verified successful payment. Same as before, with two changes:
--- the amount is checked against the booking's total, and a deposit paid
--- online is recorded as collected (once, however often the payment replays).
+-- Records a verified successful payment. Same as before, with three changes:
+-- the amount is checked against the booking's total, a deposit paid online is
+-- recorded as collected (once, however often the payment replays), and the
+-- payment's audit entry names the deposit collected with it.
 -- ---------------------------------------------------------------------------
 create or replace function public.record_payment_success(
   p_booking_id uuid,
@@ -148,9 +149,12 @@ begin
     on conflict (dedupe_key) do nothing;
   end if;
 
+  -- deposit_sen: the deposit collected with this payment (0 when it is taken at pickup).
   insert into public.audit_log (actor_role, action, booking_id, entity_type, entity_id, metadata)
   values ('system', 'payment.succeeded', p_booking_id, 'booking', p_booking_id::text,
-          jsonb_build_object('amount_sen', p_amount_sen, 'livemode', p_livemode));
+          jsonb_build_object('amount_sen', p_amount_sen, 'livemode', p_livemode,
+                             'deposit_sen', case when v_booking.deposit_online then v_booking.deposit_sen else 0 end,
+                             'deposit_online', v_booking.deposit_online));
   return 'paid';
 end;
 $$;

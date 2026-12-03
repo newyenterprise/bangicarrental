@@ -169,6 +169,13 @@ describe('charging the total', () => {
     expect(d.rows).toEqual([{ kind: 'collected', amount_sen: 20000, method: 'online' }]);
   });
 
+  it('names the deposit collected online in the payment audit entry', async () => {
+    // h2: total 45200, of which a 20000 deposit paid online
+    expect(await one("select metadata from audit_log where booking_id = $1 and action = 'payment.succeeded'", [h2.booking_id])).toEqual({
+      metadata: { amount_sen: 45200, livemode: false, deposit_sen: 20000, deposit_online: true },
+    });
+  });
+
   it('records the deposit once when the payment is replayed', async () => {
     expect(await pay(h2, 45200)).toBe('already_paid');
     expect((await db.query('select 1 from deposit_transactions where booking_id = $1', [h2.booking_id])).rows).toHaveLength(1);
@@ -177,6 +184,10 @@ describe('charging the total', () => {
   it('still confirms a booking made before this release for its rental amount', async () => {
     // oldBooking: pending_payment, total_sen = rental_total_sen = 35000, deposit_online false, deposit_sen 50000
     expect(await pay(oldBooking, 35000)).toBe('paid');
+    // No deposit came with this payment: it is taken at pickup.
+    expect(await one("select metadata from audit_log where booking_id = $1 and action = 'payment.succeeded'", [oldBooking.booking_id])).toEqual({
+      metadata: { amount_sen: 35000, livemode: false, deposit_sen: 0, deposit_online: false },
+    });
     expect((await one<{ deposit_status: string }>('select deposit_status from bookings where id = $1', [oldBooking.booking_id])).deposit_status).toBe('due');
     expect((await db.query('select 1 from deposit_transactions where booking_id = $1', [oldBooking.booking_id])).rows).toHaveLength(0);
   });
