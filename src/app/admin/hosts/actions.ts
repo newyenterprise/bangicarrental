@@ -7,9 +7,9 @@ import { audit } from '@/lib/audit';
 import { assertAdmin, type SessionUser } from '@/lib/auth';
 import { ownerContact } from '@/lib/drivers';
 import { enqueueEmail } from '@/lib/email/outbox';
-import { APPLICANT_DOCUMENTS, activeApplicantDocuments, isSubmitted } from '@/lib/host/applications';
+import { APPLICANT_DOCUMENTS, activeApplicantDocuments, OWN_APPLICATION_MESSAGE, canDecideHost, isHostDecision, isSubmitted } from '@/lib/host/applications';
 import { createServiceClient } from '@/lib/supabase/server';
-import type { Host, HostStatus } from '@/lib/types';
+import type { Host } from '@/lib/types';
 
 const FORBIDDEN: Msg = ['Anda tidak dibenarkan melakukan tindakan ini.', 'You are not allowed to do this.'];
 const Uuid = z.string().uuid();
@@ -17,15 +17,6 @@ const CHANGED: Msg = [
   'Pemohon telah mengubah permohonan sejak halaman dibuka. Muat semula dan semak semula.',
   'The applicant changed the application since the page was opened. Reload and check again.',
 ];
-
-type Decision = 'approved' | 'rejected' | 'suspended';
-
-/** The statuses each decision can be made from. */
-const ALLOWED_FROM: Record<Decision, HostStatus[]> = {
-  approved: ['applied', 'suspended'],
-  rejected: ['applied'],
-  suspended: ['approved'],
-};
 
 async function admin(): Promise<SessionUser | null> {
   try {
@@ -46,10 +37,10 @@ export async function decideHostAction(_prev: FormState, form: FormData): Promis
   if (!actor) return { error: FORBIDDEN };
   const values = echo(form);
   const hostId = Uuid.safeParse(form.get('host_id'));
-  const decision = str(form, 'decision') as Decision;
+  const decision = str(form, 'decision');
   const note = str(form, 'note').slice(0, 2000);
   const seen = str(form, 'seen');
-  if (!hostId.success || !seen || !(decision in ALLOWED_FROM)) return { error: INVALID_INPUT, values };
+  if (!hostId.success || !seen || !isHostDecision(decision)) return { error: INVALID_INPUT, values };
   if (decision !== 'approved' && note.length < 5) {
     return { error: ['Tulis sebabnya. Hos akan nampak mesej ini.', 'Write the reason. The host will see this message.'], values };
   }
@@ -59,8 +50,10 @@ export async function decideHostAction(_prev: FormState, form: FormData): Promis
   const host = data as Host | null;
   // The business host has no account and is never decided on.
   if (!host || host.is_business || !host.user_id) return { error: INVALID_INPUT, values };
+  // An admin who is also an applicant cannot approve themselves.
+  if (host.user_id === actor.id) return { error: OWN_APPLICATION_MESSAGE, values };
   if (host.status === decision) return { warn: ['Keputusan ini sudah direkodkan.', 'This decision was already recorded.'] };
-  if (!ALLOWED_FROM[decision].includes(host.status)) {
+  if (!canDecideHost(host.status, decision)) {
     return { error: ['Keputusan ini tidak boleh dibuat untuk status semasa hos.', 'This decision cannot be made for the host’s current status.'], values };
   }
   if (new Date(host.updated_at).getTime() !== new Date(seen).getTime()) return { error: CHANGED, values };

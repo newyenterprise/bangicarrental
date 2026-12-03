@@ -82,11 +82,13 @@ export async function saveModelAction(_prev: FormState, form: FormData): Promise
   const db = createServiceClient();
   if (id) {
     // Cars that are on the site or waiting for review must already fit inside the new limits.
-    const { data: cars } = await db
+    const { data: cars, error: carsError } = await db
       .from('vehicles')
       .select('registration_no, label, daily_rate_sen, deposit_sen')
       .eq('model_id', id.data)
       .in('listing_status', ['listed', 'pending_review']);
+    // A failed read must not look like "no car breaks the limits".
+    if (carsError) return { error: GENERIC_ERROR, values };
     const breaking = (cars ?? []).filter((car) => rateIssues(car, limits).length > 0);
     if (breaking.length > 0) {
       const names = breaking.map((car) => car.registration_no || car.label || '?').join(', ');

@@ -1,7 +1,7 @@
 import 'server-only';
 import type { SessionUser } from '../auth';
 import { createServiceClient } from '../supabase/server';
-import type { Host } from '../types';
+import type { Host, HostStatus } from '../types';
 
 /** The two documents an applicant must upload before the application can be sent. */
 export const APPLICANT_DOCUMENTS = ['mykad', 'address_proof'] as const;
@@ -40,3 +40,26 @@ export async function activeApplicantDocuments(hostId: string): Promise<Map<stri
     .in('kind', [...APPLICANT_DOCUMENTS]);
   return new Map((data ?? []).map((row) => [row.kind as string, row.id as string]));
 }
+
+export type HostDecision = 'approved' | 'rejected' | 'suspended';
+
+/** The statuses each decision can be made from. */
+const DECIDABLE_FROM: Record<HostDecision, readonly HostStatus[]> = {
+  approved: ['applied', 'suspended'],
+  rejected: ['applied'],
+  suspended: ['approved'],
+};
+
+/** Own keys only, so a value like "constructor" from a forged form is not a decision. */
+export const isHostDecision = (value: string): value is HostDecision => Object.hasOwn(DECIDABLE_FROM, value);
+
+/** Whether a host in status `from` may be given this decision. False for anything that is not a decision. */
+export function canDecideHost(from: HostStatus, decision: string): boolean {
+  return isHostDecision(decision) && DECIDABLE_FROM[decision].includes(from);
+}
+
+/** Shown when an admin opens or tries to decide their own host application: [Malay, English]. */
+export const OWN_APPLICATION_MESSAGE: [string, string] = [
+  'Anda tidak boleh memutuskan permohonan anda sendiri. Minta admin lain.',
+  'You cannot decide your own application. Ask another admin.',
+];

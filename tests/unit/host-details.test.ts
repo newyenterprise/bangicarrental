@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { canDecideHost, isHostDecision } from '@/lib/host/applications';
 import { HostApplication, HostContact } from '@/lib/host/details';
 
 const valid = {
@@ -33,5 +34,27 @@ describe('host details', () => {
   it('lets an approved host change only how they appear and are paid', () => {
     const parsed = HostContact.parse({ ...valid, legal_name: 'Someone Else', id_number: '000000000000', postcode: '99999' });
     expect(Object.keys(parsed).sort()).toEqual(['bank_account_name', 'bank_account_no', 'bank_name', 'display_name', 'phone']);
+  });
+});
+
+describe('host decisions', () => {
+  it.each([
+    ['applied', 'approved', true],
+    ['suspended', 'approved', true],
+    ['approved', 'approved', false],
+    ['rejected', 'approved', false],
+    ['applied', 'rejected', true],
+    ['approved', 'rejected', false],
+    ['suspended', 'rejected', false],
+    ['approved', 'suspended', true],
+    ['applied', 'suspended', false],
+    ['rejected', 'suspended', false],
+  ] as const)('from %s, %s is allowed: %s', (from, decision, allowed) => {
+    expect(canDecideHost(from, decision)).toBe(allowed);
+  });
+
+  it.each(['constructor', 'toString', '__proto__', 'hasOwnProperty', '', 'applied'])('does not treat "%s" as a decision', (value) => {
+    expect(isHostDecision(value)).toBe(false);
+    expect(canDecideHost('applied', value)).toBe(false);
   });
 });

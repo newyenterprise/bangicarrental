@@ -5,7 +5,7 @@ import { Disclosure, Empty, PageTitle, Row, Section, StatusTag } from '@/compone
 import { actorEmails } from '@/lib/admin/data';
 import { HOST_DOCUMENT_KIND, HOST_STATUS } from '@/lib/admin/labels';
 import { requireAdmin } from '@/lib/auth';
-import { APPLICANT_DOCUMENTS, activeApplicantDocuments, isSubmitted } from '@/lib/host/applications';
+import { APPLICANT_DOCUMENTS, OWN_APPLICATION_MESSAGE, activeApplicantDocuments, isSubmitted } from '@/lib/host/applications';
 import { getLocale, pick } from '@/lib/i18n/server';
 import { UUID } from '@/lib/renter/data';
 import { createServiceClient } from '@/lib/supabase/server';
@@ -15,7 +15,7 @@ import { decideHostAction } from '../actions';
 
 export default async function AdminHostPage({ params }: PageProps<'/admin/hosts/[id]'>) {
   const { id } = await params;
-  await requireAdmin(`/admin/hosts/${id}`);
+  const actor = await requireAdmin(`/admin/hosts/${id}`);
   if (!UUID.test(id)) notFound();
   const locale = await getLocale();
   const L = pick(locale);
@@ -32,6 +32,7 @@ export default async function AdminHostPage({ params }: PageProps<'/admin/hosts/
   ]);
   const complete = APPLICANT_DOCUMENTS.every((kind) => documents.has(kind));
   const submitted = isSubmitted(host);
+  const own = host.user_id === actor.id;
   const hidden = (form: string, decision: string) => ({ host_id: host.id, decision, seen: host.updated_at, form_id: `${form}-` });
   const name = host.display_name || host.legal_name || L('(tiada nama)', '(no name)');
 
@@ -80,8 +81,9 @@ export default async function AdminHostPage({ params }: PageProps<'/admin/hosts/
       </Section>
 
       <Section id="decision" title={L('Keputusan', 'Decision')}>
-        {host.status === 'rejected' && <Empty>{L('Permohonan ini ditolak. Pemohon boleh memohon semula, kemudian ia muncul di sini.', 'This application was rejected. The applicant can apply again and it will appear here.')}</Empty>}
-        {(host.status === 'applied' || host.status === 'suspended') && (
+        {own && <p className="notice notice-warn text-sm" data-testid="own-application">{L(...OWN_APPLICATION_MESSAGE)}</p>}
+        {!own && host.status === 'rejected' && <Empty>{L('Permohonan ini ditolak. Pemohon boleh memohon semula, kemudian ia muncul di sini.', 'This application was rejected. The applicant can apply again and it will appear here.')}</Empty>}
+        {!own && (host.status === 'applied' || host.status === 'suspended') && (
           <AdminForm
             action={decideHostAction}
             hidden={hidden('approve', 'approved')}
@@ -92,7 +94,7 @@ export default async function AdminHostPage({ params }: PageProps<'/admin/hosts/
             disabled={!complete || (host.status === 'applied' && !submitted)}
           />
         )}
-        {host.status === 'applied' && (
+        {!own && host.status === 'applied' && (
           <Disclosure summary={L('Tolak permohonan', 'Reject application')}>
             <AdminForm
               action={decideHostAction}
@@ -104,7 +106,7 @@ export default async function AdminHostPage({ params }: PageProps<'/admin/hosts/
             />
           </Disclosure>
         )}
-        {host.status === 'approved' && (
+        {!own && host.status === 'approved' && (
           <Disclosure summary={L('Gantung hos', 'Suspend host')}>
             <AdminForm
               action={decideHostAction}
