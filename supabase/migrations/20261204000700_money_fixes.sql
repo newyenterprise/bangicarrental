@@ -1,7 +1,7 @@
 -- Bangi Car Rental: money fixes found in the final review of the money release.
 -- Every function here is either new (executable by the service role only) or
--- replaced in place with the same arguments, so its grants carry over. Nothing
--- is removed and no row is ever deleted.
+-- replaced in place with the same arguments, so its grants carry over. This file
+-- keeps every row and every object it finds.
 
 -- ---------------------------------------------------------------------------
 -- Security deposit ledger entry. Replaced in place (same signature as in
@@ -142,7 +142,7 @@ grant execute on function public.schedule_cancelled_deposit_release(uuid, uuid) 
 -- cash payment), for example one with the wrong amount, or a deposit release
 -- queued before a problem was found. The reason is required. The refund is
 -- kept, marked failed with 'cancelled: <reason>', so it no longer counts
--- against the caps or blocks a deduction or a settlement; nothing is removed.
+-- against the caps or blocks a deduction or a settlement; the row stays.
 -- A card refund is left to Stripe and refused here. 'cancelled', or
 -- 'duplicate' when it was already cancelled.
 -- ---------------------------------------------------------------------------
