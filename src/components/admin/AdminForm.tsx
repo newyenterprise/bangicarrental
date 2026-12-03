@@ -93,7 +93,10 @@ export function AdminForm({
             {field.type === 'textarea' ? (
               <textarea {...common} rows={field.rows ?? 3} defaultValue={value(field)} className={`field-input ${field.mono ? 'font-mono text-sm' : ''}`} />
             ) : field.type === 'select' ? (
-              <select {...common} defaultValue={value(field)} className="field-input">
+              // React resets a form after its action. Inputs reset to the values echoed back, but a select keeps
+              // the option chosen when it was first drawn, so a refused save would quietly switch it back. A new
+              // key draws it again with the echoed value as its default.
+              <select key={value(field)} {...common} defaultValue={value(field)} className="field-input">
                 {(field.options ?? []).map((option) => (
                   <option key={option.value} value={option.value}>
                     {option.label}
