@@ -765,6 +765,55 @@ describe("the scheduled task's catch-up on deposits with no release time", () =>
   });
 });
 
+describe('payments that arrive late or after a cancellation', () => {
+  let admin: string;
+
+  beforeAll(async () => {
+    admin = await createUser(db, 'late-admin@example.test', true);
+  });
+
+  it('re-secures an expired hold for a late payment of the total and records the online deposit', async () => {
+    const h = await hold(listedCar, at(140), at(141), 'late-online@example.test'); // total 32600, deposit 20000
+    expect((await one<{ r: boolean }>('select public.release_booking_hold($1) as r', [h.booking_id])).r).toBe(true);
+    expect(await one('select status from bookings where id = $1', [h.booking_id])).toEqual({ status: 'expired' });
+    const paid = await one<{ r: string }>('select public.record_payment_success($1,$2,$3,$4) as r', [h.booking_id, `cs_${h.reference}`, `pi_${h.reference}`, 32600]);
+    expect(paid.r).toBe('paid');
+    expect(await one('select status, payment_status, deposit_status from bookings where id = $1', [h.booking_id])).toEqual({
+      status: 'confirmed', payment_status: 'paid', deposit_status: 'collected',
+    });
+    expect((await db.query("select kind, amount_sen, method from deposit_transactions where booking_id = $1", [h.booking_id])).rows).toEqual([
+      { kind: 'collected', amount_sen: 20000, method: 'online' },
+    ]);
+    expect((await db.query("select 1 from occupancy where booking_id = $1 and kind = 'booking'", [h.booking_id])).rows).toHaveLength(1);
+  });
+
+  it('records no deposit for a payment on a cancelled booking, and lets the rental, the service fee and the deposit all be refunded in full', async () => {
+    const b = (await hold(listedCar, at(143), at(144), 'paid-cancelled@example.test')).booking_id; // rental 12000, fee 600, deposit 20000
+    expect((await one<{ r: boolean }>("select public.cancel_booking($1, 'Customer changed plans', $2) as r", [b, admin])).r).toBe(true);
+    const bill = `bill_${b}`;
+    await db.query("insert into payments (booking_id, provider, checkout_session_id, amount_sen, status) values ($1, 'billplz', $2, 32600, 'open')", [b, bill]);
+    expect((await one<{ r: string }>('select public.record_payment_success($1,$2,$3,$4) as r', [b, bill, bill, 32600])).r).toBe('needs_attention');
+    expect(await one('select payment_status, attention_reason, deposit_status from bookings where id = $1', [b])).toEqual({
+      payment_status: 'needs_attention', attention_reason: 'paid_after_cancellation', deposit_status: 'due',
+    });
+    expect((await db.query('select 1 from deposit_transactions where booking_id = $1', [b])).rows).toHaveLength(0);
+    // Nothing is due back automatically: the deposit was never recorded as held.
+    expect((await one<{ r: string }>('select public.schedule_cancelled_deposit_release($1, $2) as r', [b, admin])).r).toBe('skipped');
+
+    for (const [purpose, amount] of [['rental', 12000], ['service_fee', 600], ['deposit', 20000]] as const) {
+      const r = (await one<{ r: { refund_id: string } }>('select public.request_booking_refund($1,$2,$3,$4,$5,$6) as r', [b, purpose, amount, 'Paid after cancelling', `late-${purpose}-${b}`, admin])).r;
+      await db.query("select public.complete_manual_refund($1, $2, $3)", [r.refund_id, `TRX-L-${purpose}`, admin]);
+    }
+    await expect(
+      db.query("select public.request_booking_refund($1, 'rental', 1, 'More', $2, $3)", [b, `late-more-${b}`, admin]),
+    ).rejects.toThrow(/EXCEEDS_PAID/);
+    expect(await one("select coalesce(sum(amount_sen), 0)::int as sen from refunds where booking_id = $1 and status = 'succeeded'", [b])).toEqual({ sen: 32600 });
+    expect(await one('select payment_status, refunded_sen, deposit_status from bookings where id = $1', [b])).toEqual({
+      payment_status: 'refunded', refunded_sen: 12600, deposit_status: 'settled',
+    });
+  });
+});
+
 describe('the host ledger', () => {
   let admin: string;
   let userA: string;
