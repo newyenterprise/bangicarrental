@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { PDFDocument } from 'pdf-lib';
 import { computeBookingState, driverDetailsComplete, missingDocuments } from '@/lib/booking-state';
-import { normalizeTemplateText, renderTemplate } from '@/lib/agreements';
+import { agreementMoneyValues, detailsHash, normalizeTemplateText, renderTemplate, type Loaded } from '@/lib/agreements';
 import { driverEditable, licenceCovers } from '@/lib/drivers';
 import { BOOKINGLESS_TEMPLATES, renderEmail, type EmailTemplate } from '@/lib/email/templates';
 import { daysUntil, remindablePapers, EXPIRY_REMINDER_DAYS } from '@/lib/host/expiry';
@@ -548,6 +548,44 @@ describe('agreement text', () => {
     expect(normalizeTemplateText('\r\n## 1. Pihak\r\nAntara {{host_name}}\r\n\r\n## 2. Kenderaan\r\n')).toBe('## 1. Pihak\nAntara {{host_name}}\n\n## 2. Kenderaan');
     expect(normalizeTemplateText('## 1.\rLama\n')).toBe('## 1.\nLama');
     expect(normalizeTemplateText('## 1. Sudah bersih\n\nTeks')).toBe('## 1. Sudah bersih\n\nTeks');
+  });
+});
+
+describe('agreement money', () => {
+  const loaded = (b: Booking): Loaded => ({
+    booking: b,
+    drivers: [{ ...driver({ status: 'approved' }), booking_id: b.id, is_primary: true }] as unknown as Loaded['drivers'],
+    host: { legal_name: 'Bangi Enterprise', is_business: true },
+    model: {} as Loaded['model'],
+    vehicle: { id: 'v1', registration_no: 'ABC 1234' } as Loaded['vehicle'],
+  });
+  // A booking made before the fees: the deposit is taken in person, no service fee.
+  const oldBooking = booking({ deposit_online: false, service_fee_pct: 0, service_fee_sen: 0, total_sen: 70000 });
+  // The hash the code produced for this booking before the fees existed (taken from the code at 0af0a6e).
+  const HASH_BEFORE_FEES = '3c45bedef7693d78ad0920463faacf8f77a987d6918b1cc7bfcd11f62056e977';
+
+  it('fills the service fee and the total paid into the agreement', () => {
+    const values = agreementMoneyValues(booking());
+    expect(values).toEqual({ service_fee: 'RM35', total_paid: 'RM1,235' });
+    expect(renderTemplate('Yuran: {{service_fee}}; Jumlah: {{total_paid}}', values)).toBe('Yuran: RM35; Jumlah: RM1,235');
+  });
+
+  it('shows no service fee and the rental total for a booking made before the fees', () => {
+    expect(agreementMoneyValues(oldBooking)).toEqual({ service_fee: 'RM0', total_paid: 'RM700' });
+  });
+
+  it('keeps the details hash of a booking made before the fees, so no signed agreement is invalidated', () => {
+    expect(detailsHash(loaded(oldBooking))).toBe(HASH_BEFORE_FEES);
+    // Fee columns are ignored for such a booking, whatever they hold.
+    expect(detailsHash(loaded({ ...oldBooking, service_fee_sen: 999, total_sen: 1 }))).toBe(HASH_BEFORE_FEES);
+  });
+
+  it('changes the details hash of an online-deposit booking when its fee or total changes', () => {
+    const base = detailsHash(loaded(booking()));
+    expect(base).not.toBe(HASH_BEFORE_FEES);
+    expect(detailsHash(loaded(booking()))).toBe(base);
+    expect(detailsHash(loaded(booking({ service_fee_sen: 3600 })))).not.toBe(base);
+    expect(detailsHash(loaded(booking({ total_sen: 123600 })))).not.toBe(base);
   });
 });
 

@@ -2,9 +2,11 @@ import Link from 'next/link';
 import { BookingLink, Empty, PageTitle, Section } from '@/components/admin/ui';
 import { HOST_STATUS, LISTING_STATUS, PAYMENT_STATUS, REFUND_PURPOSE, REQUEST_KIND } from '@/lib/admin/labels';
 import { requireAdmin } from '@/lib/auth';
+import { platformIncomeThisMonth } from '@/lib/admin/income';
 import { computeBookingState } from '@/lib/booking-state';
 import { listDriversForBookings } from '@/lib/drivers';
 import { bookingConcerns, type BookingConcern } from '@/lib/host/concerns';
+import { listPayable } from '@/lib/host/ledger';
 import { getLocale, pick } from '@/lib/i18n/server';
 import { formatRM } from '@/lib/money';
 import { getLaunchStatus, getSettings } from '@/lib/settings';
@@ -28,7 +30,7 @@ export default async function AdminTodayPage() {
   const dayEnd = new Date(dayStart.getTime() + 86_400_000);
   const range = { from: dayStart.toISOString(), to: dayEnd.toISOString() };
 
-  const [pickups, returns, awaiting, unsigned, attention, refundIssues, requests, failedEmails, applications, listings, upcoming] = await Promise.all([
+  const [pickups, returns, awaiting, unsigned, attention, refundIssues, requests, failedEmails, applications, listings, upcoming, payable, income] = await Promise.all([
     db.from('bookings').select('*').eq('status', 'confirmed').eq('rental_status', 'not_started').gte('starts_at', range.from).lt('starts_at', range.to).order('starts_at'),
     db.from('bookings').select('*').eq('status', 'confirmed').neq('rental_status', 'returned').gte('ends_at', range.from).lt('ends_at', range.to).order('ends_at'),
     db.from('drivers').select('id, full_name, submitted_at').eq('status', 'submitted').order('submitted_at'),
@@ -47,6 +49,10 @@ export default async function AdminTodayPage() {
       .eq('rental_status', 'not_started')
       .or('status.eq.confirmed,and(handover_refused_at.not.is.null,status.neq.cancelled)')
       .order('starts_at'),
+    // Hosts owed money now (the payouts queue) and what the platform earned on rentals returned this month.
+    // A failure here leaves a message in its own section instead of taking the whole page down.
+    listPayable().catch(() => null),
+    platformIncomeThisMonth().catch(() => null),
   ]);
 
   // Ready-for-pickup needs drivers, documents and the current agreement for today's bookings.
@@ -287,6 +293,38 @@ export default async function AdminTodayPage() {
             />
           ) : null;
         })}
+      </Section>
+
+      <Section
+        id="payouts"
+        title={`${L('Hos menunggu bayaran', 'Hosts waiting to be paid')} (${payable ? payable.length : '-'})`}
+        aside={<Link href="/admin/payouts" className="text-sm underline">{L('Buka bayaran hos', 'Open payouts')}</Link>}
+      >
+        {!payable ? (
+          <Empty>{L('Tidak dapat memuatkan senarai bayaran hos. Cuba muat semula.', 'Could not load what hosts are owed. Try reloading.')}</Empty>
+        ) : payable.length === 0 ? (
+          <Empty>{L('Tiada hos yang perlu dibayar.', 'No host is owed anything.')}</Empty>
+        ) : (
+          <p className="text-sm">
+            {L('Jumlah terhutang', 'Total owed')}: <strong>{formatRM(payable.reduce((sum, p) => sum + p.balanceSen, 0))}</strong>
+          </p>
+        )}
+      </Section>
+
+      <Section id="income" title={L('Pendapatan platform bulan ini', 'Platform income this month')}>
+        {income ? (
+          <>
+            <p className="text-2xl font-bold" data-testid="platform-income">{formatRM(income.incomeSen)}</p>
+            <p className="field-hint mt-1">
+              {L(
+                `Yuran perkhidmatan dan komisen bagi ${income.bookings} sewaan yang dipulangkan bulan ini (waktu Kuala Lumpur).`,
+                `Service fee and commission on the ${income.bookings} rental(s) returned this month (Kuala Lumpur time).`,
+              )}
+            </p>
+          </>
+        ) : (
+          <Empty>{L('Tidak dapat memuatkan pendapatan. Cuba muat semula.', 'Could not load the income. Try reloading.')}</Empty>
+        )}
       </Section>
 
       <Section id="payments" title={`${L('Bayaran perlu perhatian', 'Payments needing attention')} (${(attention.data?.length ?? 0) + refundProblems.length})`}>

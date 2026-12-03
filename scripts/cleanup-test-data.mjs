@@ -19,10 +19,12 @@
 // drivers' document rows and review decisions), and the accounts. Bookings go before
 // cars because a car cannot be deleted while a booking uses it; drivers go before the
 // accounts because a driver remembers the (test) admin who reviewed it and the account
-// that uploaded its papers, and those references would stop the account's deletion. A test
-// booking's refunds and host earnings go with the booking (before the admin account that completed them),
-// a test host's ledger and payouts go with the host record (before the admin account that recorded them),
-// and an account's bank details for refunds go with the account.
+// that uploaded its papers, and those references would stop the account's deletion. Money records follow
+// their owners and are counted in the summary: a test booking's refunds and host earnings go with the booking
+// (before the admin account that completed them), a test host's ledger entries and payouts go with the host
+// record (before the admin account that recorded them), and an account's bank details for refunds go with the
+// account. With --all the host ledger and every payout are also emptied, entries first because an entry
+// points at its payout, since they only ever describe the bookings that were just removed.
 // Emails still queued for a test address go too. The audit log is kept (it names no
 // one once the accounts are gone) unless --all is given.
 //
@@ -75,10 +77,14 @@ const removed = {
   'host document rows': 0,
   'booking files': 0,
   bookings: 0,
+  'refunds (with their bookings)': 0,
+  'host earnings entries': 0,
+  'host payouts': 0,
   'car blocks': 0,
   cars: 0,
   'host records': 0,
   'identity document files': 0,
+  'bank details for refunds (with the accounts)': 0,
   'car types': 0,
   'car type images': 0,
   drivers: 0,
@@ -175,11 +181,27 @@ const hostDocuments = await selectIn('host_documents', 'id, storage_path', 'host
 let bookingQuery = db.from('bookings').select('id, reference, customer_email, status');
 if (!all) bookingQuery = bookingQuery.like('customer_email', `%${TEST_DOMAIN}`);
 const bookings = await must(bookingQuery, 'read bookings');
+// Money records that go with them: refunds with their bookings, ledger entries with their bookings or hosts, payouts and
+// bank details with their hosts and accounts. With --all the whole ledger and every payout are cleared.
+const bookingIds = bookings.map((b) => b.id);
+const refundRows = await selectIn('refunds', 'id', 'booking_id', bookingIds, 'read the refunds');
+const ledgerIds = new Set();
+const payoutIds = new Set();
+if (all) {
+  for (const row of await must(db.from('host_ledger').select('id'), 'read the host ledger')) ledgerIds.add(row.id);
+  for (const row of await must(db.from('host_payouts').select('id'), 'read the host payouts')) payoutIds.add(row.id);
+} else {
+  for (const row of await selectIn('host_ledger', 'id', 'booking_id', bookingIds, 'read the host ledger')) ledgerIds.add(row.id);
+  for (const row of await selectIn('host_ledger', 'id', 'host_id', testHostIds, 'read the host ledger')) ledgerIds.add(row.id);
+  for (const row of await selectIn('host_payouts', 'id', 'host_id', testHostIds, 'read the host payouts')) payoutIds.add(row.id);
+}
+const bankDetails = await selectIn('renter_bank_details', 'user_id', 'user_id', testUserIds, 'read the bank details for refunds');
 const carTypes = await must(db.from('vehicle_models').select('id, slug').like('slug', `${E2E_SLUG_PREFIX}%`), 'read the test car types');
 
 console.log(`${all ? 'ALL bookings' : `Bookings for *${TEST_DOMAIN}`}: ${bookings.length}`);
 console.log(`Test accounts (*${TEST_DOMAIN}): ${testUsers.length}`);
 console.log(`  their host records: ${testHosts.length}, cars: ${testCars.length}, listing photos: ${photos.length}, host documents: ${hostDocuments.length}`);
+console.log(`  refunds: ${refundRows.length}, host earnings entries: ${ledgerIds.size}, host payouts: ${payoutIds.size}, bank details for refunds: ${bankDetails.length}`);
 console.log(`Test car types (${E2E_SLUG_PREFIX}*): ${carTypes.length}`);
 
 if (!confirmed) {
@@ -202,14 +224,18 @@ removed['host document files'] += await removeFiles(BUCKET.hostDocuments, hostDo
 for (const hostId of testHostIds) removed['host document files'] += await emptyFolder(BUCKET.hostDocuments, hostId, 'remove host document files');
 removed['host document rows'] = await deleteIn('host_documents', 'id', hostDocuments.map((d) => d.id), 'delete host document rows');
 
-// 3. Bookings: their files, then the rows (payments, occupancy, handovers, agreements... cascade).
+// 3. Bookings: their files, then the rows (payments, refunds, host earnings, occupancy, handovers, agreements... cascade).
 for (const booking of bookings) {
   for (const bucket of [BUCKET.renterDocuments, BUCKET.agreements, BUCKET.handoverPhotos]) {
     removed['booking files'] += await emptyFolder(bucket, booking.id, `remove the files of booking ${booking.reference}`);
   }
 }
-removed.bookings = await deleteIn('bookings', 'id', bookings.map((b) => b.id), 'delete bookings');
+removed.bookings = await deleteIn('bookings', 'id', bookingIds, 'delete bookings');
+removed['refunds (with their bookings)'] = refundRows.length;
 if (all) {
+  // What the bookings did not take with them: ledger entries without a booking, then the payouts they point at.
+  await must(db.from('host_ledger').delete().not('id', 'is', null), 'delete the host ledger');
+  await must(db.from('host_payouts').delete().not('id', 'is', null), 'delete the host payouts');
   for (const [table, step] of [
     ['payment_events', 'delete payment events'],
     ['email_outbox', 'delete queued emails'],
@@ -225,8 +251,10 @@ if (all) {
 removed['car blocks'] = await deleteIn('occupancy', 'vehicle_id', testCarIds, 'delete the blocks on the test hosts’ cars');
 removed.cars = await deleteIn('vehicles', 'id', testCarIds, 'delete the test hosts’ cars');
 
-// 5. Host records.
+// 5. Host records (their ledger entries and payouts cascade with them).
 removed['host records'] = await deleteIn('hosts', 'id', testHostIds, 'delete the test host records');
+removed['host earnings entries'] = ledgerIds.size;
+removed['host payouts'] = payoutIds.size;
 
 // 6. Identity documents stored under each test account ({owner_id}/...). Their rows go with the account.
 for (const userId of testUserIds) {
@@ -254,6 +282,7 @@ for (const user of testUsers) {
   if (error) stop(step, error);
   removed['test accounts'] += 1;
 }
+removed['bank details for refunds (with the accounts)'] = bankDetails.length;
 
 console.log('Removed:');
 printRemoved();

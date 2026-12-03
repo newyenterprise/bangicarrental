@@ -36,6 +36,7 @@ export default async function AdminAgreementPage() {
           <li>{L('Baris bermula dengan "- " menjadi senarai.', 'A line starting with "- " becomes a bullet.')}</li>
           <li>{L('Ruang ganti di bawah diisi dengan butiran tempahan semasa perjanjian dijana.', 'The placeholders below are filled with the booking details when the agreement is generated.')}</li>
           <li>{L('{{host_name}} ialah nama penuh hos kereta (Pemilik); {{platform_name}} ialah nama laman ini; {{company_name}} hanya untuk templat yang sudah diterbitkan sebelum ini.', '{{host_name}} is the full name of the host of the car (the Owner); {{platform_name}} is the name of this site; {{company_name}} is only for templates published before hosts existed.')}</li>
+          <li>{L('{{service_fee}} ialah yuran perkhidmatan yang dibayar penyewa (RM0 bagi tempahan sebelum yuran wujud); {{total_paid}} ialah jumlah yang dibayar dalam talian, termasuk deposit jika deposit dibayar dalam talian.', '{{service_fee}} is the service fee the renter paid (RM0 for a booking made before fees existed); {{total_paid}} is everything paid online, including the deposit when it was paid online.')}</li>
         </ul>
         <p className="mt-3 flex flex-wrap gap-1">
           {AGREEMENT_PLACEHOLDERS.map((name) => (

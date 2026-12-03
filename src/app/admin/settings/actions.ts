@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 import { GENERIC_ERROR, echo, str, type FormState, type Msg } from '@/lib/admin/form';
+import { MONEY_SETTINGS, MoneySettings } from '@/lib/admin/money-settings';
 import { audit } from '@/lib/audit';
 import { assertAdmin, type SessionUser } from '@/lib/auth';
 import { MAX_PICKUP_INSTRUCTIONS, businessHostNames } from '@/lib/host/rules';
@@ -24,7 +25,6 @@ const optionalEmail = z.union([z.literal(''), z.string().trim().email().max(200)
 const sender = z.union([z.literal(''), z.string().trim().max(200).regex(/^([^<>]+<[^<>\s@]+@[^<>\s@]+\.[^<>\s@]+>|[^<>\s@]+@[^<>\s@]+\.[^<>\s@]+)$/)]);
 const text = (max: number) => z.string().trim().max(max);
 const int = (min: number, max: number) => z.coerce.number().int().min(min).max(max);
-
 const Settings = z.object({
   company_name: text(160),
   display_name: text(80).min(2),
@@ -117,9 +117,14 @@ const HostSettings = z.object({
   host_terms_ms: text(20000),
   host_terms_en: text(20000),
   max_vehicle_age_years: int(1, 50),
+  ...MoneySettings.shape,
 });
 
-/** Who may host, which terms they accept and how old a car may be. Whether renters can book community cars is a switch beside them. */
+/**
+ * Who may host, which terms they accept, how old a car may be, and the money settings: the renter's service fee, the
+ * commission taken from hosts and the wait before a deposit is returned. Whether renters can book community cars is a
+ * switch beside them. Each booking keeps the percentages it was made with, so a change only affects later bookings.
+ */
 export async function saveHostSettingsAction(_prev: FormState, form: FormData): Promise<FormState> {
   const actor = await admin();
   if (!actor) return { error: FORBIDDEN };
@@ -131,6 +136,9 @@ export async function saveHostSettingsAction(_prev: FormState, form: FormData): 
     host_terms_ms: str(form, 'host_terms_ms'),
     host_terms_en: str(form, 'host_terms_en'),
     max_vehicle_age_years: str(form, 'max_vehicle_age_years'),
+    renter_fee_pct: str(form, 'renter_fee_pct'),
+    host_commission_pct: str(form, 'host_commission_pct'),
+    deposit_release_hours: str(form, 'deposit_release_hours'),
   });
   if (!parsed.success) {
     const fields = [...new Set(parsed.error.issues.map((issue) => String(issue.path[0])))].join(', ');
@@ -167,7 +175,12 @@ export async function saveHostSettingsAction(_prev: FormState, form: FormData): 
     action: 'settings.updated',
     entityType: 'app_settings',
     entityId: '1',
-    metadata: { changed, ...(changed.includes('community_bookings_enabled') ? { community_bookings_enabled: next.community_bookings_enabled } : {}) },
+    metadata: {
+      changed,
+      ...(changed.includes('community_bookings_enabled') ? { community_bookings_enabled: next.community_bookings_enabled } : {}),
+      // The money settings are numbers, so the audit log keeps what they were and what they became.
+      ...Object.fromEntries(MONEY_SETTINGS.filter((key) => changed.includes(key)).map((key) => [key, { from: before[key], to: next[key] }])),
+    },
   });
   revalidatePath('/admin/settings');
   revalidatePath('/host/apply');

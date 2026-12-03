@@ -2,7 +2,7 @@
 
 Bilingual (Bahasa Melayu / English) car rental site for **bangicarrental.my**. It started as one company renting out its own cars and is turning into a community marketplace: approved Bangi residents, called **hosts**, list their own cars, and the company's own car is simply a host that belongs to the business (no account, 0% commission). The site has a public catalogue and booking in MYR, a renter account ("Tempahan saya") with saved drivers, a host area and an owner admin dashboard.
 
-**Where this is:** stage 1 of the marketplace (hosts and listings). Hosts can apply, be approved and list cars, and hand cars over. Community cars are shown but cannot be booked until the owner switches on `community_bookings_enabled` (see [Hosts and listings](#hosts-and-listings)). The money side (service fee, host commission, payouts, self-service cancelling) is the next stage; until then the owner pays hosts by bank transfer by hand.
+**Where this is:** stages 1 and 2A of the marketplace (hosts and listings, then the money). Hosts can apply, be approved and list cars, and hand cars over. Every new booking pays a service fee and the deposit online, hosts earn the rental less a commission, and the owner pays hosts and makes bank refunds by hand (see [Money](#money)). Community cars are shown but cannot be booked until the owner switches on `community_bookings_enabled` (see [Hosts and listings](#hosts-and-listings)). Self-service cancelling is a later stage.
 
 - **Stack:** Next.js 16 (App Router, TypeScript, Tailwind 4), Supabase (Postgres, Auth, private Storage, RLS), Billplz (FPX and cards, primary) with Stripe Checkout as a backup payment provider, Resend, Docker on Coolify.
 - **Time zone:** all rental times are Asia/Kuala_Lumpur. Timestamps are stored with time zone; money is stored as integer sen.
@@ -43,11 +43,38 @@ Key rules, all enforced in the database:
 
 The business's own car is a host row with `is_business = true`. It is added and edited by the admin in Admin > Listings ("Car for the business") and does not wait for the community switch.
 
-**`community_bookings_enabled` (Admin > Settings):** while off (the default), community cars are shown as "opening soon" and the database refuses to book them (`COMMUNITY_CLOSED`); the business's cars are always bookable. Leave it off until the money stage ships.
+**`community_bookings_enabled` (Admin > Settings):** while off (the default), community cars are shown as "opening soon" and the database refuses to book them (`COMMUNITY_CLOSED`); the business's cars are always bookable. Switch it on only once the settings in [Money](#money) are what you want.
 
 **Routes:** `/host` (my cars), `/host/apply`, `/host/cars/new`, `/host/cars/[id]`, `/host/bookings`, `/host/bookings/[id]`, `/host/calendar`, `/host/settings`; uploads at `/api/host/documents`, `/api/host/vehicle-photos` and `/api/handover-photos`. The host area is `noindex`; every page checks that the signed-in user is an approved host and sees only their own rows (RLS).
 
 **Admin pages:** Today shows host applications and listings waiting, and upcoming bookings on cars that are paused, suspended, have expired papers or whose host is suspended (and bookings where the host could not hand the car over). Bookings and Calendar can be filtered by host. Fleet manages car types and their price limits; Listings manages every car; Agreement manages the templates.
+
+## Money
+
+**What a renter pays, all online in one payment:** the rental, a service fee (a percentage of the rental) and the security deposit. Each booking stores the percentages it was made with, so changing a setting affects only bookings made afterwards. Bookings made before the fees keep their old terms: the rental alone, the deposit taken in person.
+
+**What the host earns:** the rental less the platform's commission. The business's own car has no commission and is not paid out (it is the business's own money). Platform income is the service fee plus the commission of rentals that have been returned; Admin > Today shows it for the current month (Kuala Lumpur time).
+
+**Settings** (Admin > Settings > Community hosting, with the allowed range):
+
+- `renter_fee_pct`, the renter's service fee as a percentage of the rental (0 to 30, default 5).
+- `host_commission_pct`, the commission taken from a community host's rental (0 to 50, default 10). A host row can carry its own rate, which wins.
+- `deposit_release_hours`, the hours after a confirmed return before an online deposit is returned automatically (0 to 720, default 48).
+
+**When the deposit comes back:** once the host or admin confirms the return with no problem flagged, the scheduled task returns the deposit after `deposit_release_hours`. A return with a problem holds the deposit until the admin releases it, less any deduction (which can be passed on to the host). A deposit refund that fails for good is held for the admin.
+
+**Refunds and payouts are paid by hand.** A refund of a Billplz or cash payment is a bank transfer: it waits in the refund queue at `/admin/refunds` (the renter is asked for bank details at `/account/bank`), and the admin records the transfer's reference once it is made. Stripe refunds go back to the card by themselves. A host's earning is recorded when the car is returned; `/admin/payouts` lists the hosts owed money, and the admin records each bank transfer with its reference, which marks what it paid. Admin > Today counts the refunds and hosts waiting.
+
+**Trying it locally** (Docker Desktop and the Supabase CLI; never touches the hosted project):
+
+```bash
+pnpm stack:start   # starts the local stack and writes .env.rehearsal
+pnpm stack:reset   # rebuilds its database from supabase/migrations
+pnpm test:local    # integration test and browser tests against it
+pnpm stack:stop    # stops it and throws its data away
+```
+
+Two traps: delete the `.next` folder after `pnpm build` and before `pnpm test:local` (a leftover production build makes the dev server it starts misbehave: endless reloads, aborted requests, sign-in timeouts), and do not run `pnpm typecheck` or `pnpm build` while `pnpm test:local` is running (they rewrite `.next` under its dev server, which reloads every page in a loop and fails the browser tests).
 
 ## Local setup
 
@@ -79,7 +106,7 @@ For local development set `APP_URL=http://localhost:3000` and, if you have no Re
 
 **Migration history on the production project:** the first setup was applied through the Supabase connector (and `supabase/manual/release_and_cancel.sql` by hand), so the versions recorded in the project do not match the file names in `supabase/migrations`. Before the first `pnpm db:push`, mark the existing files as applied: `supabase migration repair --status applied 20261120000100 20261120000200 20261120000300 20261120000400 20261120000500`, and mark the connector-created versions shown by `supabase migration list` as reverted.
 
-The marketplace migrations (`20261203000100` to `20261203000900`) were applied the same way on 3 December 2026, through the Supabase connector, so add those nine versions to the `repair --status applied` list as well. The connector refuses SQL that contains `DROP FUNCTION`, `DROP CONSTRAINT`, `DROP INDEX` or `DELETE`, so those few statements are collected in `supabase/manual/marketplace_stage_1_cleanup.sql`: run that file once in the Supabase SQL editor. A safety copy of the tables as they were before the migrations is in the database schema `backup_pre_marketplace`; drop it once the release has settled.
+The money migrations of stage 2A (`20261204000100` to `20261204000600`: fees, the charge total, refund purposes and bank details, deposit release, the host ledger and the agreement drafts) are all additive and contain none of those statements, so the connector accepts them. The marketplace migrations (`20261203000100` to `20261203000900`) were applied the same way on 3 December 2026, through the Supabase connector, so add those nine versions to the `repair --status applied` list as well. The connector refuses SQL that contains `DROP FUNCTION`, `DROP CONSTRAINT`, `DROP INDEX` or `DELETE`, so those few statements are collected in `supabase/manual/marketplace_stage_1_cleanup.sql`: run that file once in the Supabase SQL editor. A safety copy of the tables as they were before the migrations is in the database schema `backup_pre_marketplace`; drop it once the release has settled.
 
 New tables added later get no API access by default only if you keep the pattern in `*_rls.sql`: enable RLS, revoke from `anon`/`authenticated`, grant `select` where needed.
 
@@ -137,7 +164,7 @@ where id = (select id from auth.users where email = 'owner@yourdomain.com');
 
 The browser tests include the full renter and admin journey (`tests/e2e/journey.spec.ts`). Point them at a deployed site, only when you mean to write test data to that project, with `ALLOW_REMOTE_TESTS=1 E2E_BASE_URL=https://bangicarrental.my pnpm test:e2e`; that is more reliable than the dev server, which reloads pages while compiling. A real Stripe test-mode payment is opt-in: `RUN_STRIPE_CHECKOUT=1 pnpm exec playwright test tests/e2e/checkout.spec.ts --project=desktop`.
 
-Tests only create `*@example.test` records. Remove them with `pnpm cleanup:test-data` (dry run: prints what it would remove) then `--confirm`. The script reads `ENV_FILE` (default `.env.local`) and refuses to run unless the project is a local stack: use `ENV_FILE=.env.rehearsal pnpm cleanup:test-data` for the local stack, or add `--remote` to every command to run it against a hosted project such as production (as in the launch checklist below). For the test accounts it removes, in this order: the photos and papers of their cars and their own host papers (files, then rows), the bookings made with a test email, the blocks on their cars, their cars, their host records, the identity documents stored under their account (`renter-documents/{owner_id}/...`), the car types the browser tests created (slug starting `e2e-`), their drivers (with the drivers' document rows and review decisions), emails still queued for a test address, and finally the accounts. Bookings go before cars because a car cannot be deleted while a booking uses it, and drivers before accounts because a driver names the (test) admin who reviewed it. The audit log is kept unless `--all` is given. Each step is checked: on the first failure the script stops, prints what it removed so far and exits with a non-zero code; fix the cause and run it again. The business's cars, real hosts and real accounts are never touched.
+Tests only create `*@example.test` records. Remove them with `pnpm cleanup:test-data` (dry run: prints what it would remove) then `--confirm`. The script reads `ENV_FILE` (default `.env.local`) and refuses to run unless the project is a local stack: use `ENV_FILE=.env.rehearsal pnpm cleanup:test-data` for the local stack, or add `--remote` to every command to run it against a hosted project such as production (as in the launch checklist below). For the test accounts it removes, in this order: the photos and papers of their cars and their own host papers (files, then rows), the bookings made with a test email, the blocks on their cars, their cars, their host records, the identity documents stored under their account (`renter-documents/{owner_id}/...`), the car types the browser tests created (slug starting `e2e-`), their drivers (with the drivers' document rows and review decisions), emails still queued for a test address, and finally the accounts. Money records go with their owners and are counted in the summary: refunds and host earnings with their booking, a host's ledger entries and payouts with the host record, and bank details for refunds with the account. `--all` also empties the host ledger and every payout. Bookings go before cars because a car cannot be deleted while a booking uses it, and drivers before accounts because a driver names the (test) admin who reviewed it. The audit log is kept unless `--all` is given. Each step is checked: on the first failure the script stops, prints what it removed so far and exits with a non-zero code; fix the cause and run it again. The business's cars, real hosts and real accounts are never touched.
 
 ## Payments
 
@@ -241,7 +268,14 @@ Other settings: operating hours, minimum notice (lead time), verification deadli
 2. **Price limits** (same: needed before community bookings can be switched on). Admin > Fleet: for each car type set the lowest and highest daily price (and the highest deposit) a host may use.
 3. **The business's Serena.** Admin > Listings > the Serena: enter the road tax and insurance expiry dates and upload both papers, and check the registration number and pickup instructions. Until the dates are entered no expiry reminder is sent for it.
 4. **Agreement.** Admin > Agreement: the migration added a new **draft** in each language (the highest version number). It names the host (`{{host_name}}`) as the Owner, says the platform (`{{platform_name}}`) is only the service the booking was made through, and rewords the documents clause to "used to manage your rentals on this platform", with documents reused for later rentals until deleted under the retention rule. Review it (ideally with a lawyer) and publish it in **both** languages. Until you do, renters keep signing the published older text, which still names the company. Publishing does not change agreements already signed.
-5. Keep `community_bookings_enabled` **off** until the money stage ships. The switch refuses to turn on until the host terms and price limits are in place; the business's own bookings keep working in the meantime.
+5. Keep `community_bookings_enabled` **off** until you are happy with the money settings below and the new agreement. The switch refuses to turn on until the host terms and price limits are in place; the business's own bookings keep working in the meantime.
+
+### The owner's to-do list after deploying the money release (stage 2A)
+
+From this release every new booking pays the service fee and the deposit online.
+
+1. **Settings.** Admin > Settings > Community hosting: check the service fee (5%), the host commission (10%) and the deposit waiting time (48 hours).
+2. **Agreement.** Admin > Agreement: a second new **draft** in each language describes the online deposit (it uses `{{service_fee}}` and `{{total_paid}}`). Review it and publish it in **both** languages. Until then renters sign the published text, which says the deposit is paid at pickup. Publish it only after the old-style bookings still waiting for a signature are done, because the new text says the deposit was paid online.
 
 ## Adding another car type or car
 

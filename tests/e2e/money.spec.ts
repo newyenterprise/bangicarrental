@@ -540,4 +540,56 @@ test.describe('refunds by bank transfer', () => {
     await expectNoHorizontalOverflow(host, 'host earnings (en)');
     await setLanguage(host, 'ms');
   });
+
+  test('the admin sets the money settings, and Today shows hosts waiting to be paid and the platform income', async ({ browser }, testInfo) => {
+    test.setTimeout(240_000);
+    const tag = testInfo.project.name;
+    const adminMail = testEmail(`income-admin-${tag}`);
+    const guestMail = testEmail(`income-guest-${tag}`);
+    emails.push(adminMail, guestMail);
+    const { page: admin, id: adminUser } = await newPage(browser, adminMail);
+    await db.from('profiles').update({ role: 'admin' }).eq('id', adminUser);
+    const sen = (text: string | null) => Math.round(Number((text ?? '').replace(/[^\d.]/g, '')) * 100);
+    const income = async () => {
+      await admin.goto('/admin');
+      return sen(await admin.getByTestId('platform-income').textContent());
+    };
+
+    // --- Settings: the three money settings are in the hosting form, with the range of each ---
+    const { data: before } = await db.from('app_settings').select('renter_fee_pct, host_commission_pct, deposit_release_hours').eq('id', 1).single();
+    try {
+      await admin.goto('/admin/settings');
+      const hosting = admin.locator('#hosting');
+      await expect(hosting.locator('#hosting-renter_fee_pct')).toHaveAttribute('max', '30');
+      await expect(hosting.locator('#hosting-host_commission_pct')).toHaveAttribute('max', '50');
+      await expect(hosting.locator('#hosting-deposit_release_hours')).toHaveAttribute('max', '720');
+      await expect(hosting).toContainText('hanya terpakai pada tempahan yang dibuat selepas ini');
+      await hosting.locator('#hosting-renter_fee_pct').fill('7.5');
+      await hosting.locator('#hosting-host_commission_pct').fill('12');
+      await hosting.locator('#hosting-deposit_release_hours').fill('72');
+      await hosting.getByRole('button', { name: 'Simpan tetapan hos' }).click();
+      await expect(hosting.getByRole('status')).toContainText('Tetapan hos disimpan');
+      const { data: saved } = await db.from('app_settings').select('renter_fee_pct, host_commission_pct, deposit_release_hours').eq('id', 1).single();
+      expect(saved).toEqual({ renter_fee_pct: 7.5, host_commission_pct: 12, deposit_release_hours: 72 });
+      const { data: audited } = await db.from('audit_log').select('metadata').eq('action', 'settings.updated').eq('actor_id', adminUser).order('created_at', { ascending: false }).limit(1);
+      expect(audited?.[0]?.metadata).toMatchObject({ renter_fee_pct: { from: before!.renter_fee_pct, to: 7.5 }, host_commission_pct: { from: before!.host_commission_pct, to: 12 }, deposit_release_hours: { from: before!.deposit_release_hours, to: 72 } });
+    } finally {
+      await db.from('app_settings').update(before!).eq('id', 1);
+    }
+
+    // --- Today: the refunds section links to the queue, the payouts section to the payouts ---
+    await admin.goto('/admin');
+    await expect(admin.locator('#refunds').locator('a[href="/admin/refunds"]')).toBeVisible();
+    await expect(admin.locator('#payouts').locator('a[href="/admin/payouts"]')).toBeVisible();
+    await expect(admin.locator('#income-title')).toHaveText('Pendapatan platform bulan ini');
+
+    // --- Platform income: a rental returned now adds its service fee and commission, and only that ---
+    const start = await income();
+    const returned = await billplzBooking(27, guestMail, null);
+    await confirmReturn(admin, adminUser, returned.id);
+    const { data: money } = await db.from('bookings').select('service_fee_sen, commission_sen').eq('id', returned.id).single();
+    expect(money!.service_fee_sen).toBeGreaterThan(0);
+    expect(await income()).toBe(start + money!.service_fee_sen + money!.commission_sen);
+    await expectNoHorizontalOverflow(admin, 'admin today');
+  });
 });

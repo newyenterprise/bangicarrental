@@ -474,7 +474,7 @@ describe('row level security', () => {
     await asUser(db, admin, async () => {
       expect(await count('bookings')).toBeGreaterThan(2);
       expect(await count('vehicles')).toBe(2);
-      expect(await count('agreement_templates')).toBe(4);
+      expect(await count('agreement_templates')).toBe(6);
     });
   });
 });

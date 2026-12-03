@@ -28,6 +28,8 @@ export const AGREEMENT_PLACEHOLDERS = [
   'days',
   'daily_rate',
   'rental_total',
+  'service_fee',
+  'total_paid',
   'deposit',
   'drivers',
   'pickup_area',
@@ -40,6 +42,14 @@ export const AGREEMENT_PLACEHOLDERS = [
  */
 export function normalizeTemplateText(text: string): string {
   return text.replace(/\r\n?/g, '\n').replace(/^\n+|\n+$/g, '');
+}
+
+/**
+ * What the renter paid beyond the rental, as agreement text. A booking made before the fees has no service fee
+ * and its total is the rental total.
+ */
+export function agreementMoneyValues(booking: Pick<Booking, 'service_fee_sen' | 'total_sen' | 'rental_total_sen'>): { service_fee: string; total_paid: string } {
+  return { service_fee: formatRM(booking.service_fee_sen), total_paid: formatRM(booking.total_sen || booking.rental_total_sen) };
 }
 
 export function renderTemplate(body: string, values: Record<string, string>): string {
@@ -62,7 +72,7 @@ export async function getCurrentAgreement(bookingId: string): Promise<Agreement 
   return (data as Agreement) ?? null;
 }
 
-type Loaded = { booking: Booking; drivers: BookingDriver[]; host: Pick<Host, 'legal_name' | 'is_business'>; model: VehicleModel; vehicle: Vehicle };
+export type Loaded = { booking: Booking; drivers: BookingDriver[]; host: Pick<Host, 'legal_name' | 'is_business'>; model: VehicleModel; vehicle: Vehicle };
 
 async function load(bookingId: string): Promise<Loaded | null> {
   const db = createServiceClient();
@@ -78,13 +88,17 @@ async function load(bookingId: string): Promise<Loaded | null> {
   return { booking: booking as Booking, drivers, host, model: model as VehicleModel, vehicle: vehicle as Vehicle };
 }
 
-/** Fingerprint of everything material to the agreement, the host included. A change means a fresh signature. */
-function detailsHash({ booking, drivers, host, vehicle }: Loaded, withHost = true): string {
+/**
+ * Fingerprint of everything material to the agreement, the host included. A change means a fresh signature.
+ * A booking whose deposit is paid online also has its service fee and total in the fingerprint; one made before
+ * the fees keeps the fingerprint it always had, so no signed agreement is asked to be signed again.
+ */
+export function detailsHash({ booking, drivers, host, vehicle }: Loaded, withHost = true): string {
   const material = {
     ...(withHost ? { host: host.legal_name } : {}),
     vehicle: [vehicle.id, vehicle.registration_no],
     period: [booking.starts_at, booking.ends_at],
-    money: [booking.days, booking.daily_rate_sen, booking.rental_total_sen, booking.deposit_sen],
+    money: [booking.days, booking.daily_rate_sen, booking.rental_total_sen, booking.deposit_sen, ...(booking.deposit_online ? [booking.service_fee_sen, booking.total_sen] : [])],
     drivers: drivers.map((d) => [d.id, d.full_name, d.id_type, d.id_number, d.licence_number]),
   };
   return createHash('sha256').update(JSON.stringify(material)).digest('hex');
@@ -141,6 +155,7 @@ export async function ensureAgreementCurrent(bookingId: string, actor: SessionUs
     days: String(booking.days),
     daily_rate: formatRM(booking.daily_rate_sen),
     rental_total: formatRM(booking.rental_total_sen),
+    ...agreementMoneyValues(booking),
     deposit: formatRM(booking.deposit_sen),
     drivers: drivers.map((d) => `${d.full_name} (${d.licence_number})`).join('; '),
     pickup_area: vehicle.area || settings.pickup_area,
