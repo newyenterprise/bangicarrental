@@ -21,16 +21,28 @@ export type EmailTemplate =
   | 'admin_request_received'
   | 'admin_agreement_signed'
   | 'host_booking_paid'
-  | 'admin_booking_on_unlisted_car';
+  | 'admin_booking_on_unlisted_car'
+  | 'admin_host_applied'
+  | 'host_approved'
+  | 'host_rejected'
+  | 'host_suspended';
 
 /**
- * Emails about a driver on the renter's account rather than about one booking.
- * They are queued without a booking and link to the account's driver pages.
+ * Emails that are not about one booking: about a driver on the renter's account, or about a host
+ * application. They are queued without a booking and link to the account's driver pages or the host pages.
  */
-export const DRIVER_TEMPLATES: ReadonlySet<EmailTemplate> = new Set(['correction_requested', 'driver_approved', 'admin_documents_review']);
+export const BOOKINGLESS_TEMPLATES: ReadonlySet<EmailTemplate> = new Set([
+  'correction_requested',
+  'driver_approved',
+  'admin_documents_review',
+  'admin_host_applied',
+  'host_approved',
+  'host_rejected',
+  'host_suspended',
+]);
 
 type Context = {
-  /** Null for a driver email (see DRIVER_TEMPLATES), which is not about one booking. */
+  /** Null for a driver or host email (see BOOKINGLESS_TEMPLATES), which is not about one booking. */
   booking: Booking | null;
   modelName: string;
   settings: Settings;
@@ -86,7 +98,7 @@ function layout(company: string, blocks: Block[], footer: string): { html: strin
 
 export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmail {
   const { booking } = ctx;
-  if (!booking) return renderDriverEmail(template, ctx);
+  if (!booking) return renderBookinglessEmail(template, ctx);
   const { settings, locale, data, appUrl, modelName } = ctx;
   const e = DICT[locale].email;
   const company = settings.display_name || 'Bangi Car Rental';
@@ -131,9 +143,13 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
         { button: [e.correctionCta, bookingUrl] },
         access,
       ]);
-    // Always about the account's driver, even if a booking was attached.
+    // Always about the account's driver or the host application, even if a booking was attached.
     case 'driver_approved':
-      return renderDriverEmail(template, ctx);
+    case 'admin_host_applied':
+    case 'host_approved':
+    case 'host_rejected':
+    case 'host_suspended':
+      return renderBookinglessEmail(template, ctx);
     case 'agreement_ready':
       return done(fmt(e.agreementReadySubject, { reference }), [
         greeting,
@@ -218,8 +234,8 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
   }
 }
 
-/** A driver email with no booking: it is about the driver on the renter's account. */
-function renderDriverEmail(template: EmailTemplate, ctx: Context): RenderedEmail {
+/** An email with no booking: about the driver on the renter's account, or about a host application. */
+function renderBookinglessEmail(template: EmailTemplate, ctx: Context): RenderedEmail {
   const { settings, locale, data, appUrl } = ctx;
   const e = DICT[locale].email;
   const company = settings.display_name || 'Bangi Car Rental';
@@ -227,6 +243,7 @@ function renderDriverEmail(template: EmailTemplate, ctx: Context): RenderedEmail
   const str = (key: string) => (typeof data[key] === 'string' ? (data[key] as string) : '');
   const driver = str('driver');
   const driverId = str('driver_id');
+  const name = str('name') || '-';
   const done = (subject: string, blocks: Block[]) => ({ subject, ...layout(company, blocks, footer) });
   const greeting: Block = { p: e.greetingPlain };
   const access: Block = { p: e.accessNote };
@@ -252,6 +269,31 @@ function renderDriverEmail(template: EmailTemplate, ctx: Context): RenderedEmail
       return done(`Pemandu untuk disemak / Driver to review · ${driver}`, [
         { p: `Pemandu ${driver} menunggu semakan. / Driver ${driver} is awaiting review.` },
         { button: ['Semak sekarang / Review now', `${appUrl}/admin/review/${driverId}`] },
+      ]);
+    // Host application emails. The host's identity and bank details are never put in an email.
+    case 'admin_host_applied':
+      return done(`Permohonan hos baharu / New host application · ${name}`, [
+        { p: `${name} memohon menjadi hos. / ${name} applied to become a host.` },
+        { button: ['Semak sekarang / Review now', `${appUrl}/admin/hosts/${str('host_id')}`] },
+      ]);
+    case 'host_approved':
+      return done(e.hostApprovedSubject, [
+        { p: fmt(e.hostApprovedBody, { name }) },
+        { button: [e.hostApprovedCta, `${appUrl}/host`] },
+        access,
+      ]);
+    case 'host_rejected':
+      return done(e.hostRejectedSubject, [
+        { p: fmt(e.hostRejectedBody, { name }) },
+        { quote: str('note') },
+        { p: e.hostRejectedNext },
+        { button: [e.hostRejectedCta, `${appUrl}/host/apply`] },
+      ]);
+    case 'host_suspended':
+      return done(e.hostSuspendedSubject, [
+        { p: fmt(e.hostSuspendedBody, { name }) },
+        { quote: str('note') },
+        { button: [e.hostSuspendedCta, `${appUrl}/host/apply`] },
       ]);
     default:
       throw new Error(`Email ${template} needs a booking`);

@@ -37,6 +37,21 @@ export const DRIVER_STATUS: Record<string, Msg> = {
   correction_requested: ['Pembetulan diminta', 'Correction requested'],
 };
 
+export const HOST_STATUS: Record<string, Msg> = {
+  applied: ['Menunggu keputusan', 'Awaiting decision'],
+  approved: ['Diluluskan', 'Approved'],
+  rejected: ['Ditolak', 'Rejected'],
+  suspended: ['Digantung', 'Suspended'],
+};
+
+export const HOST_DOCUMENT_KIND: Record<string, Msg> = {
+  mykad: ['MyKad', 'MyKad'],
+  address_proof: ['Bukti alamat', 'Proof of address'],
+  grant: ['Geran kereta', 'Car grant'],
+  road_tax: ['Cukai jalan', 'Road tax'],
+  insurance: ['Insurans', 'Insurance'],
+};
+
 export const AGREEMENT_STATUS: Record<string, Msg> = {
   pending_signature: ['Menunggu tandatangan', 'Awaiting signature'],
   signed: ['Ditandatangani', 'Signed'],
@@ -85,7 +100,7 @@ export const ATTENTION_REASON: Record<string, Msg> = {
 
 export function tagClass(status: string): string {
   if (['paid', 'confirmed', 'approved', 'signed', 'succeeded', 'settled', 'returned', 'collected'].includes(status)) return 'tag tag-live';
-  if (['needs_attention', 'failed', 'correction_requested', 'cancelled', 'declined'].includes(status)) return 'tag tag-danger';
+  if (['needs_attention', 'failed', 'correction_requested', 'cancelled', 'declined', 'rejected', 'suspended'].includes(status)) return 'tag tag-danger';
   if (['processing', 'pending', 'submitted', 'pending_signature', 'pending_payment', 'due', 'picked_up', 'partially_refunded'].includes(status)) return 'tag tag-warn';
   return 'tag';
 }

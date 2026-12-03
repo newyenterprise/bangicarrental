@@ -22,7 +22,14 @@ export default async function AdminFleetPage() {
   ]);
   const models = (modelRows ?? []) as VehicleModel[];
   const vehicles = (vehicleRows ?? []) as Vehicle[];
-  const rm = (sen: number) => (sen / 100).toFixed(2);
+  const limit = (sen: number | null | undefined) => (sen == null ? '' : (sen / 100).toFixed(2));
+
+  const priceLimits = (m: VehicleModel) => {
+    const unit = `/ 24 ${L('jam', 'hours')}`;
+    if (m.min_daily_rate_sen === null && m.max_daily_rate_sen === null) return L('Harga harian: tiada had', 'Daily price: no limit');
+    if (m.min_daily_rate_sen !== null && m.max_daily_rate_sen !== null) return `${formatRM(m.min_daily_rate_sen)} – ${formatRM(m.max_daily_rate_sen)} ${unit}`;
+    return m.min_daily_rate_sen !== null ? `${L('Dari', 'From')} ${formatRM(m.min_daily_rate_sen)} ${unit}` : `${L('Sehingga', 'Up to')} ${formatRM(m.max_daily_rate_sen ?? 0)} ${unit}`;
+  };
 
   const statusOptions = [
     { value: 'hidden', label: L('Tersembunyi (tidak dipaparkan)', 'Hidden (not shown)') },
@@ -38,9 +45,9 @@ export default async function AdminFleetPage() {
     { name: 'transmission', label: L('Transmisi', 'Transmission'), type: 'select', required: true, defaultValue: m?.transmission ?? 'automatic', options: [{ value: 'automatic', label: L('Automatik', 'Automatic') }, { value: 'manual', label: 'Manual' }] },
     { name: 'tagline_ms', label: L('Keterangan ringkas (BM)', 'Short description (BM)'), defaultValue: m?.tagline_ms },
     { name: 'tagline_en', label: L('Keterangan ringkas (English)', 'Short description (English)'), defaultValue: m?.tagline_en },
-    { name: 'daily_rate', label: L('Kadar setiap 24 jam (RM)', 'Rate per 24 hours (RM)'), inputMode: 'decimal', defaultValue: rm(m?.daily_rate_sen ?? 0), hint: L('Perubahan hanya untuk tempahan baharu.', 'Changes apply to new bookings only.') },
-    { name: 'deposit', label: L('Deposit keselamatan (RM)', 'Security deposit (RM)'), inputMode: 'decimal', defaultValue: rm(m?.deposit_sen ?? 0), hint: L('Dikutip semasa ambil kereta, bukan dalam talian.', 'Collected at pickup, not online.') },
-    { name: 'prep_buffer_minutes', label: L('Masa persediaan selepas pulang (minit)', 'Preparation time after return (minutes)'), type: 'number', min: 0, max: 2880, inputMode: 'numeric', defaultValue: String(m?.prep_buffer_minutes ?? 120) },
+    { name: 'min_daily_rate', label: L('Harga harian minimum hos (RM)', 'Lowest daily price a host may set (RM)'), inputMode: 'decimal', defaultValue: limit(m?.min_daily_rate_sen), hint: L('Kosongkan jika tiada had.', 'Leave blank for no limit.') },
+    { name: 'max_daily_rate', label: L('Harga harian maksimum hos (RM)', 'Highest daily price a host may set (RM)'), inputMode: 'decimal', defaultValue: limit(m?.max_daily_rate_sen), hint: L('Kosongkan jika tiada had.', 'Leave blank for no limit.') },
+    { name: 'max_deposit', label: L('Deposit maksimum hos (RM)', 'Highest deposit a host may ask (RM)'), inputMode: 'decimal', defaultValue: limit(m?.max_deposit_sen), hint: L('Kosongkan jika tiada had. Had ditolak jika kereta yang disenaraikan atau menunggu semakan melanggarnya.', 'Leave blank for no limit. A limit is refused if a listed or pending car would break it.') },
     { name: 'sort_order', label: L('Susunan paparan', 'Display order'), type: 'number', min: 0, max: 999, inputMode: 'numeric', defaultValue: String(m?.sort_order ?? models.length + 1) },
     { name: 'status', label: L('Keterlihatan', 'Visibility'), type: 'select', required: true, defaultValue: m?.status ?? 'preview', options: statusOptions },
   ];
@@ -89,8 +96,8 @@ export default async function AdminFleetPage() {
                 <span className="tag tag-warn">{L('Tiada gambar', 'No image')}</span>
               )}
               <div className="text-sm">
-                <p className="font-bold">{model.daily_rate_sen > 0 ? `${formatRM(model.daily_rate_sen)} / 24 ${L('jam', 'hours')}` : L('Kadar belum ditetapkan', 'Rate not set')}</p>
-                <p className="text-muted">{L('Deposit', 'Deposit')} {formatRM(model.deposit_sen)} · {units.filter((u) => u.active).length} {L('unit aktif', 'active unit(s)')}</p>
+                <p className="font-bold">{priceLimits(model)}</p>
+                <p className="text-muted">{L('Deposit', 'Deposit')} {model.max_deposit_sen === null ? L('tiada had', 'no limit') : `${L('maks', 'up to')} ${formatRM(model.max_deposit_sen)}`} · {units.filter((u) => u.active).length} {L('unit aktif', 'active unit(s)')}</p>
                 <div className="mt-2">
                   <FileUpload url="/api/admin/model-image" fields={{ model_id: model.id }} label={L('Tukar gambar', 'Change image')} accept="image/jpeg,image/png,image/webp" />
                 </div>

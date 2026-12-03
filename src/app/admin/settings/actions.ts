@@ -74,6 +74,55 @@ export async function saveSettingsAction(_prev: FormState, form: FormData): Prom
   return { ok: ['Tetapan disimpan.', 'Settings saved.'], values };
 }
 
+const HostSettings = z.object({
+  host_postcodes: z.array(z.string().regex(/^\d{5}$/)).min(1).max(50),
+  host_terms_version: int(1, 1000),
+  host_terms_ms: text(20000),
+  host_terms_en: text(20000),
+  max_vehicle_age_years: int(1, 50),
+});
+
+/** Who may host, which terms they accept and how old a car may be. Whether renters can book community cars is a switch beside them. */
+export async function saveHostSettingsAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const actor = await admin();
+  if (!actor) return { error: FORBIDDEN };
+  const values = echo(form);
+  const parsed = HostSettings.safeParse({
+    // Postcodes may be typed with commas, spaces or new lines.
+    host_postcodes: [...new Set(str(form, 'host_postcodes').split(/[\s,;]+/).map((p) => p.replace(/\D/g, '')).filter(Boolean))],
+    host_terms_version: str(form, 'host_terms_version'),
+    host_terms_ms: str(form, 'host_terms_ms'),
+    host_terms_en: str(form, 'host_terms_en'),
+    max_vehicle_age_years: str(form, 'max_vehicle_age_years'),
+  });
+  if (!parsed.success) {
+    const fields = [...new Set(parsed.error.issues.map((issue) => String(issue.path[0])))].join(', ');
+    return { error: [`Semak medan ini: ${fields}. Poskod mesti 5 digit.`, `Check these fields: ${fields}. Postcodes must be 5 digits.`], values };
+  }
+  const next = { ...parsed.data, community_bookings_enabled: form.get('community_bookings_enabled') === 'on' };
+
+  const before = (await getSettings()) as unknown as Record<string, unknown>;
+  const changed = Object.keys(next).filter((key) => String(before[key]) !== String((next as Record<string, unknown>)[key]));
+  if (changed.length === 0) return { ok: ['Tiada perubahan.', 'Nothing changed.'], values };
+  const { error } = await createServiceClient()
+    .from('app_settings')
+    .update({ ...next, updated_at: new Date().toISOString(), updated_by: actor.id })
+    .eq('id', 1);
+  if (error) return { error: GENERIC_ERROR, values };
+  await audit({
+    actor,
+    action: 'settings.updated',
+    entityType: 'app_settings',
+    entityId: '1',
+    metadata: { changed, ...(changed.includes('community_bookings_enabled') ? { community_bookings_enabled: next.community_bookings_enabled } : {}) },
+  });
+  revalidatePath('/admin/settings');
+  revalidatePath('/host/apply');
+  revalidatePath('/cars', 'layout');
+  revalidatePath('/');
+  return { ok: ['Tetapan hos disimpan.', 'Host settings saved.'], values };
+}
+
 /** Live payments can only be switched on once every launch item is complete. Enforced here, not in the UI. */
 export async function setLivePaymentsAction(_prev: FormState, form: FormData): Promise<FormState> {
   const actor = await admin();

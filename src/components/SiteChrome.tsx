@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { getSessionUser } from '@/lib/auth';
+import { getHost } from '@/lib/host/auth';
 import { getI18n } from '@/lib/i18n/server';
 import { getLaunchStatus, getSettings } from '@/lib/settings';
 import { LanguageSwitch } from './LanguageSwitch';
@@ -18,9 +19,17 @@ export function Brand() {
   );
 }
 
+/** Visitors, renters and applicants are invited to host; an approved host goes to their cars. */
+async function hostEntry(): Promise<{ href: string; label: string }> {
+  const { d } = await getI18n();
+  const session = await getHost();
+  return session?.host.status === 'approved' ? { href: '/host', label: d.nav.myCars } : { href: '/host/apply', label: d.nav.becomeHost };
+}
+
 export async function SiteHeader({ showSectionLinks = false }: { showSectionLinks?: boolean }) {
   const { d } = await getI18n();
   const user = await getSessionUser();
+  const hosting = await hostEntry();
   return (
     <header className="container-page flex h-[72px] items-center justify-between gap-3 sm:h-[86px]">
       <Brand />
@@ -37,6 +46,10 @@ export async function SiteHeader({ showSectionLinks = false }: { showSectionLink
             {d.nav.admin}
           </Link>
         )}
+        {/* On a phone the same link is in the footer, so the header stays on one line. */}
+        <Link href={hosting.href} className="btn-plain hidden text-sm sm:inline-flex">
+          {hosting.label}
+        </Link>
         <Link href="/bookings" className="btn-plain text-sm sm:text-base">
           {d.nav.myBookings}
         </Link>
@@ -59,11 +72,15 @@ export async function TestModeBanner() {
 export async function SiteFooter() {
   const { d } = await getI18n();
   const settings = await getSettings();
+  const hosting = await hostEntry();
   return (
     <footer className="container-page mt-auto flex flex-col gap-2 pt-10 pb-7 text-sm sm:flex-row sm:items-center sm:justify-between">
       <p>
         <b>bangicarrental.my</b>
         <span className="text-muted"> · {d.home.footerNote}</span>
+      </p>
+      <p>
+        <Link href={hosting.href} className="font-bold underline">{hosting.label}</Link>
       </p>
       <p className="text-muted">
         {settings.company_name ? `${settings.company_name} · ` : ''}

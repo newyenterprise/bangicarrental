@@ -4,7 +4,7 @@ import { getSettings } from '../settings';
 import { createServiceClient } from '../supabase/server';
 import type { Locale } from '../i18n/config';
 import type { Booking } from '../types';
-import { DRIVER_TEMPLATES, renderEmail, type EmailTemplate } from './templates';
+import { BOOKINGLESS_TEMPLATES, renderEmail, type EmailTemplate } from './templates';
 
 type EnqueueInput = {
   /** Same key = same email. A replayed webhook or double click cannot send it twice. */
@@ -16,7 +16,7 @@ type EnqueueInput = {
   to: string;
   locale: Locale;
   template: EmailTemplate;
-  /** Left out for an email about a driver on the renter's account (see DRIVER_TEMPLATES). */
+  /** Left out for an email about a driver on the renter's account or a host application (see BOOKINGLESS_TEMPLATES). */
   bookingId?: string | null;
   data?: Record<string, unknown>;
 };
@@ -100,13 +100,13 @@ export async function processOutbox(limit = 20): Promise<{ sent: number; failed:
     };
 
     try {
-      // A driver email is queued without a booking; every other email is about one.
+      // A driver or host-application email is queued without a booking; every other email is about one.
       let booking: Booking | null = null;
       if (row.booking_id) {
         const { data } = await db.from('bookings').select('*').eq('id', row.booking_id).maybeSingle();
         booking = (data as Booking | null) ?? null;
       }
-      if (!booking && !(row.booking_id === null && DRIVER_TEMPLATES.has(row.template))) {
+      if (!booking && !(row.booking_id === null && BOOKINGLESS_TEMPLATES.has(row.template))) {
         await fail(row.booking_id ? 'Booking no longer exists' : 'Email has no booking', true);
         continue;
       }

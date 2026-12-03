@@ -1,0 +1,123 @@
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { AdminForm } from '@/components/admin/AdminForm';
+import { Disclosure, Empty, PageTitle, Row, Section, StatusTag } from '@/components/admin/ui';
+import { actorEmails } from '@/lib/admin/data';
+import { HOST_DOCUMENT_KIND, HOST_STATUS } from '@/lib/admin/labels';
+import { requireAdmin } from '@/lib/auth';
+import { APPLICANT_DOCUMENTS, activeApplicantDocuments, isSubmitted } from '@/lib/host/applications';
+import { getLocale, pick } from '@/lib/i18n/server';
+import { UUID } from '@/lib/renter/data';
+import { createServiceClient } from '@/lib/supabase/server';
+import { formatDateTime } from '@/lib/time';
+import type { Host } from '@/lib/types';
+import { decideHostAction } from '../actions';
+
+export default async function AdminHostPage({ params }: PageProps<'/admin/hosts/[id]'>) {
+  const { id } = await params;
+  await requireAdmin(`/admin/hosts/${id}`);
+  if (!UUID.test(id)) notFound();
+  const locale = await getLocale();
+  const L = pick(locale);
+  const db = createServiceClient();
+
+  const { data } = await db.from('hosts').select('*').eq('id', id).maybeSingle();
+  // The business has no account and nothing to decide.
+  if (!data || data.is_business) notFound();
+  const host = data as Host;
+  const [documents, emails, { count: carCount }] = await Promise.all([
+    activeApplicantDocuments(host.id),
+    actorEmails([host.user_id, host.decided_by]),
+    db.from('vehicles').select('id', { count: 'exact', head: true }).eq('host_id', host.id),
+  ]);
+  const complete = APPLICANT_DOCUMENTS.every((kind) => documents.has(kind));
+  const submitted = isSubmitted(host);
+  const hidden = (form: string, decision: string) => ({ host_id: host.id, decision, seen: host.updated_at, form_id: `${form}-` });
+  const name = host.display_name || host.legal_name || L('(tiada nama)', '(no name)');
+
+  return (
+    <div className="mx-auto max-w-3xl space-y-4">
+      <PageTitle title={name}>
+        <Link href="/admin/hosts" className="btn-plain text-sm underline">← {L('Hos', 'Hosts')}</Link>
+      </PageTitle>
+
+      <Section id="application" title={L('Permohonan', 'Application')} aside={<StatusTag status={host.status} labels={HOST_STATUS} L={L} />}>
+        {host.status === 'applied' && !submitted && <p className="notice notice-warn mb-3 text-sm">{L('Pemohon baru memuat naik dokumen dan belum menghantar permohonan.', 'The applicant has only uploaded documents and has not sent the application yet.')}</p>}
+        <dl className="text-sm">
+          <Row label={L('Akaun', 'Account')}>{host.user_id ? (emails.get(host.user_id) ?? '-') : '-'}</Row>
+          <Row label={L('Nama penuh', 'Full name')}>{host.legal_name || '-'}</Row>
+          <Row label={L('No. MyKad', 'MyKad number')}>{host.id_number || '-'}</Row>
+          <Row label={L('Nama paparan', 'Display name')}>{host.display_name || '-'}</Row>
+          <Row label={L('Telefon', 'Phone')}>{host.phone || '-'}</Row>
+          <Row label={L('Alamat', 'Address')}>{host.address || '-'}</Row>
+          <Row label={L('Poskod', 'Postcode')}>{host.postcode || '-'}</Row>
+          <Row label={L('Bank', 'Bank')}>{host.bank_name || '-'}</Row>
+          <Row label={L('Nama akaun bank', 'Account holder')}>{host.bank_account_name || '-'}</Row>
+          <Row label={L('No. akaun bank', 'Account number')}>{host.bank_account_no || '-'}</Row>
+          <Row label={L('Terma diterima', 'Terms accepted')}>
+            {host.terms_accepted_at ? `${formatDateTime(host.terms_accepted_at, locale)} · v${host.terms_version ?? '-'}` : '-'}
+          </Row>
+          <Row label={L('Kereta', 'Cars')}>{carCount ?? 0}</Row>
+        </dl>
+        <div className="mt-3 flex flex-wrap gap-2">
+          {APPLICANT_DOCUMENTS.map((kind) =>
+            documents.has(kind) ? (
+              <a key={kind} href={`/api/host/documents/${documents.get(kind)}`} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
+                {L(...HOST_DOCUMENT_KIND[kind])} ↗
+              </a>
+            ) : (
+              <span key={kind} className="tag tag-warn self-center">{L('Tiada', 'Missing')}: {L(...HOST_DOCUMENT_KIND[kind])}</span>
+            ),
+          )}
+        </div>
+        <p className="field-hint">{L('Pautan dokumen sah selama 60 saat dan setiap bukaan direkodkan dalam audit.', 'Document links last 60 seconds and every view is recorded in the audit log.')}</p>
+        {host.decided_at && (
+          <p className="mt-3 text-sm text-muted">
+            {L('Keputusan terakhir', 'Last decision')}: {formatDateTime(host.decided_at, locale)} · {host.decided_by ? (emails.get(host.decided_by) ?? L('admin', 'admin')) : '-'}
+            {host.decision_note && <span className="mt-1 block whitespace-pre-line text-ink">{host.decision_note}</span>}
+          </p>
+        )}
+      </Section>
+
+      <Section id="decision" title={L('Keputusan', 'Decision')}>
+        {host.status === 'rejected' && <Empty>{L('Permohonan ini ditolak. Pemohon boleh memohon semula, kemudian ia muncul di sini.', 'This application was rejected. The applicant can apply again and it will appear here.')}</Empty>}
+        {(host.status === 'applied' || host.status === 'suspended') && (
+          <AdminForm
+            action={decideHostAction}
+            hidden={hidden('approve', 'approved')}
+            compact
+            fields={[]}
+            submitLabel={host.status === 'suspended' ? L('Buka semula hos', 'Reinstate host') : L('Luluskan hos', 'Approve host')}
+            confirm={`${host.status === 'suspended' ? L('Buka semula', 'Reinstate') : L('Luluskan', 'Approve')} ${name}? ${L('Pastikan butiran sepadan dengan dokumen.', 'Make sure the details match the documents.')}`}
+            disabled={!complete || (host.status === 'applied' && !submitted)}
+          />
+        )}
+        {host.status === 'applied' && (
+          <Disclosure summary={L('Tolak permohonan', 'Reject application')}>
+            <AdminForm
+              action={decideHostAction}
+              hidden={hidden('reject', 'rejected')}
+              compact
+              secondary
+              submitLabel={L('Tolak', 'Reject')}
+              fields={[{ name: 'note', label: L('Sebab (pemohon akan nampak)', 'Reason (the applicant will see this)'), type: 'textarea', required: true, rows: 3 }]}
+            />
+          </Disclosure>
+        )}
+        {host.status === 'approved' && (
+          <Disclosure summary={L('Gantung hos', 'Suspend host')}>
+            <AdminForm
+              action={decideHostAction}
+              hidden={hidden('suspend', 'suspended')}
+              compact
+              danger
+              submitLabel={L('Gantung', 'Suspend')}
+              confirm={L('Gantung hos ini? Kereta mereka tidak lagi dipaparkan.', 'Suspend this host? Their cars are no longer shown.')}
+              fields={[{ name: 'note', label: L('Sebab (hos akan nampak)', 'Reason (the host will see this)'), type: 'textarea', required: true, rows: 3 }]}
+            />
+          </Disclosure>
+        )}
+      </Section>
+    </div>
+  );
+}

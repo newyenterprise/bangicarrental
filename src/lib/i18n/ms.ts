@@ -37,6 +37,8 @@ export const ms = {
     how: 'Cara tempah',
     myBookings: 'Tempahan saya',
     admin: 'Admin',
+    becomeHost: 'Jadi hos',
+    myCars: 'Kereta saya',
   },
   home: {
     metaTitle: 'Bangi Car Rental · Sewa kereta di Bangi',
@@ -582,6 +584,16 @@ export const ms = {
     hostBookingPaidSubject: 'Kereta anda ditempah · {reference}',
     hostBookingPaidBody: 'Satu tempahan untuk kereta anda telah dibayar dan disahkan. Buka untuk melihat butiran.',
     hostBookingPaidCta: 'Buka tempahan',
+    hostApprovedSubject: 'Permohonan hos anda diluluskan',
+    hostApprovedBody: 'Selamat datang, {name}. Anda kini hos yang diluluskan. Anda boleh tambah kereta dan hantarnya untuk semakan.',
+    hostApprovedCta: 'Buka Kereta saya',
+    hostRejectedSubject: 'Permohonan hos anda tidak diluluskan',
+    hostRejectedBody: 'Maaf {name}, permohonan hos anda tidak dapat diluluskan. Sebabnya:',
+    hostRejectedNext: 'Anda boleh membetulkan butiran dan memohon semula.',
+    hostRejectedCta: 'Mohon semula',
+    hostSuspendedSubject: 'Akaun hos anda digantung',
+    hostSuspendedBody: 'Hai {name}, akaun hos anda telah digantung buat sementara. Kereta anda tidak dipaparkan sehingga ia dibuka semula. Sebabnya:',
+    hostSuspendedCta: 'Lihat status',
   },
 };
 

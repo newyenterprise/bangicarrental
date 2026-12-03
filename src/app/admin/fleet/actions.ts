@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { GENERIC_ERROR, INVALID_INPUT, echo, str, type FormState, type Msg } from '@/lib/admin/form';
 import { audit } from '@/lib/audit';
 import { assertAdmin, type SessionUser } from '@/lib/auth';
+import { rateIssues } from '@/lib/host/rules';
 import { parseRM } from '@/lib/money';
 import { createServiceClient } from '@/lib/supabase/server';
 
@@ -32,12 +33,21 @@ const Model = z.object({
   transmission: z.enum(['automatic', 'manual']),
   tagline_ms: z.string().trim().max(120),
   tagline_en: z.string().trim().max(120),
-  prep_buffer_minutes: z.coerce.number().int().min(0).max(2880),
   sort_order: z.coerce.number().int().min(0).max(999),
   status: z.enum(['hidden', 'preview', 'bookable']),
 });
 
-/** Create or edit a public model listing. A model can only be bookable with a rate and an active unit. */
+/** A blank limit means no limit (stored as null). Returns undefined for something that is not an amount. */
+function parseLimit(input: string): number | null | undefined {
+  if (input === '') return null;
+  return parseRM(input) ?? undefined;
+}
+
+/**
+ * Create or edit a car type: how it appears publicly, and the price limits hosts must stay inside.
+ * The price itself now lives on each car. A limit is refused when a listed car, or one waiting for
+ * review, would break it; the message names those cars so the admin can ask the host to change them first.
+ */
 export async function saveModelAction(_prev: FormState, form: FormData): Promise<FormState> {
   const actor = await admin();
   if (!actor) return { error: FORBIDDEN };
@@ -52,47 +62,60 @@ export async function saveModelAction(_prev: FormState, form: FormData): Promise
     transmission: str(form, 'transmission'),
     tagline_ms: str(form, 'tagline_ms'),
     tagline_en: str(form, 'tagline_en'),
-    prep_buffer_minutes: str(form, 'prep_buffer_minutes') || '0',
     sort_order: str(form, 'sort_order') || '0',
     status: str(form, 'status'),
   });
-  const rate = parseRM(str(form, 'daily_rate') || '0');
-  const deposit = parseRM(str(form, 'deposit') || '0');
   if (!parsed.success) {
     return { error: ['Semak nama, slug (huruf kecil, nombor dan sengkang sahaja) dan bilangan tempat duduk.', 'Check the name, slug (lowercase letters, numbers and hyphens only) and seats.'], values };
   }
-  if (rate == null || deposit == null) return { error: ['Masukkan kadar dan deposit dalam RM.', 'Enter the rate and deposit in RM.'], values };
+  const min = parseLimit(str(form, 'min_daily_rate'));
+  const max = parseLimit(str(form, 'max_daily_rate'));
+  const maxDeposit = parseLimit(str(form, 'max_deposit'));
+  if (min === undefined || max === undefined || maxDeposit === undefined) {
+    return { error: ['Masukkan had dalam RM, atau kosongkan jika tiada had.', 'Enter the limits in RM, or leave them blank for no limit.'], values };
+  }
+  if (min !== null && max !== null && min > max) {
+    return { error: ['Harga minimum tidak boleh melebihi harga maksimum.', 'The lowest price cannot be above the highest price.'], values };
+  }
+  const limits = { min_daily_rate_sen: min, max_daily_rate_sen: max, max_deposit_sen: maxDeposit };
 
   const db = createServiceClient();
-  if (parsed.data.status === 'bookable') {
-    if (rate <= 0) return { error: ['Model boleh ditempah memerlukan kadar harian melebihi RM0.', 'A bookable model needs a daily rate above RM0.'], values };
-    const { count } = id
-      ? await db.from('vehicles').select('id', { count: 'exact', head: true }).eq('model_id', id.data).eq('active', true)
-      : { count: 0 };
-    if (!count) {
+  if (id) {
+    // Cars that are on the site or waiting for review must already fit inside the new limits.
+    const { data: cars } = await db
+      .from('vehicles')
+      .select('registration_no, label, daily_rate_sen, deposit_sen')
+      .eq('model_id', id.data)
+      .in('listing_status', ['listed', 'pending_review']);
+    const breaking = (cars ?? []).filter((car) => rateIssues(car, limits).length > 0);
+    if (breaking.length > 0) {
+      const names = breaking.map((car) => car.registration_no || car.label || '?').join(', ');
       return {
         error: [
-          'Model hanya boleh ditempah jika ada sekurang-kurangnya satu kereta fizikal yang aktif. Simpan sebagai Pratonton, tambah unit, kemudian tukar kepada Boleh ditempah.',
-          'A model can only be bookable when it has at least one active physical car. Save it as Preview, add a unit, then switch it to Bookable.',
+          `Had ini dilanggar oleh kereta yang disenaraikan atau menunggu semakan: ${names}. Minta hos mengubah harga atau deposit dahulu.`,
+          `These limits are broken by cars that are listed or waiting for review: ${names}. Ask the host to change the price or deposit first.`,
         ],
         values,
       };
     }
   }
 
-  const row = { ...parsed.data, daily_rate_sen: rate, deposit_sen: deposit, updated_at: new Date().toISOString() };
+  const row = { ...parsed.data, ...limits, updated_at: new Date().toISOString() };
   if (id) {
     const { data: before } = await db.from('vehicle_models').select('*').eq('id', id.data).maybeSingle();
     if (!before) return { error: INVALID_INPUT, values };
     const { error } = await db.from('vehicle_models').update(row).eq('id', id.data);
     if (error) return { error: error.code === '23505' ? ['Slug ini sudah digunakan.', 'That slug is already in use.'] : GENERIC_ERROR, values };
     const changed = Object.keys(row).filter((key) => key !== 'updated_at' && String((before as Record<string, unknown>)[key]) !== String((row as Record<string, unknown>)[key]));
+    const limitChanges = Object.fromEntries(
+      (Object.keys(limits) as (keyof typeof limits)[]).filter((key) => changed.includes(key)).map((key) => [key, [before[key], limits[key]]]),
+    );
     await audit({
       actor,
       action: 'model.updated',
       entityType: 'vehicle_model',
       entityId: id.data,
-      metadata: { changed, ...(changed.includes('daily_rate_sen') ? { daily_rate_sen: [before.daily_rate_sen, rate] } : {}), ...(changed.includes('deposit_sen') ? { deposit_sen: [before.deposit_sen, deposit] } : {}), ...(changed.includes('status') ? { status: [before.status, row.status] } : {}) },
+      metadata: { changed, ...limitChanges, ...(changed.includes('status') ? { status: [before.status, row.status] } : {}) },
     });
     done();
     return { ok: ['Model disimpan. Tempahan sedia ada kekal dengan harga asal.', 'Model saved. Existing bookings keep their original price.'], values };

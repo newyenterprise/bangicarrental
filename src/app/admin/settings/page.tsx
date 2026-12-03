@@ -5,7 +5,7 @@ import { requireAdmin } from '@/lib/auth';
 import { getLocale, pick } from '@/lib/i18n/server';
 import { getLaunchStatus, getSettings } from '@/lib/settings';
 import { createServiceClient } from '@/lib/supabase/server';
-import { saveSettingsAction, setLivePaymentsAction } from './actions';
+import { saveHostSettingsAction, saveSettingsAction, setLivePaymentsAction } from './actions';
 
 export default async function AdminSettingsPage() {
   await requireAdmin('/admin/settings');
@@ -108,6 +108,22 @@ export default async function AdminSettingsPage() {
             { name: 'email_from', label: L('Emel penghantar', 'Sender email'), defaultValue: settings.email_from, placeholder: 'Bangi Car Rental <tempahan@bangicarrental.my>', hint: L('Domain mesti disahkan di Resend.', 'The domain must be verified in Resend.') },
             { name: 'email_reply_to', label: L('Emel balasan', 'Reply-to email'), type: 'email', inputMode: 'email', defaultValue: settings.email_reply_to },
             { name: 'admin_alert_email', label: L('Emel amaran admin', 'Admin alert email'), type: 'email', inputMode: 'email', defaultValue: settings.admin_alert_email, hint: L('Menerima amaran tempahan dibayar, dokumen untuk disemak dan isu bayaran.', 'Receives alerts for paid bookings, documents to review and payment issues.') },
+          ]}
+        />
+      </Section>
+
+      <Section id="hosting" title={L('Hos komuniti', 'Community hosting')}>
+        <AdminForm
+          action={saveHostSettingsAction}
+          hidden={{ form_id: 'hosting-' }}
+          submitLabel={L('Simpan tetapan hos', 'Save host settings')}
+          fields={[
+            { name: 'community_bookings_enabled', label: L('Benarkan tempahan untuk kereta komuniti', 'Allow bookings on community cars'), type: 'checkbox', defaultValue: settings.community_bookings_enabled ? 'on' : '', hint: L('Jika dimatikan, kereta hos dipaparkan tetapi tidak boleh ditempah.', 'When off, hosts’ cars are shown but cannot be booked.') },
+            { name: 'host_postcodes', label: L('Poskod yang boleh menjadi hos', 'Postcodes that can host'), required: true, defaultValue: settings.host_postcodes.join(', '), hint: L('5 digit, dipisahkan dengan koma. Pemohon di luar poskod ini ditolak.', '5 digits, separated by commas. Applicants outside these postcodes are refused.') },
+            { name: 'max_vehicle_age_years', label: L('Umur kereta maksimum (tahun)', 'Maximum car age (years)'), type: 'number', required: true, min: 1, max: 50, inputMode: 'numeric', defaultValue: String(settings.max_vehicle_age_years) },
+            { name: 'host_terms_version', label: L('Versi terma hos', 'Host terms version'), type: 'number', required: true, min: 1, max: 1000, inputMode: 'numeric', defaultValue: String(settings.host_terms_version), hint: L('Naikkan versi apabila terma berubah, supaya persetujuan direkodkan bagi versi yang betul.', 'Raise the version when the terms change, so each acceptance is recorded against the right text.') },
+            { name: 'host_terms_ms', label: L('Terma hos (BM)', 'Host terms (BM)'), type: 'textarea', rows: 8, defaultValue: settings.host_terms_ms },
+            { name: 'host_terms_en', label: L('Terma hos (English)', 'Host terms (English)'), type: 'textarea', rows: 8, defaultValue: settings.host_terms_en },
           ]}
         />
       </Section>

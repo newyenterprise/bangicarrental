@@ -317,6 +317,33 @@ describe('emails', () => {
     expect(renderEmail('correction_requested', args).text).toContain('Gambar lesen kabur');
   });
 
+  it('renders host emails without a booking, in both languages', () => {
+    for (const locale of ['ms', 'en'] as const) {
+      const mail = renderEmail('host_approved', { booking: null, modelName: '', settings, locale, data: { name: 'Aina' }, appUrl: 'https://x.test' });
+      expect(mail.subject).not.toBe('');
+      expect(mail.text).toContain('https://x.test/host');
+    }
+  });
+
+  it.each(['ms', 'en'] as const)('renders every host email in %s with its link, the note and no unfilled placeholders', (locale) => {
+    const args = { booking: null, modelName: '', settings, locale, data: { name: 'Aina', host_id: 'h1', note: 'Alamat tidak jelas' }, appUrl: 'https://x.test' };
+    const links = {
+      admin_host_applied: 'https://x.test/admin/hosts/h1',
+      host_approved: 'https://x.test/host',
+      host_rejected: 'https://x.test/host/apply',
+      host_suspended: 'https://x.test/host/apply',
+    } as const;
+    for (const [template, link] of Object.entries(links) as [EmailTemplate, string][]) {
+      const email = renderEmail(template, args);
+      expect(email.subject.trim(), template).not.toBe('');
+      expect(email.html, template).toContain(link);
+      expect(email.html + email.text, template).not.toMatch(/\{\w+\}|undefined|BCR-/);
+    }
+    expect(renderEmail('host_rejected', args).text).toContain('Alamat tidak jelas');
+    expect(renderEmail('host_suspended', args).text).toContain('Alamat tidak jelas');
+    expect(renderEmail('admin_host_applied', args).text).toContain('Aina');
+  });
+
   it('refuses to render a booking email without a booking', () => {
     expect(() => renderEmail('payment_confirmed', { booking: null, modelName: '', settings, locale: 'ms', data: {}, appUrl: 'https://x.test' })).toThrow();
   });

@@ -9,6 +9,7 @@ const ITEMS: { href: string; ms: string; en: string }[] = [
   { href: '/admin/bookings', ms: 'Tempahan', en: 'Bookings' },
   { href: '/admin/calendar', ms: 'Kalendar', en: 'Calendar' },
   { href: '/admin/review', ms: 'Semakan', en: 'Review' },
+  { href: '/admin/hosts', ms: 'Hos', en: 'Hosts' },
   { href: '/admin/fleet', ms: 'Armada', en: 'Fleet' },
   { href: '/admin/agreement', ms: 'Perjanjian', en: 'Agreement' },
   { href: '/admin/settings', ms: 'Tetapan', en: 'Settings' },
