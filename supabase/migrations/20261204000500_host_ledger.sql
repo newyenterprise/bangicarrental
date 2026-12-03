@@ -56,13 +56,17 @@ create index host_ledger_booking_idx on public.host_ledger (booking_id) where bo
 
 -- ---------------------------------------------------------------------------
 -- Row level security: a host reads their own rows, an admin reads all.
--- Writes go through the functions below, with the service role only.
+-- Writes go through the functions below, with the service role only. A
+-- signed-in user may read only the columns a host is shown: the admin's
+-- payout note, who paid, who made an entry and its key stay with the admin
+-- pages, which read through the service role.
 -- ---------------------------------------------------------------------------
 alter table public.host_payouts enable row level security;
 alter table public.host_ledger enable row level security;
 
 revoke all on public.host_payouts, public.host_ledger from anon, authenticated;
-grant select on public.host_payouts, public.host_ledger to authenticated;
+grant select (id, host_id, amount_sen, reference, paid_at) on public.host_payouts to authenticated;
+grant select (id, host_id, booking_id, kind, amount_sen, payable_at, payout_id, note, created_at) on public.host_ledger to authenticated;
 grant all on public.host_payouts, public.host_ledger to service_role;
 
 create policy "own payouts" on public.host_payouts

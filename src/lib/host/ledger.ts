@@ -18,8 +18,17 @@ export function balanceOf(entries: Pick<LedgerEntry, 'payout_id' | 'payable_at' 
   return entries.filter((e) => isPayable(e, now)).reduce((sum, e) => sum + e.amount_sen, 0);
 }
 
-/** A host's ledger entry with the reference of its booking, when it has one. */
-export type HostLedgerEntry = LedgerEntry & { booking_reference: string | null };
+/**
+ * The columns a host may read (column-level grants in 20261204000500): who made an entry, and the admin's payout
+ * note and who paid, stay with the admin pages, which read through the service client.
+ */
+const HOST_LEDGER_COLUMNS = 'id, host_id, booking_id, kind, amount_sen, payable_at, payout_id, note, created_at';
+const HOST_PAYOUT_COLUMNS = 'id, host_id, amount_sen, reference, paid_at';
+
+/** A host's view of a ledger entry, with the reference of its booking when it has one. */
+export type HostLedgerEntry = Omit<LedgerEntry, 'idempotency_key' | 'created_by'> & { booking_reference: string | null };
+/** A host's view of a payout. */
+export type HostPayoutView = Omit<HostPayout, 'note' | 'paid_by'>;
 
 /**
  * The signed-in host's ledger, newest first, read as the host (row level security). The booking references come
@@ -28,9 +37,9 @@ export type HostLedgerEntry = LedgerEntry & { booking_reference: string | null }
 export async function listHostLedger(): Promise<HostLedgerEntry[]> {
   const { host } = await assertHost();
   const supabase = await createUserClient();
-  const { data, error } = await supabase.from('host_ledger').select('*').eq('host_id', host.id).order('created_at', { ascending: false });
+  const { data, error } = await supabase.from('host_ledger').select(HOST_LEDGER_COLUMNS).eq('host_id', host.id).order('created_at', { ascending: false });
   if (error) throw new Error('Could not load the ledger');
-  const entries = (data ?? []) as LedgerEntry[];
+  const entries = (data ?? []) as Omit<HostLedgerEntry, 'booking_reference'>[];
   const bookingIds = [...new Set(entries.map((e) => e.booking_id).filter((id): id is string => !!id))];
   const references = new Map<string, string>();
   if (bookingIds.length) {
@@ -42,11 +51,11 @@ export async function listHostLedger(): Promise<HostLedgerEntry[]> {
 }
 
 /** The signed-in host's payouts, newest first, read as the host. */
-export async function listHostPayouts(): Promise<HostPayout[]> {
+export async function listHostPayouts(): Promise<HostPayoutView[]> {
   const { host } = await assertHost();
-  const { data, error } = await (await createUserClient()).from('host_payouts').select('*').eq('host_id', host.id).order('paid_at', { ascending: false });
+  const { data, error } = await (await createUserClient()).from('host_payouts').select(HOST_PAYOUT_COLUMNS).eq('host_id', host.id).order('paid_at', { ascending: false });
   if (error) throw new Error('Could not load the payouts');
-  return (data ?? []) as HostPayout[];
+  return (data ?? []) as HostPayoutView[];
 }
 
 /**

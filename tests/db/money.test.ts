@@ -547,6 +547,25 @@ describe('the host ledger', () => {
     await expect(asUser(db, null, () => db.query('select 1 from host_payouts'))).rejects.toThrow(/permission denied/);
   });
 
+  it("keeps the admin's payout note, who paid and who made an entry from the host", async () => {
+    await asUser(db, userA, async () => {
+      for (const column of ['note', 'paid_by']) {
+        await expect(db.query(`select ${column} from host_payouts`), column).rejects.toThrow(/permission denied/);
+      }
+      await expect(db.query('select * from host_payouts')).rejects.toThrow(/permission denied/);
+      for (const column of ['created_by', 'idempotency_key']) {
+        await expect(db.query(`select ${column} from host_ledger`), column).rejects.toThrow(/permission denied/);
+      }
+      // What the host's earnings page reads.
+      const payouts = await db.query('select id, host_id, amount_sen, reference, paid_at from host_payouts');
+      expect(payouts.rows.length).toBeGreaterThan(0);
+      const ledger = await db.query('select id, host_id, booking_id, kind, amount_sen, payable_at, payout_id, note, created_at from host_ledger');
+      expect(ledger.rows.length).toBeGreaterThan(0);
+    });
+    // An admin reads these through the service role, which still sees every column.
+    expect(await one("select note, paid_by from host_payouts where reference = 'TRX-9'")).toEqual({ note: null, paid_by: admin });
+  });
+
   it('lets no signed-in user write to the ledger or the payouts', async () => {
     await asUser(db, userA, async () => {
       await expect(
@@ -601,7 +620,7 @@ describe('the host ledger', () => {
     const p = (await one<{ r: { amount_sen: number; entries: number } }>("select public.record_host_payout($1, 'TRX-11', 'Second transfer', $2) as r", [hostA, admin])).r;
     expect(p).toMatchObject({ amount_sen: 17550, entries: 4 });
     expect((await one("select payout_id from host_ledger where idempotency_key = 'later-1'")).payout_id).toBeNull();
-    expect((await one("select note from host_payouts where reference = 'TRX-11'")).note).toBe('Second transfer');
+    expect(await one("select note, paid_by from host_payouts where reference = 'TRX-9'")).toEqual({ note: null, paid_by: admin });
   });
 
   it('refuses an entry whose sign does not match its kind, even written directly', async () => {
