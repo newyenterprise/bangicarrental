@@ -107,11 +107,13 @@ export async function decideListingAction(_prev: FormState, form: FormData): Pro
     try {
       const contact = await ownerContact(host.user_id);
       if (contact) {
+        // The key is named after the template, as for the host decisions (host_approved:…).
+        const template = decision === 'listed' ? 'listing_approved' : 'listing_rejected';
         await enqueueEmail({
-          dedupeKey: `listing_${decision}:${vehicle.id}:${decidedAt}`,
+          dedupeKey: `${template}:${vehicle.id}:${decidedAt}`,
           to: contact.email,
           locale: contact.locale,
-          template: decision === 'listed' ? 'listing_approved' : 'listing_rejected',
+          template,
           data: { name: host.display_name || host.legal_name, car: carName(model, vehicle), note, vehicle_id: vehicle.id },
         });
       }
