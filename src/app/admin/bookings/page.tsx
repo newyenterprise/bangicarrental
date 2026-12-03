@@ -1,5 +1,8 @@
 import Link from 'next/link';
+import { HostSelect } from '@/components/admin/HostSelect';
 import { BookingLink, Empty, PageTitle, StatusTag } from '@/components/admin/ui';
+import { listHostChoices } from '@/lib/admin/data';
+import { hostFilterValue } from '@/lib/admin/host-filter';
 import { BOOKING_STATUS, PAYMENT_STATUS, RENTAL_STATUS } from '@/lib/admin/labels';
 import { requireAdmin } from '@/lib/auth';
 import { getLocale, pick } from '@/lib/i18n/server';
@@ -20,8 +23,13 @@ export default async function AdminBookingsPage({ searchParams }: PageProps<'/ad
   // Letters, digits and a few safe symbols only: the term goes into a PostgREST filter.
   const q = (typeof params.q === 'string' ? params.q : '').replace(/[^\p{L}\p{N}@._ -]/gu, '').trim().slice(0, 80);
   const now = new Date().toISOString();
+  const hosts = await listHostChoices(L);
+  const host = hostFilterValue(params.host, hosts);
+  const hostLabel = new Map(hosts.map((h) => [h.id, h.label]));
+  const hostQuery = host ? `&host=${host}` : '';
 
   let query = createServiceClient().from('bookings').select('*').limit(100);
+  if (host) query = query.eq('host_id', host);
   if (q) {
     query = query.or(`reference.ilike.%${q}%,customer_name.ilike.%${q}%,customer_email.ilike.%${q}%`).order('starts_at', { ascending: false });
   } else if (filter === 'upcoming') {
@@ -50,9 +58,11 @@ export default async function AdminBookingsPage({ searchParams }: PageProps<'/ad
     <div className="mx-auto max-w-3xl">
       <PageTitle title={L('Tempahan', 'Bookings')} />
 
-      <form method="get" className="mb-3 flex gap-2" role="search">
+      <form method="get" className="mb-3 flex flex-wrap gap-2" role="search">
+        <input type="hidden" name="filter" value={filter} />
         <label className="sr-only" htmlFor="q">{L('Cari', 'Search')}</label>
         <input id="q" name="q" defaultValue={q} className="field-input" placeholder={L('Rujukan, nama atau emel', 'Reference, name or email')} />
+        <HostSelect choices={hosts} value={host} L={L} />
         <button type="submit" className="btn">{L('Cari', 'Search')}</button>
       </form>
 
@@ -60,7 +70,7 @@ export default async function AdminBookingsPage({ searchParams }: PageProps<'/ad
         {FILTERS.map((key) => (
           <Link
             key={key}
-            href={`/admin/bookings?filter=${key}`}
+            href={`/admin/bookings?filter=${key}${hostQuery}`}
             aria-current={!q && key === filter ? 'page' : undefined}
             className={`inline-flex min-h-11 shrink-0 items-center rounded-full px-4 text-sm font-bold ${!q && key === filter ? 'bg-ink text-white' : 'bg-white hover:bg-mist'}`}
           >
@@ -76,7 +86,7 @@ export default async function AdminBookingsPage({ searchParams }: PageProps<'/ad
             key={b.id}
             href={`/admin/bookings/${b.id}`}
             title={`${b.customer_name} · ${b.reference}`}
-            meta={`${formatDateTime(b.starts_at, locale)} → ${formatDateTime(b.ends_at, locale)} · ${formatRM(b.rental_total_sen)}`}
+            meta={`${formatDateTime(b.starts_at, locale)} → ${formatDateTime(b.ends_at, locale)} · ${formatRM(b.rental_total_sen)} · ${hostLabel.get(b.host_id) ?? '-'}`}
             tags={
               <>
                 <StatusTag status={b.status} labels={BOOKING_STATUS} L={L} />

@@ -1,15 +1,16 @@
 import Link from 'next/link';
 import { BookingLink, Empty, PageTitle, Section } from '@/components/admin/ui';
-import { PAYMENT_STATUS, REQUEST_KIND } from '@/lib/admin/labels';
+import { HOST_STATUS, LISTING_STATUS, PAYMENT_STATUS, REQUEST_KIND } from '@/lib/admin/labels';
 import { requireAdmin } from '@/lib/auth';
 import { computeBookingState } from '@/lib/booking-state';
 import { listDriversForBookings } from '@/lib/drivers';
+import { bookingConcerns, type BookingConcern } from '@/lib/host/concerns';
 import { getLocale, pick } from '@/lib/i18n/server';
 import { formatRM } from '@/lib/money';
 import { getLaunchStatus, getSettings } from '@/lib/settings';
 import { createServiceClient } from '@/lib/supabase/server';
 import { formatDate, formatDateTime, formatTime, klDateKey, klDayStart } from '@/lib/time';
-import type { Agreement, Booking, DocumentRow } from '@/lib/types';
+import type { Agreement, Booking, DocumentRow, Host, Vehicle } from '@/lib/types';
 
 type Joined<T> = T | T[] | null;
 const one = <T,>(value: Joined<T>): T | null => (Array.isArray(value) ? (value[0] ?? null) : value);
@@ -27,7 +28,7 @@ export default async function AdminTodayPage() {
   const dayEnd = new Date(dayStart.getTime() + 86_400_000);
   const range = { from: dayStart.toISOString(), to: dayEnd.toISOString() };
 
-  const [pickups, returns, awaiting, unsigned, attention, refundIssues, requests, failedEmails] = await Promise.all([
+  const [pickups, returns, awaiting, unsigned, attention, refundIssues, requests, failedEmails, applications, listings, upcoming] = await Promise.all([
     db.from('bookings').select('*').eq('status', 'confirmed').eq('rental_status', 'not_started').gte('starts_at', range.from).lt('starts_at', range.to).order('starts_at'),
     db.from('bookings').select('*').eq('status', 'confirmed').neq('rental_status', 'returned').gte('ends_at', range.from).lt('ends_at', range.to).order('ends_at'),
     db.from('drivers').select('id, full_name, submitted_at').eq('status', 'submitted').order('submitted_at'),
@@ -36,6 +37,15 @@ export default async function AdminTodayPage() {
     db.from('refunds').select('id, amount_sen, status, bookings!inner(id, reference, customer_name)').in('status', ['failed', 'pending']).order('created_at', { ascending: false }),
     db.from('booking_requests').select('id, kind, created_at, bookings!inner(id, reference, customer_name)').eq('status', 'pending').order('created_at'),
     db.from('email_outbox').select('id', { count: 'exact', head: true }).eq('status', 'failed'),
+    // A person who only uploaded a document has not applied yet: the application counts once the terms are accepted.
+    db.from('hosts').select('id, display_name, legal_name, postcode, terms_accepted_at').eq('status', 'applied').eq('is_business', false).not('terms_accepted_at', 'is', null).order('terms_accepted_at'),
+    db.from('vehicles').select('id, registration_no, updated_at, vehicle_models(name), hosts(display_name, legal_name, is_business)').eq('listing_status', 'pending_review').order('updated_at'),
+    // Bookings the car cannot be handed over for, or where the host said it could not be: judged below.
+    db
+      .from('bookings')
+      .select('id, reference, customer_name, starts_at, status, rental_status, handover_refused_at, vehicles(listing_status, registration_no, road_tax_expiry, insurance_expiry, vehicle_models(name)), hosts(status, display_name, legal_name)')
+      .or('and(status.eq.confirmed,rental_status.eq.not_started),and(handover_refused_at.not.is.null,status.neq.cancelled)')
+      .order('starts_at'),
   ]);
 
   // Ready-for-pickup needs drivers, documents and the current agreement for today's bookings.
@@ -55,6 +65,32 @@ export default async function AdminTodayPage() {
       agreement: ((agreementRows.data ?? []) as Agreement[]).find((a) => a.booking_id === booking.id) ?? null,
     }).readyForPickup;
 
+  type UpcomingRow = Pick<Booking, 'id' | 'reference' | 'customer_name' | 'starts_at' | 'status' | 'rental_status' | 'handover_refused_at'> & {
+    vehicles: Joined<Pick<Vehicle, 'listing_status' | 'registration_no' | 'road_tax_expiry' | 'insurance_expiry'> & { vehicle_models: Joined<{ name: string }> }>;
+    hosts: Joined<Pick<Host, 'status' | 'display_name' | 'legal_name'>>;
+  };
+  const concerning = ((upcoming.data ?? []) as unknown as UpcomingRow[]).flatMap((row) => {
+    const vehicle = one(row.vehicles);
+    const host = one(row.hosts);
+    if (!vehicle || !host) return [];
+    const concerns = bookingConcerns({ booking: row, vehicle, host, todayKey: today });
+    return concerns.length ? [{ row, vehicle, host, concerns }] : [];
+  });
+  const concernLabel = (concern: BookingConcern) => {
+    switch (concern.kind) {
+      case 'listing':
+        return `${L('Kereta', 'Car')}: ${L(...LISTING_STATUS[concern.status])}`;
+      case 'paper':
+        return concern.paper === 'insurance' ? L('Insurans tamat', 'Insurance expired') : L('Cukai jalan tamat', 'Road tax expired');
+      case 'host':
+        return `${L('Hos', 'Host')}: ${L(...HOST_STATUS[concern.status])}`;
+      case 'refused':
+        return L('Tidak dapat diserahkan', 'Could not hand over');
+    }
+  };
+  const carLabel = (vehicle: { registration_no: string; vehicle_models?: Joined<{ name: string }> }) =>
+    [one(vehicle.vehicle_models ?? null)?.name, vehicle.registration_no].filter(Boolean).join(' · ') || '-';
+
   const modeLabel = launch.paymentMode === 'live' ? 'LIVE' : launch.paymentMode === 'test' ? L('UJIAN', 'TEST') : L('Belum ditetapkan', 'Not configured');
   const failedCount = failedEmails.count ?? 0;
 
@@ -68,7 +104,7 @@ export default async function AdminTodayPage() {
         <Section id="launch" title={L('Persediaan pelancaran', 'Launch readiness')}>
           <dl>
             <div className="row-line">
-              <dt>{L('Mod bayaran Stripe', 'Stripe payment mode')}</dt>
+              <dt>{L('Mod bayaran', 'Payment mode')}</dt>
               <dd><span className={launch.paymentMode === 'live' ? 'tag tag-live' : 'tag tag-warn'}>{modeLabel}</span></dd>
             </div>
             <div className="row-line">
@@ -100,7 +136,7 @@ export default async function AdminTodayPage() {
           )}
           {launch.complete && !settings.live_payments_enabled && (
             <p className="notice mt-3 text-sm">
-              {L('Senarai semak lengkap. Hidupkan bayaran sebenar di Tetapan apabila kunci Stripe live dipasang.', 'Checklist complete. Enable live payments in Settings once live Stripe keys are installed.')}{' '}
+              {L('Senarai semak lengkap. Hidupkan bayaran sebenar di Tetapan apabila kunci bayaran live dipasang.', 'Checklist complete. Enable live payments in Settings once live payment keys are installed.')}{' '}
               <Link href="/admin/settings#live" className="underline">{L('Buka Tetapan', 'Open Settings')}</Link>
             </p>
           )}
@@ -157,6 +193,56 @@ export default async function AdminTodayPage() {
             <BookingLink key={row.id} href={`/admin/bookings/${booking.id}#agreement`} title={booking.customer_name} meta={`${booking.reference} · ${L('ambil', 'pickup')} ${formatDateTime(booking.starts_at, locale)}`} tags={<span className="tag tag-warn">v{row.version}</span>} />
           ) : null;
         })}
+      </Section>
+
+      <Section id="applications" title={`${L('Permohonan hos menunggu', 'Host applications waiting')} (${applications.data?.length ?? 0})`} aside={<Link href="/admin/hosts" className="text-sm underline">{L('Semua hos', 'All hosts')}</Link>}>
+        {(applications.data ?? []).length === 0 && <Empty>{L('Tiada permohonan menunggu.', 'No applications waiting.')}</Empty>}
+        {((applications.data ?? []) as Pick<Host, 'id' | 'display_name' | 'legal_name' | 'postcode' | 'terms_accepted_at'>[]).map((host) => (
+          <BookingLink
+            key={host.id}
+            href={`/admin/hosts/${host.id}`}
+            title={host.display_name || host.legal_name || L('(tiada nama)', '(no name)')}
+            meta={`${host.postcode || '-'}${host.terms_accepted_at ? ` · ${L('Dihantar', 'Sent')} ${formatDateTime(host.terms_accepted_at, locale)}` : ''}`}
+            tags={<span className="tag tag-warn">{L('Semak', 'Review')}</span>}
+          />
+        ))}
+      </Section>
+
+      <Section id="listings" title={`${L('Kereta menunggu semakan', 'Listings waiting')} (${listings.data?.length ?? 0})`} aside={<Link href="/admin/listings" className="text-sm underline">{L('Semua kereta', 'All listings')}</Link>}>
+        {(listings.data ?? []).length === 0 && <Empty>{L('Tiada kereta menunggu semakan.', 'No cars waiting for review.')}</Empty>}
+        {(listings.data ?? []).map((row) => {
+          const host = one(row.hosts as Joined<Pick<Host, 'display_name' | 'legal_name' | 'is_business'>>);
+          return (
+            <BookingLink
+              key={row.id}
+              href={`/admin/listings/${row.id}`}
+              title={carLabel({ registration_no: row.registration_no, vehicle_models: row.vehicle_models as Joined<{ name: string }> })}
+              meta={`${host?.is_business ? L('Perniagaan', 'The business') : host?.display_name || host?.legal_name || '-'} · ${formatDateTime(row.updated_at, locale)}`}
+              tags={<span className="tag tag-warn">{L('Semak', 'Review')}</span>}
+            />
+          );
+        })}
+      </Section>
+
+      <Section id="car-problems" title={`${L('Tempahan akan datang dengan masalah kereta atau hos', 'Upcoming bookings with a car or host problem')} (${concerning.length})`}>
+        <p className="field-hint mb-2">
+          {L(
+            'Kereta dijeda, digantung, dokumennya tamat atau hosnya digantung; atau hos merekodkan kereta tidak dapat diserahkan.',
+            'The car is paused or suspended, its papers expired, or its host suspended; or the host recorded that the car could not be handed over.',
+          )}
+        </p>
+        {concerning.length === 0 && <Empty>{L('Tiada tempahan terjejas.', 'No bookings affected.')}</Empty>}
+        {concerning.map(({ row, vehicle, concerns }) => (
+          <BookingLink
+            key={row.id}
+            href={`/admin/bookings/${row.id}`}
+            title={`${row.customer_name} · ${carLabel(vehicle)}`}
+            meta={`${row.reference} · ${L('ambil', 'pickup')} ${formatDateTime(row.starts_at, locale)}`}
+            tags={concerns.map((concern, index) => (
+              <span key={index} className="tag tag-danger">{concernLabel(concern)}</span>
+            ))}
+          />
+        ))}
       </Section>
 
       <Section id="payments" title={`${L('Bayaran perlu perhatian', 'Payments needing attention')} (${(attention.data?.length ?? 0) + (refundIssues.data?.length ?? 0)})`}>

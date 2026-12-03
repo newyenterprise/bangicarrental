@@ -34,3 +34,12 @@ export function rateIssueMessage(issue: RateIssue, limits: Limits): Msg {
       return [`Deposit tidak boleh melebihi ${deposit} untuk jenis kereta ini.`, `The deposit cannot be above ${deposit} for this car type.`];
   }
 }
+
+/**
+ * Whether every car type that is shown (preview or bookable) has both a lowest and a highest
+ * daily price, so a host cannot list at an unchecked price. Nothing shown means nothing set.
+ */
+export function limitsComplete(models: Pick<VehicleModel, 'status' | 'min_daily_rate_sen' | 'max_daily_rate_sen'>[]): boolean {
+  const shown = models.filter((m) => m.status === 'preview' || m.status === 'bookable');
+  return shown.length > 0 && shown.every((m) => m.min_daily_rate_sen !== null && m.max_daily_rate_sen !== null);
+}

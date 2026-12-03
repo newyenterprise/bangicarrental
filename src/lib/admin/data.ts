@@ -12,11 +12,13 @@ import type {
   DepositTransaction,
   DocumentRow,
   Handover,
+  Host,
   Payment,
   Refund,
   Vehicle,
   VehicleModel,
 } from '@/lib/types';
+import { hostChoices, type HostChoice } from './host-filter';
 import type { Msg } from './form';
 
 export type Conflict = {
@@ -171,4 +173,11 @@ export async function actorEmails(ids: (string | null | undefined)[]): Promise<M
     }),
   );
   return map;
+}
+
+/** Every host for a filter on a list: the business first. Hosts that never applied are included, as their cars may exist. */
+export async function listHostChoices(L: (ms: string, en: string) => string): Promise<HostChoice[]> {
+  const { data, error } = await createServiceClient().from('hosts').select('id, is_business, display_name, legal_name');
+  if (error) throw new Error('Could not load the hosts');
+  return hostChoices((data ?? []) as Pick<Host, 'id' | 'is_business' | 'display_name' | 'legal_name'>[], L);
 }

@@ -1,6 +1,9 @@
 import Link from 'next/link';
 import { AdminForm } from '@/components/admin/AdminForm';
+import { HostSelect } from '@/components/admin/HostSelect';
 import { Empty, PageTitle, Section } from '@/components/admin/ui';
+import { listHostChoices } from '@/lib/admin/data';
+import { hostFilterValue } from '@/lib/admin/host-filter';
 import { BLOCK_REASON } from '@/lib/admin/labels';
 import { requireAdmin } from '@/lib/auth';
 import { getLocale, pick } from '@/lib/i18n/server';
@@ -48,8 +51,15 @@ export default async function AdminCalendarPage({ searchParams }: PageProps<'/ad
   const firstWeekday = (new Date(Date.UTC(year, monthIndex - 1, 1)).getUTCDay() + 6) % 7;
   const weekdays = locale === 'en' ? ['M', 'T', 'W', 'T', 'F', 'S', 'S'] : ['I', 'S', 'R', 'K', 'J', 'S', 'A'];
 
+  const hosts = await listHostChoices(L);
+  const host = hostFilterValue(params.host, hosts);
+  const hostLabel = new Map(hosts.map((h) => [h.id, h.label]));
+  const hostQuery = host ? `&host=${host}` : '';
+  let unitQuery = db.from('vehicles').select('*, vehicle_models(name, prep_buffer_minutes, daily_rate_sen, deposit_sen)').order('active', { ascending: false }).order('created_at');
+  if (host) unitQuery = unitQuery.eq('host_id', host);
+
   const [{ data: unitRows }, { data: occupancyRows }] = await Promise.all([
-    db.from('vehicles').select('*, vehicle_models(name, prep_buffer_minutes, daily_rate_sen, deposit_sen)').order('active', { ascending: false }).order('created_at'),
+    unitQuery,
     db
       .from('occupancy')
       .select('id, vehicle_id, kind, period, reason, note, booking_id, bookings(reference, customer_name)')
@@ -84,10 +94,15 @@ export default async function AdminCalendarPage({ searchParams }: PageProps<'/ad
     <div className="mx-auto max-w-3xl space-y-4">
       <PageTitle title={L('Kalendar', 'Calendar')} />
       <nav className="flex items-center justify-between gap-2" aria-label={L('Bulan', 'Month')}>
-        <Link href={`/admin/calendar?month=${shift(-1)}`} className="btn btn-secondary btn-sm" aria-label={L('Bulan sebelum', 'Previous month')}>←</Link>
+        <Link href={`/admin/calendar?month=${shift(-1)}${hostQuery}`} className="btn btn-secondary btn-sm" aria-label={L('Bulan sebelum', 'Previous month')}>←</Link>
         <strong className="text-lg capitalize">{monthLabel}</strong>
-        <Link href={`/admin/calendar?month=${shift(1)}`} className="btn btn-secondary btn-sm" aria-label={L('Bulan seterusnya', 'Next month')}>→</Link>
+        <Link href={`/admin/calendar?month=${shift(1)}${hostQuery}`} className="btn btn-secondary btn-sm" aria-label={L('Bulan seterusnya', 'Next month')}>→</Link>
       </nav>
+      <form method="get" className="flex flex-wrap gap-2" role="search">
+        <input type="hidden" name="month" value={month} />
+        <HostSelect choices={hosts} value={host} L={L} />
+        <button type="submit" className="btn btn-secondary">{L('Tapis', 'Filter')}</button>
+      </form>
       <p className="flex flex-wrap gap-2 text-xs">
         <span className="tag tag-live">{L('Tempahan', 'Booking')}</span>
         <span className="tag tag-warn">{L('Tahanan bayaran', 'Checkout hold')}</span>
@@ -99,7 +114,12 @@ export default async function AdminCalendarPage({ searchParams }: PageProps<'/ad
       {units.map((unit) => {
         const mine = entries.filter((e) => e.vehicle_id === unit.id);
         return (
-          <Section key={unit.id} id={`unit-${unit.id}`} title={`${unit.vehicle_models?.name ?? ''} · ${unit.label || unit.registration_no || L('Unit', 'Unit')}`} aside={!unit.active ? <span className="tag">{L('Tidak aktif', 'Inactive')}</span> : undefined}>
+          <Section key={unit.id} id={`unit-${unit.id}`} title={`${unit.vehicle_models?.name ?? ''} · ${unit.label || unit.registration_no || L('Unit', 'Unit')}`} aside={
+              <span className="flex flex-wrap items-center gap-1">
+                <span className="text-sm text-muted">{hostLabel.get(unit.host_id) ?? ''}</span>
+                {!unit.active && <span className="tag">{L('Tidak aktif', 'Inactive')}</span>}
+              </span>
+            }>
             <div className="grid grid-cols-7 gap-1 text-center text-sm" role="grid" aria-label={monthLabel}>
               {weekdays.map((day, index) => (
                 <span key={index} className="py-1 text-xs font-bold text-muted" aria-hidden>{day}</span>

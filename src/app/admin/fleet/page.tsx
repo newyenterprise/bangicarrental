@@ -7,19 +7,17 @@ import type { Field } from '@/lib/admin/form';
 import { requireAdmin } from '@/lib/auth';
 import { getLocale, pick } from '@/lib/i18n/server';
 import { formatRM } from '@/lib/money';
-import { getSettings } from '@/lib/settings';
 import { createServiceClient } from '@/lib/supabase/server';
 import type { Vehicle, VehicleModel } from '@/lib/types';
-import { confirmationsAction, saveModelAction } from './actions';
+import { saveModelAction } from './actions';
 
 export default async function AdminFleetPage() {
   await requireAdmin('/admin/fleet');
   const L = pick(await getLocale());
   const db = createServiceClient();
-  const [{ data: modelRows }, { data: vehicleRows }, settings] = await Promise.all([
+  const [{ data: modelRows }, { data: vehicleRows }] = await Promise.all([
     db.from('vehicle_models').select('*').order('sort_order').order('name'),
     db.from('vehicles').select('*').order('created_at'),
-    getSettings(),
   ]);
   const models = (modelRows ?? []) as VehicleModel[];
   const vehicles = (vehicleRows ?? []) as Vehicle[];
@@ -59,20 +57,6 @@ export default async function AdminFleetPage() {
         <Link href="/admin/listings" className="btn btn-secondary btn-sm">{L('Senarai kereta', 'Listings')} →</Link>
       </PageTitle>
       <p className="field-hint">{L('Halaman ini mengurus jenis kereta dan had harga hos. Kereta, harga dan gambar diurus di Senarai kereta.', 'This page manages car types and the price limits for hosts. Cars, prices and photos are managed under Listings.')}</p>
-
-      <Section id="confirm" title={L('Pengesahan pelancaran', 'Launch confirmation')}>
-        <p className="field-hint mb-3">{L('Tandakan apabila kadar dan deposit di bawah adalah nilai sebenar perniagaan anda, bukan nilai contoh.', 'Tick these once the rates and deposits below are your real business values, not sample values.')}</p>
-        <AdminForm
-          action={confirmationsAction}
-          hidden={{ form_id: 'confirm-' }}
-          compact
-          submitLabel={L('Simpan pengesahan', 'Save confirmation')}
-          fields={[
-            { name: 'rates_confirmed', label: L('Kadar sewa adalah kadar sebenar', 'Rental rates are the real rates'), type: 'checkbox', defaultValue: settings.rates_confirmed ? 'on' : '' },
-            { name: 'deposit_confirmed', label: L('Jumlah deposit adalah jumlah sebenar', 'Deposit amounts are the real amounts'), type: 'checkbox', defaultValue: settings.deposit_confirmed ? 'on' : '' },
-          ]}
-        />
-      </Section>
 
       {models.length === 0 && <Empty>{L('Tiada model lagi.', 'No models yet.')}</Empty>}
       {models.map((model) => {

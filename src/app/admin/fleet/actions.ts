@@ -129,20 +129,3 @@ export async function saveModelAction(_prev: FormState, form: FormData): Promise
   done();
   return { ok: ['Model ditambah. Muat naik gambar dan tambah unit di bawah.', 'Model added. Upload an image and add a unit below.'] };
 }
-
-/** The operator's explicit confirmation that the rates and deposit are the real launch values. */
-export async function confirmationsAction(_prev: FormState, form: FormData): Promise<FormState> {
-  const actor = await admin();
-  if (!actor) return { error: FORBIDDEN };
-  const rates = form.get('rates_confirmed') === 'on';
-  const deposit = form.get('deposit_confirmed') === 'on';
-  const { error } = await createServiceClient()
-    .from('app_settings')
-    .update({ rates_confirmed: rates, deposit_confirmed: deposit, updated_at: new Date().toISOString(), updated_by: actor.id })
-    .eq('id', 1);
-  if (error) return { error: GENERIC_ERROR };
-  await audit({ actor, action: 'settings.updated', entityType: 'app_settings', entityId: '1', metadata: { changed: ['rates_confirmed', 'deposit_confirmed'], rates_confirmed: rates, deposit_confirmed: deposit } });
-  done();
-  revalidatePath('/admin/settings');
-  return { ok: ['Pengesahan disimpan.', 'Confirmation saved.'], values: { rates_confirmed: rates ? 'on' : '', deposit_confirmed: deposit ? 'on' : '' } };
-}

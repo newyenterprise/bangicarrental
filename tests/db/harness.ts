@@ -28,10 +28,12 @@ grant usage on schema public, auth to anon, authenticated, service_role;
 
 export const MIGRATIONS_DIR = join(process.cwd(), 'supabase', 'migrations');
 
-export async function createTestDb() {
+/** `skip` leaves out migration files (by name), to test what one of them does to an older database. */
+export async function createTestDb(options: { skip?: string[] } = {}) {
   const db = new PGlite({ extensions: { btree_gist } });
   await db.exec(SHIM);
   for (const file of readdirSync(MIGRATIONS_DIR).sort()) {
+    if (options.skip?.includes(file)) continue;
     try {
       await db.exec(readFileSync(join(MIGRATIONS_DIR, file), 'utf8'));
     } catch (error) {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { carFormValues, carModelOptions } from '@/lib/host/car-form';
-import { limitsText, rateIssueMessage } from '@/lib/host/limits';
+import { limitsComplete, limitsText, rateIssueMessage } from '@/lib/host/limits';
 import {
   canDecideListing,
   canSubmitListing,
@@ -254,5 +254,20 @@ describe('car form helpers', () => {
     expect(carFormValues(null, 'm1')).toMatchObject({ model_id: 'm1', daily_rate: '', deposit: '', prep_buffer_minutes: '120', model_year: '' });
     expect(carFormValues({ ...completeVehicle, label: 'Serena 1', notes: 'Highway Star Hybrid' }, 'x')).toMatchObject({ label: 'Serena 1', notes: 'Highway Star Hybrid' });
     expect(carFormValues(completeVehicle, 'x')).toMatchObject({ model_id: 'm1', daily_rate: '150.00', deposit: '300.00', model_year: '2022', road_tax_expiry: '2031-06-30' });
+  });
+});
+
+describe('limitsComplete', () => {
+  const type = (status: VehicleModel['status'], min: number | null, max: number | null) => ({ status, min_daily_rate_sen: min, max_daily_rate_sen: max });
+  it('needs a minimum and a maximum on every preview or bookable car type', () => {
+    expect(limitsComplete([type('bookable', 10000, 30000), type('preview', 20000, 50000)])).toBe(true);
+    expect(limitsComplete([type('bookable', 10000, null)])).toBe(false);
+    expect(limitsComplete([type('preview', null, 50000)])).toBe(false);
+    expect(limitsComplete([type('bookable', 10000, 30000), type('preview', null, null)])).toBe(false);
+  });
+  it('ignores hidden types and is not done with nothing to check', () => {
+    expect(limitsComplete([type('bookable', 10000, 30000), type('hidden', null, null)])).toBe(true);
+    expect(limitsComplete([type('hidden', null, null)])).toBe(false);
+    expect(limitsComplete([])).toBe(false);
   });
 });

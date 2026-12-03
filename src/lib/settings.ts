@@ -1,6 +1,7 @@
 import 'server-only';
 import { cache } from 'react';
 import { otherProvider, providerMode, type PaymentMode, type PaymentProvider } from './env';
+import { limitsComplete } from './host/limits';
 import { createServiceClient } from './supabase/server';
 import type { Locale } from './i18n/config';
 import type { Settings } from './types';
@@ -39,12 +40,18 @@ export type LaunchStatus = {
 export const getLaunchStatus = cache(async (): Promise<LaunchStatus> => {
   const db = createServiceClient();
   const settings = await getSettings();
-  const [{ data: templates }, { data: units }] = await Promise.all([
+  const [{ data: templates }, { data: units }, { data: models }] = await Promise.all([
     db.from('agreement_templates').select('locale').eq('status', 'published'),
-    db.from('vehicles').select('registration_no, vehicle_models!inner(status)').eq('active', true).eq('vehicle_models.status', 'bookable'),
+    // The business's own cars: the ones the owner fills in. A host's cars are checked when they are approved.
+    db
+      .from('vehicles')
+      .select('registration_no, pickup_instructions_ms, pickup_instructions_en, hosts!inner(is_business)')
+      .eq('listing_status', 'listed')
+      .eq('hosts.is_business', true),
+    db.from('vehicle_models').select('status, min_daily_rate_sen, max_daily_rate_sen'),
   ]);
   const published = new Set((templates ?? []).map((t) => t.locale));
-  const bookableUnits = units ?? [];
+  const businessCars = units ?? [];
   const primary: PaymentProvider = settings.payment_provider === 'stripe' ? 'stripe' : 'billplz';
   const secondary = otherProvider(primary);
   const provider = providerMode(primary) !== 'unconfigured' ? primary : secondary;
@@ -55,11 +62,11 @@ export const getLaunchStatus = cache(async (): Promise<LaunchStatus> => {
 
   const items: LaunchItem[] = [
     { key: 'company', done: !!settings.company_name.trim() && !!settings.contact_phone.trim(), ms: 'Nama syarikat dan nombor telefon', en: 'Company name and contact phone', href: '/admin/settings' },
-    { key: 'pickup', done: !!settings.pickup_instructions_ms.trim() && !!settings.pickup_instructions_en.trim(), ms: 'Arahan ambil kereta (BM dan English)', en: 'Pickup instructions (BM and English)', href: '/admin/settings' },
+    { key: 'pickup', done: businessCars.length > 0 && businessCars.every((c) => !!c.pickup_instructions_ms.trim() && !!c.pickup_instructions_en.trim()), ms: 'Arahan ambil untuk kereta syarikat (BM dan English)', en: "Pickup instructions on the business's cars (BM and English)", href: '/admin/listings' },
     { key: 'cancellation', done: !!settings.cancellation_terms_ms.trim() && !!settings.cancellation_terms_en.trim(), ms: 'Terma pembatalan (BM dan English)', en: 'Cancellation terms (BM and English)', href: '/admin/settings' },
-    { key: 'rates', done: settings.rates_confirmed, ms: 'Kadar sewa sebenar disahkan', en: 'Real rental rates confirmed', href: '/admin/fleet' },
-    { key: 'deposit', done: settings.deposit_confirmed, ms: 'Jumlah deposit disahkan', en: 'Deposit amount confirmed', href: '/admin/fleet' },
-    { key: 'units', done: bookableUnits.length > 0 && bookableUnits.every((u) => u.registration_no.trim() !== ''), ms: 'No. pendaftaran untuk setiap kereta yang boleh ditempah', en: 'Registration number for every bookable car', href: '/admin/listings' },
+    { key: 'limits', done: limitsComplete(models ?? []), ms: 'Had harga untuk setiap jenis kereta', en: 'Price limits for every car type', href: '/admin/fleet' },
+    { key: 'units', done: businessCars.length > 0 && businessCars.every((c) => c.registration_no.trim() !== ''), ms: 'No. pendaftaran untuk setiap kereta syarikat yang disenaraikan', en: 'Registration number for every listed car of the business', href: '/admin/listings' },
+    { key: 'host_terms', done: !!settings.host_terms_ms.trim() && !!settings.host_terms_en.trim(), ms: 'Terma hos (BM dan English)', en: 'Host terms (BM and English)', href: '/admin/settings' },
     { key: 'agreement', done: published.has('ms') && published.has('en'), ms: 'Perjanjian diterbitkan (BM dan English)', en: 'Agreement published (BM and English)', href: '/admin/agreement' },
     { key: 'email', done: !!(settings.email_from.trim() || process.env.EMAIL_FROM) && !!process.env.RESEND_API_KEY, ms: 'Emel penghantar dan kunci Resend', en: 'Sender email and Resend key', href: '/admin/settings' },
     { key: 'payments', done: mode !== 'unconfigured' && webhookReady, ms: 'Kunci penyedia bayaran (Billplz atau Stripe)', en: 'Payment provider keys (Billplz or Stripe)', href: '/admin/settings' },

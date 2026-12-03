@@ -2,6 +2,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { processOutbox } from '@/lib/email/outbox';
 import { env } from '@/lib/env';
+import { flagExpiredListings, sendExpiryReminders } from '@/lib/host/expiry';
 import { reconcileExpiredHolds } from '@/lib/payments';
 import { purgeExpiredDocuments } from '@/lib/retention';
 
@@ -34,9 +35,12 @@ export async function POST(request: Request) {
   };
 
   const holds = await run('holds', reconcileExpiredHolds);
+  // Queue the expiry emails before the outbox runs, so they go out in this same tick.
+  const reminders = await run('reminders', sendExpiryReminders);
+  const expired = await run('expired', flagExpiredListings);
   const emails = await run('emails', () => processOutbox(25));
   // Retention only needs to run occasionally; once an hour is plenty.
   const retention = new Date().getMinutes() === 7 ? await run('retention', purgeExpiredDocuments) : 'skipped';
 
-  return NextResponse.json({ ok: true, holds, emails, retention });
+  return NextResponse.json({ ok: true, holds, reminders, expired, emails, retention });
 }

@@ -2,7 +2,7 @@ import { fmt, type Locale } from '../i18n/config';
 import { ms } from '../i18n/ms';
 import { en } from '../i18n/en';
 import { formatRM } from '../money';
-import { formatDateTime } from '../time';
+import { formatDate, formatDateTime, klDayStart } from '../time';
 import type { Booking, Settings } from '../types';
 
 export type EmailTemplate =
@@ -30,11 +30,14 @@ export type EmailTemplate =
   | 'host_suspended'
   | 'admin_listing_submitted'
   | 'listing_approved'
-  | 'listing_rejected';
+  | 'listing_rejected'
+  | 'host_document_expiring'
+  | 'admin_listing_expired';
 
 /**
- * Emails that are not about one booking: about a driver on the renter's account, or about a host
- * application. They are queued without a booking and link to the account's driver pages or the host pages.
+ * Emails that are not about one booking: about a driver on the renter's account, about a host
+ * application, or about a car's papers. They are queued without a booking and link to the account's
+ * driver pages or the host and listing pages.
  */
 export const BOOKINGLESS_TEMPLATES: ReadonlySet<EmailTemplate> = new Set([
   'correction_requested',
@@ -47,6 +50,8 @@ export const BOOKINGLESS_TEMPLATES: ReadonlySet<EmailTemplate> = new Set([
   'admin_listing_submitted',
   'listing_approved',
   'listing_rejected',
+  'host_document_expiring',
+  'admin_listing_expired',
 ]);
 
 type Context = {
@@ -160,6 +165,8 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
     case 'admin_listing_submitted':
     case 'listing_approved':
     case 'listing_rejected':
+    case 'host_document_expiring':
+    case 'admin_listing_expired':
       return renderBookinglessEmail(template, ctx);
     case 'agreement_ready':
       return done(fmt(e.agreementReadySubject, { reference }), [
@@ -261,6 +268,9 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
   }
 }
 
+/** A car paper's expiry date key (YYYY-MM-DD) as a readable date. */
+const expiryDate = (key: string, locale: Locale) => (/^\d{4}-\d{2}-\d{2}$/.test(key) ? formatDate(klDayStart(key), locale) : '-');
+
 /** An email with no booking: about the driver on the renter's account, or about a host application. */
 function renderBookinglessEmail(template: EmailTemplate, ctx: Context): RenderedEmail {
   const { settings, locale, data, appUrl } = ctx;
@@ -341,6 +351,27 @@ function renderBookinglessEmail(template: EmailTemplate, ctx: Context): Rendered
         { p: e.listingRejectedNext },
         { button: [e.listingRejectedCta, `${appUrl}/host/cars/${str('vehicle_id')}`] },
       ]);
+    // Car papers. The host is told which paper, and the admin sees the same in one bilingual message.
+    case 'host_document_expiring': {
+      const paper = str('paper') === 'insurance' ? e.paperInsurance : e.paperRoadTax;
+      const days = typeof data.days === 'number' ? data.days : 0;
+      return done(fmt(e.documentExpiringSubject, { paper, car: str('car') }), [
+        { p: fmt(e.documentExpiringBody, { name, car: str('car'), paper, date: expiryDate(str('expiry'), locale), days: String(days) }) },
+        { rows: [[e.registrationNo, str('registration_no') || '-'], [paper, expiryDate(str('expiry'), locale)]] },
+        { p: e.documentExpiringNext },
+        { button: [e.documentExpiringCta, `${appUrl}/host/cars/${str('vehicle_id')}`] },
+      ]);
+    }
+    case 'admin_listing_expired': {
+      const kind = str('paper') === 'insurance' ? ['Insurans', 'Insurance'] : ['Cukai jalan', 'Road tax'];
+      return done(`Dokumen kereta tamat / Car papers expired · ${str('car')}`, [
+        {
+          p: `${kind[0]} untuk ${str('car')} (hos: ${name}) telah tamat pada ${expiryDate(str('expiry'), 'ms')}. Kereta masih disenaraikan, tetapi tempahan baharu dan penyerahan kunci ditolak sehingga tarikh dikemas kini. / The ${kind[1].toLowerCase()} for ${str('car')} (host: ${name}) expired on ${expiryDate(str('expiry'), 'en')}. The car is still listed, but new bookings and handovers are refused until the date is updated.`,
+        },
+        { rows: [['No. pendaftaran / Registration', str('registration_no') || '-'], [`${kind[0]} / ${kind[1]}`, expiryDate(str('expiry'), 'en')]] },
+        { button: ['Buka kereta / Open the car', `${appUrl}/admin/listings/${str('vehicle_id')}`] },
+      ]);
+    }
     default:
       throw new Error(`Email ${template} needs a booking`);
   }

@@ -53,10 +53,11 @@ test.describe('renter and admin journey', () => {
 
     // Signing needs a published agreement. If the operator has not published one yet,
     // publish the drafts for the duration of this test only and put them back afterwards.
-    const { data: templates } = await db.from('agreement_templates').select('id, locale, status');
+    const { data: templates } = await db.from('agreement_templates').select('id, locale, version, status');
     if (!templates?.some((t) => t.status === 'published')) {
-      const drafts = (templates ?? []).filter((t) => t.status === 'draft');
-      publishedForTest = drafts.map((t) => t.id);
+      // One published template per language is allowed: the newest draft of each (it names the host).
+      const drafts = (templates ?? []).filter((t) => t.status === 'draft').sort((a, b) => b.version - a.version);
+      publishedForTest = ['ms', 'en'].flatMap((locale) => drafts.filter((t) => t.locale === locale).slice(0, 1).map((t) => t.id));
       await db.from('agreement_templates').update({ status: 'published' }).in('id', publishedForTest);
     }
 

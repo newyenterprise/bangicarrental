@@ -12,10 +12,12 @@ import { getSettings, localized } from './settings';
 import { BUCKETS, uploadPrivate } from './storage';
 import { createServiceClient } from './supabase/server';
 import { formatDateTime } from './time';
-import type { Agreement, AgreementTemplate, Booking, BookingDriver, Vehicle, VehicleModel } from './types';
+import type { Agreement, AgreementTemplate, Booking, BookingDriver, Host, Vehicle, VehicleModel } from './types';
 
 export const AGREEMENT_PLACEHOLDERS = [
   'company_name',
+  'host_name',
+  'platform_name',
   'booking_reference',
   'renter_name',
   'renter_id_number',
@@ -47,30 +49,41 @@ export async function getCurrentAgreement(bookingId: string): Promise<Agreement 
   return (data as Agreement) ?? null;
 }
 
-type Loaded = { booking: Booking; drivers: BookingDriver[]; model: VehicleModel; vehicle: Vehicle };
+type Loaded = { booking: Booking; drivers: BookingDriver[]; host: Pick<Host, 'legal_name' | 'is_business'>; model: VehicleModel; vehicle: Vehicle };
 
 async function load(bookingId: string): Promise<Loaded | null> {
   const db = createServiceClient();
   const { data: booking } = await db.from('bookings').select('*').eq('id', bookingId).maybeSingle();
   if (!booking) return null;
-  const [drivers, { data: model }, { data: vehicle }] = await Promise.all([
+  const [drivers, { data: model }, { data: vehicle }, { data: host }] = await Promise.all([
     listBookingDrivers(bookingId),
     db.from('vehicle_models').select('*').eq('id', booking.model_id).single(),
     db.from('vehicles').select('*').eq('id', booking.vehicle_id).single(),
+    db.from('hosts').select('legal_name, is_business').eq('id', booking.host_id).single(),
   ]);
-  if (!model || !vehicle) return null;
-  return { booking: booking as Booking, drivers, model: model as VehicleModel, vehicle: vehicle as Vehicle };
+  if (!model || !vehicle || !host) return null;
+  return { booking: booking as Booking, drivers, host, model: model as VehicleModel, vehicle: vehicle as Vehicle };
 }
 
-/** Fingerprint of everything material to the agreement. A change means a fresh signature. */
-function detailsHash({ booking, drivers, vehicle }: Loaded): string {
+/** Fingerprint of everything material to the agreement, the host included. A change means a fresh signature. */
+function detailsHash({ booking, drivers, host, vehicle }: Loaded, withHost = true): string {
   const material = {
+    ...(withHost ? { host: host.legal_name } : {}),
     vehicle: [vehicle.id, vehicle.registration_no],
     period: [booking.starts_at, booking.ends_at],
     money: [booking.days, booking.daily_rate_sen, booking.rental_total_sen, booking.deposit_sen],
     drivers: drivers.map((d) => [d.id, d.full_name, d.id_type, d.id_number, d.licence_number]),
   };
   return createHash('sha256').update(JSON.stringify(material)).digest('hex');
+}
+
+/**
+ * Whether a stored fingerprint still matches the booking. Agreements made before the host's name
+ * was part of the fingerprint stay current while the host is the business, whose name they were
+ * rendered with, so adding the host does not ask every existing renter to sign again.
+ */
+function hashIsCurrent(loaded: Loaded, stored: string): boolean {
+  return stored === detailsHash(loaded) || (loaded.host.is_business && stored === detailsHash(loaded, false));
 }
 
 export type EnsureResult = 'created' | 'unchanged' | 'not_ready' | 'no_template';
@@ -85,12 +98,12 @@ export async function ensureAgreementCurrent(bookingId: string, actor: SessionUs
   const db = createServiceClient();
   const loaded = await load(bookingId);
   if (!loaded) return 'not_ready';
-  const { booking, drivers, model, vehicle } = loaded;
+  const { booking, drivers, host, model, vehicle } = loaded;
   if (booking.status !== 'confirmed' || !driversReady(booking, drivers)) return 'not_ready';
 
   const hash = detailsHash(loaded);
   const current = await getCurrentAgreement(bookingId);
-  if (current?.details_hash === hash) return 'unchanged';
+  if (current && hashIsCurrent(loaded, current.details_hash)) return 'unchanged';
 
   const { data: templates } = await db.from('agreement_templates').select('*').eq('status', 'published');
   const published = (templates ?? []) as AgreementTemplate[];
@@ -101,7 +114,10 @@ export async function ensureAgreementCurrent(bookingId: string, actor: SessionUs
   const settings = await getSettings();
   const primary = drivers.find((d) => d.is_primary) ?? drivers[0];
   const body = renderTemplate(template.body, {
+    // Kept for templates published before the host was named in the agreement.
     company_name: settings.company_name || settings.display_name,
+    host_name: host.legal_name,
+    platform_name: settings.display_name,
     booking_reference: booking.reference,
     renter_name: primary.full_name,
     renter_id_number: primary.id_number,
@@ -114,7 +130,7 @@ export async function ensureAgreementCurrent(bookingId: string, actor: SessionUs
     rental_total: formatRM(booking.rental_total_sen),
     deposit: formatRM(booking.deposit_sen),
     drivers: drivers.map((d) => `${d.full_name} (${d.licence_number})`).join('; '),
-    pickup_area: settings.pickup_area,
+    pickup_area: vehicle.area || settings.pickup_area,
     cancellation_terms: localized(settings, 'cancellation_terms', locale) || '-',
   });
 
@@ -157,7 +173,7 @@ export async function signAgreement(input: {
   const loaded = await load(agreement.booking_id);
   if (!loaded || loaded.booking.renter_id !== input.user.id) return { ok: false, code: 'errFailed' };
   // Details changed while the page was open: do not sign a stale version.
-  if (detailsHash(loaded) !== agreement.details_hash) {
+  if (!hashIsCurrent(loaded, agreement.details_hash)) {
     await ensureAgreementCurrent(agreement.booking_id);
     return { ok: false, code: 'errStale' };
   }

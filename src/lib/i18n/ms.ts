@@ -607,6 +607,13 @@ export const ms = {
     listingRejectedBody: 'Maaf {name}, {car} belum dapat diluluskan. Sebabnya:',
     listingRejectedNext: 'Betulkan butiran, kemudian hantar semula untuk semakan.',
     listingRejectedCta: 'Buka kereta',
+    documentExpiringSubject: '{paper} akan tamat: {car}',
+    documentExpiringBody: 'Hai {name}, {paper} bagi {car} akan tamat pada {date} ({days} hari lagi).',
+    documentExpiringNext: 'Perbaharui dan kemas kini tarikh serta dokumennya sebelum itu. Selepas tarikh tamat, kereta ini tidak boleh ditempah atau diserahkan kepada penyewa.',
+    documentExpiringCta: 'Kemas kini kereta',
+    registrationNo: 'No. pendaftaran',
+    paperRoadTax: 'Cukai jalan',
+    paperInsurance: 'Insurans',
   },
 };
 

@@ -1,8 +1,10 @@
 # Bangi Car Rental
 
-Bilingual (Bahasa Melayu / English) car rental booking site for **bangicarrental.my**: public catalogue and booking, Stripe Checkout in MYR, a renter dashboard ("Tempahan saya") and an owner admin dashboard.
+Bilingual (Bahasa Melayu / English) car rental site for **bangicarrental.my**. It started as one company renting out its own cars and is turning into a community marketplace: approved Bangi residents, called **hosts**, list their own cars, and the company's own car is simply a host that belongs to the business (no account, 0% commission). The site has a public catalogue and booking in MYR, a renter account ("Tempahan saya") with saved drivers, a host area and an owner admin dashboard.
 
-- **Stack:** Next.js 16 (App Router, TypeScript, Tailwind 4), Supabase (Postgres, Auth, private Storage, RLS), Stripe Checkout, Resend, Docker on Coolify.
+**Where this is:** stage 1 of the marketplace (hosts and listings). Hosts can apply, be approved and list cars, and hand cars over. Community cars are shown but cannot be booked until the owner switches on `community_bookings_enabled` (see [Hosts and listings](#hosts-and-listings)). The money side (service fee, host commission, payouts, self-service cancelling) is the next stage; until then the owner pays hosts by bank transfer by hand.
+
+- **Stack:** Next.js 16 (App Router, TypeScript, Tailwind 4), Supabase (Postgres, Auth, private Storage, RLS), Billplz (FPX and cards, primary) with Stripe Checkout as a backup payment provider, Resend, Docker on Coolify.
 - **Time zone:** all rental times are Asia/Kuala_Lumpur. Timestamps are stored with time zone; money is stored as integer sen.
 - **Design reference:** `design/Bangi-Car-Rental.html`. The three vehicle illustrations in `public/vehicles/` come from it.
 
@@ -10,11 +12,13 @@ Bilingual (Bahasa Melayu / English) car rental booking site for **bangicarrental
 
 | Area | Where |
 |---|---|
-| Public site, booking, payment return | `src/app/(site)` |
-| Renter dashboard | `src/app/(site)/bookings` |
-| Admin dashboard | `src/app/admin` |
-| Stripe webhook, scheduler, health, private file links | `src/app/api` |
-| Business rules (pricing, holds, payments, refunds, deposit) | `supabase/migrations/*_functions.sql` |
+| Public site, car pages, booking, payment return | `src/app/(site)` |
+| Renter dashboard and saved drivers | `src/app/(site)/bookings`, `src/app/(site)/account` |
+| Host area: apply, my cars, bookings, calendar, handover | `src/app/host` |
+| Admin dashboard (today, bookings, calendar, hosts, listings, fleet, agreement, settings) | `src/app/admin` |
+| Billplz callback and Stripe webhook, scheduler, health, private file links, host uploads | `src/app/api` |
+| Host and listing rules (postcode check, price limits, review) | `src/lib/host` |
+| Business rules (pricing, holds, payments, refunds, deposit) | `supabase/migrations/*_functions.sql`, `*_vehicle_booking.sql` |
 | Access rules (RLS) and storage buckets | `supabase/migrations/*_rls.sql`, `*_storage.sql` |
 | Copy in both languages | `src/lib/i18n/ms.ts`, `en.ts` |
 
@@ -22,8 +26,28 @@ Key rules, all enforced in the database:
 
 - **One occupancy table** holds checkout holds, paid bookings and admin blocks. An exclusion constraint makes overlapping periods for the same physical car impossible, even under concurrent requests. Periods are half-open, plus the model's turnaround time.
 - **Prices and availability are derived on the server.** A partial 24-hour period rounds up to a full day. The accepted quote is stored on the booking, so later rate changes never alter it.
-- **A booking is only marked paid** by a signature-verified Stripe webhook or by the server asking Stripe directly. Replayed or out-of-order events are harmless. A late payment for a car that is no longer free is recorded, flagged for the admin and never confirmed.
-- **Renters can only read their own records** (RLS). Every write goes through server code. Identity documents, signed agreements and condition photos are in private buckets and are only reachable through 60-second links issued after an ownership check.
+- **A booking is only marked paid** by a signature-verified provider callback (Billplz X Signature, or the Stripe webhook) or by the server asking the provider directly. Replayed or out-of-order events are harmless. A late payment for a car that is no longer free is recorded, flagged for the admin and never confirmed.
+- **A booking is for one specific car.** Price, deposit and the host are read from that car when the quote is made and stored on the booking, so later changes never alter it. The car must be `listed`, its host approved and its road tax and insurance in date.
+- **Renters can only read their own records** (RLS). Every write goes through server code. Identity documents, signed agreements, host papers and condition photos are in private buckets and are only reachable through 60-second links issued after an ownership check.
+- **Hosts never see a renter's identity documents.** A host reads their bookings only through the views `host_bookings` and `host_booking_drivers` (driver name, a verified mark and the last four licence characters).
+- **Renters are checked once per account.** A driver and their documents belong to the renter's account (`/account/drivers`), are approved once by the admin, and are linked to each booking; a later booking with the same approved driver needs no new check. Approval lapses when the licence expires before the rental ends, and documents are deleted after the retention period (Admin > Settings).
+
+## Hosts and listings
+
+1. **Apply** at `/host/apply` (any signed-in user): details, MyKad and bank details, documents and acceptance of the host terms. The home postcode must be in the Bangi list (`host_postcodes` in `app_settings`, default 43000 and 43650).
+2. **The admin decides** in Admin > Hosts: approve, reject or suspend, with a reason. The host is emailed in their own language.
+3. **An approved host lists a car** at `/host/cars/new`: car type, registration number, year (not older than `max_vehicle_age_years`, default 10), photos, grant, road tax and insurance with their expiry dates, daily price and deposit. For a community host the price must be inside the limits set for the car type in Admin > Fleet (the business sets its own). The host sends it for review.
+4. **The admin approves the car** in Admin > Listings. Only a `listed` car of an approved host is shown to the public and can be booked. A host can pause a car; changing what a listed or paused car is (or its papers) sends it back for review. The admin can suspend a car or a host at any time.
+5. **Handover.** The host (or the admin) records odometer, fuel and at least 4 condition photos at pickup and return, or records that the car could not be handed over. A car whose road tax or insurance has expired cannot be handed over and cannot be quoted.
+6. **Expiry reminders.** The scheduled task emails the host 30 days before a car's road tax or insurance runs out (once per car, paper and date; the business's reminders go to the admin alert address) and emails the admin when a listed car's paper has expired. The car stays listed but is refused for new bookings and pickups until the date is updated.
+
+The business's own car is a host row with `is_business = true`. It is added and edited by the admin in Admin > Listings ("Car for the business") and does not wait for the community switch.
+
+**`community_bookings_enabled` (Admin > Settings):** while off (the default), community cars are shown as "opening soon" and the database refuses to book them (`COMMUNITY_CLOSED`); the business's cars are always bookable. Leave it off until the money stage ships.
+
+**Routes:** `/host` (my cars), `/host/apply`, `/host/cars/new`, `/host/cars/[id]`, `/host/bookings`, `/host/bookings/[id]`, `/host/calendar`, `/host/settings`; uploads at `/api/host/documents`, `/api/host/vehicle-photos` and `/api/handover-photos`. The host area is `noindex`; every page checks that the signed-in user is an approved host and sees only their own rows (RLS).
+
+**Admin pages:** Today shows host applications and listings waiting, and upcoming bookings on cars that are paused, suspended, have expired papers or whose host is suspended (and bookings where the host could not hand the car over). Bookings and Calendar can be filtered by host. Fleet manages car types and their price limits; Listings manages every car; Agreement manages the templates.
 
 ## Local setup
 
@@ -46,9 +70,9 @@ For local development set `APP_URL=http://localhost:3000` and, if you have no Re
    supabase link --project-ref <project-ref>
    pnpm db:push
    ```
-   The migrations create the schema, functions, RLS policies, storage buckets and starting data: three models (Serena bookable, Vellfire and Alphard as previews), one Serena unit and draft agreement templates. They create no customers, bookings or admin accounts.
-3. **Authentication > Sign In / Providers > Email:** keep email enabled, set the OTP length to **6** and turn off "Confirm email" double opt-in prompts if shown. No password sign-in is used.
-4. **Authentication > Emails > Templates:** paste each file in `supabase/templates/` into the template named in its first lines, with the subject given there (Confirm sign up, Magic link or OTP, Invite user, Change email address, Reset password, Reauthentication). Each shows the 6-digit code (`{{ .Token }}`) first, with a link to `/auth/confirm` as a fallback. The security notifications can stay off: the site uses no passwords or phone numbers.
+   The migrations create the schema, functions, RLS policies, storage buckets and starting data: three car types (Serena bookable, Vellfire and Alphard as previews), the business host with one Serena listed under it, and draft agreement templates. They create no customers, bookings or admin accounts.
+3. **Authentication > Sign In / Providers > Email:** keep email enabled, set the OTP length to **6** and turn off "Confirm email" double opt-in prompts if shown. Signing in is by a 6-digit code; a password is an optional extra (see below).
+4. **Authentication > Emails > Templates:** paste each file in `supabase/templates/` into the template named in its first lines, with the subject given there (Confirm sign up, Magic link or OTP, Invite user, Change email address, Reset password, Reauthentication). Each shows the 6-digit code (`{{ .Token }}`) first, with a link to `/auth/confirm` as a fallback. The security notifications can stay off.
 5. **Authentication > Emails > SMTP Settings:** add Resend as custom SMTP (host `smtp.resend.com`, port `465`, user `resend`, password = Resend API key, sender on your verified domain). The built-in Supabase mailer is rate-limited and only delivers to project members, so real renters cannot sign in until this is done.
 6. **Authentication > URL Configuration:** Site URL `https://bangicarrental.my`; add redirect URLs `https://bangicarrental.my/**` and `http://localhost:3000/**`.
 7. Copy the project URL, the anon/publishable key and the service-role key into the environment variables.
@@ -57,11 +81,28 @@ For local development set `APP_URL=http://localhost:3000` and, if you have no Re
 
 New tables added later get no API access by default only if you keep the pattern in `*_rls.sql`: enable RLS, revoke from `anon`/`authenticated`, grant `select` where needed.
 
+**Migrations added for the marketplace** (all in `supabase/migrations`, run in file order):
+
+| File | What it does |
+|---|---|
+| `20261203000100_remove_manual_bookings` | Removes bookings added by hand (`create_manual_booking`). Old manual records still load. |
+| `20261203000200_hosts` | `hosts` and `host_documents`, host settings (`community_bookings_enabled`, `host_postcodes`, host terms, maximum car age), the `host-documents` bucket, and the business host. |
+| `20261203000300_listings` | Listing columns on `vehicles` (host, status, area, address, pickup instructions, road tax and insurance dates), `vehicle_photos`, `bookings.host_id`, the `public_vehicles` and `host_bookings` views, price limits on car types. The existing Serena is listed under the business. |
+| `20261203000400_vehicle_booking` | `quote_vehicle`, `vehicle_is_available` and `create_vehicle_hold` book one specific car (it must be listed, its host approved and its papers in date), and `record_payment_success` tells the host. |
+| `20261203000500_drop_model_booking` | Drops the per-car-type booking functions and extends `public_vehicles`. |
+| `20261203000600_account_drivers` | Drivers and their documents move to the renter's account, linked to bookings through `booking_drivers`; `host_booking_drivers` view; new access rules and payment-success logic. Existing approved drivers show as approved on their owner's account. |
+| `20261203000700_handover_steps` | Odometer, fuel, photos and "could not hand over" for hosts. |
+| `20261203000800_agreement_host_drafts` | Adds one new **draft** agreement per language that names the host (see below). Publishes nothing and changes no existing template. |
+
+`app_settings.rates_confirmed` and `deposit_confirmed` stay in the database but nothing reads them any more (the launch checklist uses price limits per car type instead).
+
+**Deploy order matters for the 20261203 migrations.** Unlike earlier releases, they remove functions (`create_manual_booking`, `create_booking_hold`, `model_is_available`, `quote_rental`) and replace access rules (the driver, document and decision policies, and the `public_vehicles` view) that the previous image still uses. Between `pnpm db:push` and the new image going live, booking, driver and admin pages of the old image fail. Run `pnpm db:push` and deploy the new image straight after, outside busy hours, and take a database backup first (Supabase > Database > Backups).
+
 **Password sign-in (optional):** in Authentication > Sign In / Providers > Email, set the minimum password length to **8** and password requirements to "Lowercase, uppercase letters, digits and symbols". Keep "Confirm email" on. The site applies the same rules itself, and only accepts passwords set on its Account page after the email has been verified.
 
 ## First admin
 
-There is no default or shared admin password. Sign-in is always a one-time 6-digit code sent by email; the admin role is a flag in the database that only the service role can set.
+There is no default or shared admin password. Sign-in is a one-time 6-digit code sent by email (or the optional password above); the admin role is a flag in the database that only the service role can set.
 
 ```bash
 pnpm admin:grant owner@yourdomain.com     # run once, from a trusted machine with .env.local filled in
@@ -82,16 +123,22 @@ where id = (select id from auth.users where email = 'owner@yourdomain.com');
 |---|---|---|
 | `pnpm typecheck` | TypeScript | nothing |
 | `pnpm lint` | ESLint | nothing |
-| `pnpm test` | Unit tests, plus the real migration files run in an embedded Postgres: overlap prevention, preview models rejected, abandoned checkout release, duplicate payment events, late payments, refunds, deposit ledger, RLS for two renters | nothing |
+| `pnpm test` | Unit tests, plus the real migration files run in an embedded Postgres: overlap prevention, abandoned checkout release, duplicate payment events, late payments, refunds, deposit ledger, host and listing rules, per-account drivers, the agreement drafts, RLS for renters and hosts | nothing |
 | `RUN_SUPABASE_TESTS=1 pnpm test:integration` | The same rules on the real project over separate connections: concurrent customers, real Auth sessions, private Storage | `.env.local` with Supabase keys |
-| `pnpm test:e2e` | Browser tests at phone and desktop widths in both languages | running app + Supabase (+ `pnpm exec playwright install chromium` once) |
+| `pnpm test:e2e` | Browser tests at phone and desktop widths in both languages, including the host journey (`tests/e2e/host.spec.ts`) | running app + Supabase (+ `pnpm exec playwright install chromium` once) |
 | `pnpm build` | Production build | nothing |
 
 The browser tests include the full renter and admin journey (`tests/e2e/journey.spec.ts`). Point them at a deployed site with `E2E_BASE_URL=https://bangicarrental.my pnpm test:e2e`; that is more reliable than the dev server, which reloads pages while compiling. A real Stripe test-mode payment is opt-in: `RUN_STRIPE_CHECKOUT=1 pnpm exec playwright test tests/e2e/checkout.spec.ts --project=desktop`.
 
 Tests only create `*@example.test` records. Remove them with `pnpm cleanup:test-data` (dry run) then `--confirm`.
 
-## Stripe test mode
+## Payments
+
+**Billplz (primary).** Create a collection, enable **X Signature**, and set `BILLPLZ_API_KEY`, `BILLPLZ_COLLECTION_ID` and `BILLPLZ_X_SIGNATURE_KEY`. `BILLPLZ_SANDBOX=true` (the default) uses the sandbox account; use `false` only with production keys. Bills call back to `https://bangicarrental.my/api/billplz/callback`. Billplz refunds are made by hand. The primary provider is chosen in Admin > Settings; the other is used only if the primary cannot create a payment, and never across test and live modes.
+
+**Stripe (backup).** Set the Stripe keys below to enable it.
+
+### Stripe test mode
 
 1. In the Bangi Stripe account (Malaysia, MYR), switch to **Test mode** and copy the secret key (`sk_test_...`) into `STRIPE_SECRET_KEY`.
 2. **Developers > Webhooks > Add endpoint:** `https://bangicarrental.my/api/stripe/webhook`, events:
@@ -118,38 +165,48 @@ The image is a multi-stage build of the Next.js standalone output (`Dockerfile`)
 | Domains | `https://bangicarrental.my,https://www.bangicarrental.my` (the app redirects `www` to the bare domain) |
 | Health check | `GET /api/health`, host `127.0.0.1` (not `localhost`, which resolves to IPv6 inside the container), port 3000, expect 200 |
 
-**Scheduled task** (Coolify > Application > Scheduled Tasks): name `tick`, frequency `* * * * *`, command `node cron-tick.mjs`. It runs inside the app container and calls `/api/cron/tick` with `Authorization: Bearer $CRON_SECRET`. Each run releases expired checkout holds (after closing and re-checking the Stripe session), retries queued emails and, once an hour, applies document retention. Runs are idempotent and safe across restarts and deployments.
+**Scheduled task** (Coolify > Application > Scheduled Tasks): name `tick`, frequency `* * * * *`, command `node cron-tick.mjs`. It runs inside the app container and calls `/api/cron/tick` with `Authorization: Bearer $CRON_SECRET`. Each run releases expired checkout holds (after closing and re-checking the payment with the provider), queues the road tax and insurance expiry emails for hosts and the admin, retries queued emails and, once an hour, applies document retention. Runs are idempotent and safe across restarts and deployments.
 
 **DNS (Cloudflare):** `A bangicarrental.my -> <server IP>` and `CNAME www -> bangicarrental.my`, both proxied, SSL mode Full (strict).
 
 **Deploying a change, in this order**
 
-1. Apply new database migrations first (`pnpm db:push`). Migrations must stay backward compatible with the image that is currently running: add columns and tables first, remove things only in a later release.
+1. Apply new database migrations (`pnpm db:push`). Normally migrations stay backward compatible with the image that is running, so this comes first. **The 20261203 marketplace migrations are the exception** (see Supabase above): deploy the new image immediately after.
 2. Push to `main` and deploy in Coolify.
 3. Post-deployment checks:
    - `https://bangicarrental.my/api/health` returns 200, and `/api/health?deep=1` returns `"database":"ok"`.
    - The homepage loads in BM and switches to English.
    - `/sign-in` sends a code to your email and lands on `/admin`.
    - Admin > Today shows no failed emails; the scheduled task's last run succeeded.
-   - Stripe > Webhooks shows successful deliveries.
+   - Billplz > Bills (or Stripe > Webhooks) shows the callbacks arriving.
+   - `/host/apply` opens for a signed-in user, and `/` shows the business's car as bookable.
 
-**Rollback:** in Coolify open the application > Deployments (or Rollback) and redeploy the previous image. Because migrations are additive, the previous image keeps working against the newer schema. Do not roll the database back unless a migration itself is the fault.
+**Rollback:** in Coolify open the application > Deployments (or Rollback) and redeploy the previous image. For releases whose migrations are additive the previous image keeps working against the newer schema, and the database should not be rolled back unless a migration itself is the fault. **That does not hold across the 20261203 migrations:** an image from before the marketplace no longer works against them. If the marketplace release has to be undone, fix forward with a new migration or restore the backup taken before `pnpm db:push`.
 
 ## Launch settings
 
 Admin > Today shows a checklist until every item is done. Live payments cannot be enabled before then.
 
 - Company name and contact phone (Settings)
-- Pickup instructions in BM and English (Settings): shown to a renter only once they are ready for pickup
+- Pickup instructions in BM and English on each of the business's listed cars (Listings): shown to a renter only once they are ready for pickup
 - Cancellation terms in BM and English (Settings): shown before payment and copied into the agreement
-- Real rental rate and deposit confirmed (Fleet). The seeded RM350/day and RM500 deposit are development values.
-- Registration number for every bookable car (Fleet): used in the private agreement, never shown publicly
+- Price limits (lowest and highest daily price) for every car type that is shown, Preview or Bookable (Fleet)
+- Registration number for every listed car of the business (Listings): used in the private agreement, never shown publicly
+- Host terms in BM and English (Settings)
 - Agreement reviewed and published in BM and English (Agreement). The seeded text is a starter draft, not legal advice.
-- Sender email and Resend key; Stripe keys and webhook secret
-- Before the first real customer: `pnpm cleanup:test-data --all --confirm=WIPE-ALL-BOOKINGS`, swap `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET` to the live values, then switch on "Enable live payments".
+- Sender email and Resend key; payment provider keys (Billplz, or Stripe with its webhook secret)
+- Before the first real customer: `pnpm cleanup:test-data --all --confirm=WIPE-ALL-BOOKINGS`, swap the payment keys to the live values, then switch on "Enable live payments".
 
-Other settings: operating hours, minimum notice (lead time), verification deadline, checkout hold length, maximum rental length, document retention period, email identity.
+Other settings: operating hours, minimum notice (lead time), verification deadline, checkout hold length, maximum rental length, document retention period, email identity, the Bangi postcode list, the maximum car age.
 
-## Adding the Vellfire or Alphard later
+### The owner's to-do list after deploying the marketplace release
 
-No code change is needed: Admin > Fleet > add a physical unit to the model, set its rate and deposit, then change its status from Preview to Bookable.
+1. **Host terms.** Admin > Settings: write the host terms in BM and English (raise the version number whenever they change).
+2. **Price limits.** Admin > Fleet: for each car type set the lowest and highest daily price (and the highest deposit) a host may use.
+3. **The business's Serena.** Admin > Listings > the Serena: enter the road tax and insurance expiry dates and upload both papers, and check the registration number and pickup instructions. Until the dates are entered no expiry reminder is sent for it.
+4. **Agreement.** Admin > Agreement: the migration added a new **draft** in each language (the highest version number). It names the host (`{{host_name}}`) as the Owner, says the platform (`{{platform_name}}`) is only the service the booking was made through, and rewords the documents clause to "used to manage your rentals on this platform", with documents reused for later rentals until deleted under the retention rule. Review it (ideally with a lawyer) and publish it in **both** languages. Until you do, renters keep signing the published older text, which still names the company. Publishing does not change agreements already signed.
+5. Keep `community_bookings_enabled` **off** until the money stage ships.
+
+## Adding another car type or car
+
+No code change is needed. Admin > Fleet adds a car type (name, seats, price limits, image) and sets it to Preview or Bookable. Cars are added in Admin > Listings ("Car for the business") or by a host at `/host/cars/new`; each car sets its own price and deposit inside the limits of its type.

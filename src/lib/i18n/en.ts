@@ -605,5 +605,12 @@ export const en: Dict = {
     listingRejectedBody: 'Sorry {name}, {car} could not be approved. The reason:',
     listingRejectedNext: 'Correct the details, then send it again for review.',
     listingRejectedCta: 'Open the car',
+    documentExpiringSubject: '{paper} expires soon: {car}',
+    documentExpiringBody: 'Hi {name}, the {paper} for {car} expires on {date} ({days} days from now).',
+    documentExpiringNext: 'Renew it and update the date and the document before then. After it expires, this car cannot be booked or handed over to a renter.',
+    documentExpiringCta: 'Update the car',
+    registrationNo: 'Registration no.',
+    paperRoadTax: 'Road tax',
+    paperInsurance: 'Insurance',
   },
 };

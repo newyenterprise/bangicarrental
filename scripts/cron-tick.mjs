@@ -3,7 +3,7 @@
 //   node cron-tick.mjs
 //
 // It calls the app's own maintenance endpoint (hold expiry and payment
-// reconciliation, email outbox retries, document retention) and authenticates
+// reconciliation, host document expiry emails, email outbox retries, document retention) and authenticates
 // with CRON_SECRET, which the container already has as an environment variable.
 const secret = process.env.CRON_SECRET;
 if (!secret) {

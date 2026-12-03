@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { PDFDocument } from 'pdf-lib';
 import { computeBookingState, driverDetailsComplete, missingDocuments } from '@/lib/booking-state';
+import { renderTemplate } from '@/lib/agreements';
 import { driverEditable, licenceCovers } from '@/lib/drivers';
 import { BOOKINGLESS_TEMPLATES, renderEmail, type EmailTemplate } from '@/lib/email/templates';
+import { daysUntil, remindablePapers, EXPIRY_REMINDER_DAYS } from '@/lib/host/expiry';
 import { fmt } from '@/lib/i18n/config';
 import { en } from '@/lib/i18n/en';
 import { ms } from '@/lib/i18n/ms';
@@ -410,5 +412,50 @@ describe('uploads and PDF', () => {
     const pdf = await PDFDocument.load(bytes);
     expect(pdf.getPageCount()).toBeGreaterThan(1);
     expect(new TextDecoder().decode(bytes.slice(0, 5))).toBe('%PDF-');
+  });
+});
+
+describe('agreement text', () => {
+  it('fills the host name into the agreement', () => {
+    expect(renderTemplate('Antara {{host_name}} dan {{renter_name}} melalui {{platform_name}}', { host_name: 'Aina Binti Ali', renter_name: 'Tan', platform_name: 'Bangi Car Rental' }))
+      .toBe('Antara Aina Binti Ali dan Tan melalui Bangi Car Rental');
+  });
+});
+
+describe('document expiry', () => {
+  it('counts days to an expiry date in Kuala Lumpur time', () => {
+    expect(daysUntil('2027-01-02', new Date('2026-12-03T01:00:00Z'))).toBe(30);
+    expect(daysUntil('2026-12-03', new Date('2026-12-03T17:00:00Z'))).toBe(-1);
+    expect(daysUntil('2026-12-03', new Date('2026-12-03T15:30:00Z'))).toBe(0);
+  });
+
+  const today = new Date('2026-12-03T01:00:00Z');
+  it('reminds from 30 days before up to the expiry day, and not before or after', () => {
+    expect(EXPIRY_REMINDER_DAYS).toBe(30);
+    const papers = (road: string | null, insurance: string | null) => remindablePapers({ road_tax_expiry: road, insurance_expiry: insurance }, today);
+    expect(papers('2027-01-02', null)).toEqual([{ kind: 'road_tax', expiry: '2027-01-02', days: 30 }]);
+    expect(papers('2027-01-03', null)).toEqual([]);
+    expect(papers('2026-12-03', null)).toEqual([{ kind: 'road_tax', expiry: '2026-12-03', days: 0 }]);
+    expect(papers('2026-12-02', null)).toEqual([]);
+    expect(papers(null, '2026-12-20')).toEqual([{ kind: 'insurance', expiry: '2026-12-20', days: 17 }]);
+    expect(papers('2026-12-10', '2026-12-20').map((p) => p.kind)).toEqual(['road_tax', 'insurance']);
+    expect(papers(null, null)).toEqual([]);
+  });
+
+  it.each(['ms', 'en'] as const)('renders the expiry emails in %s without a booking', (locale) => {
+    const data = { name: 'Aina', car: 'Perodua Myvi · WXY 1234', registration_no: 'WXY 1234', paper: 'insurance', expiry: '2027-01-02', days: 30, vehicle_id: 'v1' };
+    const args = { booking: null, modelName: '', settings, locale, data, appUrl: 'https://x.test' };
+    const links = { host_document_expiring: 'https://x.test/host/cars/v1', admin_listing_expired: 'https://x.test/admin/listings/v1' } as const;
+    for (const [template, link] of Object.entries(links) as [EmailTemplate, string][]) {
+      expect(BOOKINGLESS_TEMPLATES.has(template), template).toBe(true);
+      const email = renderEmail(template, args);
+      expect(email.html, template).toContain(link);
+      expect(email.html + email.text, template).toContain('WXY 1234');
+      expect(email.html + email.text, template).not.toMatch(/\{\w+\}|undefined|BCR-/);
+    }
+    const host = renderEmail('host_document_expiring', args);
+    expect(host.subject).toContain('WXY 1234');
+    expect(host.text).toContain(locale === 'en' ? 'Insurance' : 'Insurans');
+    expect(host.text).toMatch(/2027/);
   });
 });
