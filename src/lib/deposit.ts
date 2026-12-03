@@ -7,6 +7,13 @@ import type { Booking, DepositTransaction, Refund } from './types';
 
 /** Bookings released per scheduled run; the rest wait for the next minute. */
 const RELEASE_BATCH = 20;
+/** Why the scheduled task held a deposit whose refund cannot succeed by retrying. Shown to the admin only. */
+export const RELEASE_FAILED_REASON = 'Bayaran balik automatik gagal / Automatic refund failed';
+/**
+ * Refusals that the same request would meet again: the database turned the refund down, or the refund itself
+ * failed (its row is 'failed'). A read or settle error, or an error with no code, may pass on the next run.
+ */
+const PERMANENT_FAILURES = new Set(['PROVIDER_FAILED', 'EXCEEDS_PAID', 'NOT_ONLINE_DEPOSIT', 'NO_PAYMENT', 'NOT_FOUND', 'NOT_SETTLED', 'INVALID_AMOUNT', 'INVALID_PURPOSE', 'REASON_REQUIRED']);
 /** The refund's reason, which the renter sees in the refund email. */
 const RELEASE_REASON = 'Baki deposit dipulangkan selepas kereta dipulangkan / What is left of the deposit, returned after the car came back';
 
@@ -53,31 +60,54 @@ export async function scheduleDepositRelease(bookingId: string, problem: boolean
 
 /**
  * How releasing a deposit ended: refunded to the card, waiting in the refund queue for the admin's bank
- * transfer, already started earlier (the same idempotency key), or nothing left to return.
+ * transfer, already started earlier (the same idempotency key), nothing left to return, skipped because the
+ * deposit is held back (scheduled task only), or failed; a permanent failure will not pass by retrying.
  */
-export type ReleaseOutcome = { kind: 'card' | 'transfer' | 'already' | 'nothing_left'; amountSen: number } | { kind: 'failed'; code: string };
+export type ReleaseOutcome =
+  | { kind: 'card' | 'transfer' | 'already' | 'nothing_left'; amountSen: number }
+  | { kind: 'held' }
+  | { kind: 'failed'; code: string; permanent: boolean };
 
-type ReleaseBooking = Pick<Booking, 'id' | 'rental_total_sen' | 'service_fee_sen' | 'deposit_sen' | 'deposit_online' | 'deposit_status'>;
+/** A refund as releaseDeposit reads it (the shared Refund type leaves the key out). */
+type RefundRow = Pick<Refund, 'purpose' | 'amount_sen' | 'status'> & { idempotency_key: string | null };
+
+type ReleaseBooking = Pick<Booking, 'id' | 'rental_total_sen' | 'service_fee_sen' | 'deposit_sen' | 'deposit_online' | 'deposit_status' | 'deposit_hold'>;
+
+const failed = (code: string): ReleaseOutcome => ({ kind: 'failed', code, permanent: PERMANENT_FAILURES.has(code) });
+
+/**
+ * The release's idempotency key: deposit-release:{bookingId} for the first attempt, then
+ * deposit-release:{bookingId}:{k} after k release refunds of this booking failed, so a new attempt after a
+ * failure is a new refund, while two attempts between failures share one key and never refund twice.
+ */
+export function releaseKey(bookingId: string, refunds: Pick<RefundRow, 'idempotency_key' | 'status'>[]): string {
+  const base = `deposit-release:${bookingId}`;
+  const failures = refunds.filter((r) => r.status === 'failed' && (r.idempotency_key === base || !!r.idempotency_key?.startsWith(`${base}:`))).length;
+  return failures > 0 ? `${base}:${failures}` : base;
+}
 
 /**
  * Returns what is left of one booking's online deposit (refundable().deposit) through issueRefund, with the key
- * deposit-release:{bookingId}, so a retry or a second caller never refunds twice. When nothing is left and no
- * deposit refund is pending, the deposit is settled. On success the release time is cleared; on failure it is
- * kept, so the scheduled task tries again. Shared by the scheduled task and the admin's "return now".
+ * from releaseKey(). When nothing is left and no deposit refund is pending, the deposit is settled. On success the
+ * release time is cleared; on failure it is kept. The scheduled task (no actor) leaves a deposit held back since it
+ * listed it alone; the admin's "return now" clears the hold before calling this.
  */
 export async function releaseDeposit(bookingId: string, actor: SessionUser | null): Promise<ReleaseOutcome> {
   const db = createServiceClient();
   const [bookingRead, refundsRead, depositsRead] = await Promise.all([
-    db.from('bookings').select('id, rental_total_sen, service_fee_sen, deposit_sen, deposit_online, deposit_status').eq('id', bookingId).maybeSingle(),
-    db.from('refunds').select('purpose, amount_sen, status').eq('booking_id', bookingId),
+    db.from('bookings').select('id, rental_total_sen, service_fee_sen, deposit_sen, deposit_online, deposit_status, deposit_hold').eq('id', bookingId).maybeSingle(),
+    db.from('refunds').select('purpose, amount_sen, status, idempotency_key').eq('booking_id', bookingId),
     db.from('deposit_transactions').select('kind, amount_sen, idempotency_key').eq('booking_id', bookingId),
   ]);
-  if (bookingRead.error || refundsRead.error || depositsRead.error) return { kind: 'failed', code: 'READ_FAILED' };
+  if (bookingRead.error || refundsRead.error || depositsRead.error) return failed('READ_FAILED');
   const booking = bookingRead.data as ReleaseBooking | null;
-  if (!booking) return { kind: 'failed', code: 'NOT_FOUND' };
-  if (!booking.deposit_online) return { kind: 'failed', code: 'NOT_ONLINE_DEPOSIT' };
+  if (!booking) return failed('NOT_FOUND');
+  if (!booking.deposit_online) return failed('NOT_ONLINE_DEPOSIT');
+  // Held back after the scheduled task listed it: the timer stays, for the admin's release.
+  if (!actor && booking.deposit_hold) return { kind: 'held' };
+  const refunds = (refundsRead.data ?? []) as RefundRow[];
 
-  const done = async (outcome: Exclude<ReleaseOutcome, { kind: 'failed' }>): Promise<ReleaseOutcome> => {
+  const done = async (outcome: Extract<ReleaseOutcome, { amountSen: number }>): Promise<ReleaseOutcome> => {
     const { error } = await db.from('bookings').update({ deposit_release_at: null }).eq('id', bookingId);
     // Harmless if it stays: the next run finds nothing left, or the refund already made under the same key.
     if (error) console.error('[deposit] release time not cleared', bookingId, error.code);
@@ -88,29 +118,45 @@ export async function releaseDeposit(bookingId: string, actor: SessionUser | nul
   if (booking.deposit_status !== 'collected') return done({ kind: 'nothing_left', amountSen: 0 });
   const left = refundable(
     booking,
-    (refundsRead.data ?? []) as Pick<Refund, 'purpose' | 'amount_sen' | 'status'>[],
+    refunds,
     (depositsRead.data ?? []) as Pick<DepositTransaction, 'kind' | 'amount_sen' | 'idempotency_key'>[],
   ).deposit;
 
   if (left <= 0) {
     // Deductions or refunds already cover the deposit; settle it unless a refund of it is still pending.
     const { data: settled, error } = await db.rpc('settle_used_deposit', { p_booking_id: bookingId, p_actor: actor?.id ?? null });
-    if (error) return { kind: 'failed', code: 'SETTLE_FAILED' };
-    if (settled === 'left') return { kind: 'failed', code: 'NOT_SETTLED' };
+    if (error) return failed('SETTLE_FAILED');
+    if (settled === 'left') return failed('NOT_SETTLED');
     return done({ kind: 'nothing_left', amountSen: 0 });
   }
 
-  const result = await issueRefund({ bookingId, purpose: 'deposit', amountSen: left, reason: RELEASE_REASON, idempotencyKey: `deposit-release:${bookingId}`, actor });
-  if (!result.ok) return { kind: 'failed', code: result.code };
-  if (result.status === 'failed') return { kind: 'failed', code: 'PROVIDER_FAILED' };
+  const result = await issueRefund({ bookingId, purpose: 'deposit', amountSen: left, reason: RELEASE_REASON, idempotencyKey: releaseKey(bookingId, refunds), actor });
+  if (!result.ok) return failed(result.code);
+  // A failed refund row, new or returned again for its key: the same request cannot succeed.
+  if (result.status === 'failed') return failed('PROVIDER_FAILED');
   if (result.duplicate) return done({ kind: 'already', amountSen: left });
   return done({ kind: result.byTransfer ? 'transfer' : 'card', amountSen: left });
 }
 
 /**
+ * Takes a deposit whose release failed for good out of the scheduled task's queue: it is held back with a
+ * system reason for the admin, who can return it with "return now" (a new attempt under a new key) or the Refund form.
+ */
+async function holdAfterFailure(bookingId: string, code: string): Promise<void> {
+  const { error } = await createServiceClient()
+    .from('bookings')
+    .update({ deposit_hold: true, deposit_hold_reason: RELEASE_FAILED_REASON, updated_at: new Date().toISOString() })
+    .eq('id', bookingId)
+    .eq('deposit_status', 'collected');
+  if (error) console.error('[deposit] failed release not held', bookingId, error.code);
+  await audit({ action: 'deposit.release_failed', bookingId, entityType: 'booking', entityId: bookingId, metadata: { code } });
+}
+
+/**
  * The scheduled task: returns every online deposit that is held, not held back, and due. One booking's failure
- * is logged and does not stop the others; its release time stays, so the next run tries again. Returns how many
- * bookings were dealt with.
+ * is logged and does not stop the others. A failure that retrying cannot fix holds the deposit back for the admin,
+ * so failed bookings never fill the batch; after any other failure the release time stays, so the next run tries
+ * again. Returns how many bookings were dealt with.
  */
 export async function releaseDueDeposits(): Promise<number> {
   const { data: due, error } = await createServiceClient()
@@ -127,8 +173,10 @@ export async function releaseDueDeposits(): Promise<number> {
   for (const { id } of (due ?? []) as { id: string }[]) {
     try {
       const outcome = await releaseDeposit(id, null);
-      if (outcome.kind === 'failed') console.error('[deposit] release failed', id, outcome.code);
-      else released++;
+      if (outcome.kind === 'failed') {
+        console.error('[deposit] release failed', id, outcome.code);
+        if (outcome.permanent) await holdAfterFailure(id, outcome.code);
+      } else if (outcome.kind !== 'held') released++;
     } catch (err) {
       console.error('[deposit] release failed', id, err instanceof Error ? err.message : 'error');
     }

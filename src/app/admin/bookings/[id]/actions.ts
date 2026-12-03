@@ -256,6 +256,9 @@ export async function releaseDepositAction(_prev: FormState, form: FormData): Pr
       return { warn: ['Pemulangan deposit ini sudah dimulakan. Tiada bayaran balik kedua dibuat.', 'Returning this deposit was already started. No second refund was made.'] };
     case 'nothing_left':
       return { ok: ['Tiada baki deposit untuk dipulangkan.', 'Nothing is left of the deposit to return.'] };
+    case 'held':
+      // Only the scheduled task gets this; the hold was cleared above.
+      return { warn: ['Deposit ini ditahan.', 'This deposit is held back.'] };
     case 'failed':
       return {
         error: [
