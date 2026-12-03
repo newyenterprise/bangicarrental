@@ -48,7 +48,8 @@ create policy "change own bank details" on public.renter_bank_details
 -- ---------------------------------------------------------------------------
 -- Admin: reserve a refund of one part of the payment. Counting refunds that
 -- have not failed, the rental is capped at rental_total_sen, the service fee
--- at service_fee_sen and the deposit at deposit_sen less its deductions; all
+-- at service_fee_sen and the deposit at deposit_sen less its deductions and
+-- any deposit returned by hand (not by a refund); all
 -- of them together never exceed what was received. The booking row lock plus
 -- the unique idempotency key stop double clicks and concurrent requests
 -- over-refunding. Same result as request_refund, which stays unused.
@@ -119,8 +120,12 @@ begin
   elsif p_purpose = 'service_fee' then
     v_cap := v_booking.service_fee_sen;
   else
+    -- Deductions, and deposit returned by hand: a 'returned' row a refund made is counted as that refund.
     select coalesce(sum(amount_sen), 0) into v_deducted
-      from public.deposit_transactions where booking_id = p_booking_id and kind = 'deduction';
+      from public.deposit_transactions
+      where booking_id = p_booking_id
+        and (kind = 'deduction'
+             or (kind = 'returned' and coalesce(idempotency_key, '') not like 'deposit-refund:%'));
     v_cap := v_booking.deposit_sen - v_deducted;
   end if;
 

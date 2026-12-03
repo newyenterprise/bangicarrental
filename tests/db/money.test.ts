@@ -307,6 +307,14 @@ describe('refund purposes', () => {
     expect(await one('select deposit_status from bookings where id = $1', [b])).toEqual({ deposit_status: 'settled' });
   });
 
+  it('caps a deposit refund at what is left after deposit returned by hand', async () => {
+    const b = (await hold(listedCar, at(34), at(35), 'handreturn@example.test')).booking_id; // deposit 20000 online
+    expect(await payByBillplz(b)).toBe('paid');
+    await db.query("select public.record_deposit_transaction($1, 'returned', 5000, 'cash', null, 'hand-return-1', $2)", [b, admin]);
+    await expect(refund(b, 'deposit', 15001)).rejects.toThrow(/EXCEEDS_PAID/);
+    expect(await refund(b, 'deposit', 15000)).toMatchObject({ duplicate: false, status: 'pending' });
+  });
+
   it('never refunds more than was received, and a full refund of it marks the payment refunded', async () => {
     // Paid less than the total: the booking needs attention and only what came in can go back.
     const b = (await hold(listedCar, at(30), at(31), 'short@example.test')).booking_id; // rental 12000, fee 600

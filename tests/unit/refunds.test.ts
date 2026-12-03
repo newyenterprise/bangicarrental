@@ -23,15 +23,25 @@ vi.mock('stripe', () => {
 
 process.env.STRIPE_SECRET_KEY = 'sk_test_unit';
 const { issueRefund, refundable } = await import('@/lib/refunds');
+const { handleStripeEvent } = await import('@/lib/payments');
 
 describe('refundable', () => {
   const booking = { rental_total_sen: 24000, service_fee_sen: 1200, deposit_sen: 20000, deposit_online: true };
   const refund = (purpose: Refund['purpose'], amount_sen: number, status: Refund['status']) => ({ purpose, amount_sen, status });
-  const deposit = (kind: DepositTransaction['kind'], amount_sen: number) => ({ kind, amount_sen });
+  const deposit = (kind: DepositTransaction['kind'], amount_sen: number, idempotency_key: string | null = null) => ({ kind, amount_sen, idempotency_key });
 
   it('counts a succeeded rental refund, a pending deposit refund and a deduction against their own parts', () => {
     const left = refundable(booking, [refund('rental', 10000, 'succeeded'), refund('deposit', 5000, 'pending')], [deposit('collected', 20000), deposit('deduction', 3000)]);
     expect(left).toEqual({ rental: 14000, serviceFee: 1200, deposit: 12000 });
+  });
+
+  it('counts deposit returned by hand, but not deposit already returned by a refund', () => {
+    const deposits = [deposit('collected', 20000, 'deposit-online:b1'), deposit('returned', 5000, 'hand-return-1')];
+    expect(refundable(booking, [], deposits).deposit).toBe(15000);
+    // A row a refund made is that refund, counted once.
+    const byRefund = [...deposits, deposit('returned', 4000, 'deposit-refund:r1')];
+    expect(refundable(booking, [refund('deposit', 4000, 'succeeded')], byRefund).deposit).toBe(11000);
+    expect(refundable(booking, [], [deposit('returned', 3000, null)]).deposit).toBe(17000);
   });
 
   it('ignores a failed refund', () => {
@@ -112,5 +122,28 @@ describe('issueRefund', () => {
     calls = setup({ provider: 'stripe', renterId: 'u1', hasBankDetails: false });
     expect(await issueRefund({ ...input, purpose: 'deposit', idempotencyKey: 'key-2' })).toMatchObject({ status: 'pending' });
     expect(calls.some((c) => c.op === 'rpc' && c.table === 'record_deposit_refund')).toBe(false);
+  });
+});
+
+describe('Stripe refund webhook', () => {
+  it('throws, so the event is not recorded and Stripe redelivers it, when the returned deposit cannot be recorded', async () => {
+    enqueueEmail.mockReset();
+    const { client, calls } = fakeSupabase((call: FakeCall): FakeResult => {
+      if (call.table === 'payment_events') return { data: null };
+      if (call.table === 'refunds' && call.op === 'select') {
+        return { data: { id: 'r1', booking_id: 'b1', purpose: 'deposit', status: 'pending', provider_refund_id: null, amount_sen: 20000, reason: 'Returned' } };
+      }
+      if (call.op === 'rpc' && call.table === 'record_deposit_refund') return { error: { message: 'connection lost', code: '08006' } };
+      return {};
+    });
+    state.client = client;
+    const event = {
+      id: 'evt_1',
+      type: 'refund.updated',
+      data: { object: { id: 're_1', status: 'succeeded', amount: 20000, metadata: { refund_row_id: 'r1' }, failure_reason: null } },
+    };
+    await expect(handleStripeEvent(event as never)).rejects.toThrow(/record_deposit_refund/);
+    expect(calls.some((c) => c.table === 'payment_events' && c.op === 'upsert')).toBe(false);
+    expect(enqueueEmail).not.toHaveBeenCalled();
   });
 });

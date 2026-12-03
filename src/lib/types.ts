@@ -399,6 +399,8 @@ export type DepositTransaction = {
   amount_sen: number;
   method: string | null;
   reason: string | null;
+  /** 'deposit-refund:<refund id>' on a deposit returned by a refund. */
+  idempotency_key: string | null;
   recorded_by: string | null;
   created_at: string;
 };

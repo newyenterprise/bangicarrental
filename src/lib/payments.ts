@@ -399,7 +399,9 @@ async function applyStripeRefund(refund: Stripe.Refund): Promise<string | null> 
   await db.rpc('sync_refund_totals', { p_booking_id: row.booking_id });
   if (status === 'succeeded') {
     // A deposit refund also goes into the deposit ledger as returned (once; skipped for other purposes).
-    await db.rpc('record_deposit_refund', { p_refund_id: row.id, p_actor: null });
+    // A failure throws, so the event is not recorded as handled and Stripe delivers it again.
+    const { error: depositError } = await db.rpc('record_deposit_refund', { p_refund_id: row.id, p_actor: null });
+    if (depositError) throw new Error('record_deposit_refund failed');
     await notifyRefund(row.booking_id, row.id, row.amount_sen, row.reason);
   }
   return row.booking_id;

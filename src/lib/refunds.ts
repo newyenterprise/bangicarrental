@@ -14,20 +14,23 @@ export const isRefundPurpose = (value: unknown): value is RefundPurpose => REFUN
 /**
  * What can still be refunded of each part of a booking's payment, as request_booking_refund caps it:
  * refunds that have not failed count against their own part, and the deposit is also reduced by its
- * deductions. A deposit taken at pickup (deposit_online false) cannot be refunded here.
+ * deductions and by any deposit returned by hand (a 'returned' row not made by a refund). A deposit taken at pickup (deposit_online false) cannot be refunded here.
  */
 export function refundable(
   booking: Pick<Booking, 'rental_total_sen' | 'service_fee_sen' | 'deposit_sen' | 'deposit_online'>,
   refunds: Pick<Refund, 'purpose' | 'amount_sen' | 'status'>[],
-  deposits: Pick<DepositTransaction, 'kind' | 'amount_sen'>[],
+  deposits: Pick<DepositTransaction, 'kind' | 'amount_sen' | 'idempotency_key'>[],
 ): { rental: number; serviceFee: number; deposit: number } {
   const committed = (purpose: RefundPurpose) =>
     refunds.filter((r) => r.purpose === purpose && r.status !== 'failed').reduce((sum, r) => sum + r.amount_sen, 0);
-  const deducted = deposits.filter((d) => d.kind === 'deduction').reduce((sum, d) => sum + d.amount_sen, 0);
+  // Deductions, and deposit returned by hand (not by a refund, which is already counted above).
+  const usedOtherwise = deposits
+    .filter((d) => d.kind === 'deduction' || (d.kind === 'returned' && !d.idempotency_key?.startsWith('deposit-refund:')))
+    .reduce((sum, d) => sum + d.amount_sen, 0);
   return {
     rental: Math.max(0, booking.rental_total_sen - committed('rental')),
     serviceFee: Math.max(0, booking.service_fee_sen - committed('service_fee')),
-    deposit: booking.deposit_online ? Math.max(0, booking.deposit_sen - deducted - committed('deposit')) : 0,
+    deposit: booking.deposit_online ? Math.max(0, booking.deposit_sen - usedOtherwise - committed('deposit')) : 0,
   };
 }
 
@@ -90,7 +93,11 @@ export async function issueRefund(input: {
       .eq('id', request.refund_id);
     await db.rpc('sync_refund_totals', { p_booking_id: input.bookingId });
     if (status === 'succeeded') {
-      if (input.purpose === 'deposit') await db.rpc('record_deposit_refund', { p_refund_id: request.refund_id, p_actor: input.actor?.id ?? null });
+      if (input.purpose === 'deposit') {
+        const { error: depositError } = await db.rpc('record_deposit_refund', { p_refund_id: request.refund_id, p_actor: input.actor?.id ?? null });
+        // The refund itself went through; Stripe's refund webhook records the returned deposit again later.
+        if (depositError) console.error('[refunds] returned deposit not recorded', request.refund_id, depositError.code);
+      }
       await notifyRefund(input.bookingId, request.refund_id, input.amountSen, input.reason);
     }
     return { ok: true, duplicate: false, status };
