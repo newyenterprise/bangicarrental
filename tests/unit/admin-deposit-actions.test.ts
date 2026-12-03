@@ -4,6 +4,7 @@ import { fakeSupabase, hasFilter, type FakeCall, type FakeResult } from './fake-
 const state = vi.hoisted(() => ({ client: null as unknown }));
 const audit = vi.hoisted(() => vi.fn());
 const releaseDeposit = vi.hoisted(() => vi.fn());
+const cancelBooking = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/supabase/server', () => ({ createServiceClient: () => state.client, createUserClient: async () => state.client }));
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 vi.mock('@/lib/auth', () => ({
@@ -11,6 +12,7 @@ vi.mock('@/lib/auth', () => ({
   getSessionUser: async () => null,
 }));
 vi.mock('@/lib/audit', () => ({ audit }));
+vi.mock('@/lib/cancellation', () => ({ cancelBooking }));
 vi.mock('@/lib/email/outbox', () => ({ enqueueEmail: vi.fn() }));
 vi.mock('@/lib/deposit', async (original) => ({ ...(await original<typeof import('@/lib/deposit')>()), releaseDeposit }));
 vi.mock('@/lib/admin/data', () => ({
@@ -103,54 +105,88 @@ describe('returning a deposit now', () => {
   });
 });
 
-describe('cancelling a paid booking returns its online deposit', () => {
-  // The cancel succeeds; the deposit step answers `scheduled` (or what the test gives).
-  function cancelling(scheduled: FakeResult = { data: 'scheduled' }) {
+describe('cancelling a booking asks for the rule to apply, then settles it', () => {
+  const REQUEST = '44444444-4444-4444-8444-444444444444';
+  const done = (extra: Record<string, unknown> = {}) => ({
+    ok: true as const,
+    outcome: {},
+    refunds: { rentalSen: 10000, serviceFeeSen: 0, depositSen: 30000, totalSen: 40000 },
+    method: 'card' as const,
+    settled: true,
+    ...extra,
+  });
+  function cancelling() {
     return answerWith({ customer_email: 'aina@example.test', locale: 'ms' }, (call) => {
-      if (call.op === 'rpc' && call.table === 'cancel_booking') return { data: true };
-      if (call.op === 'rpc' && call.table === 'schedule_cancelled_deposit_release') return scheduled;
-      if (call.table === 'booking_requests' && call.op === 'select') {
-        return { data: { id: '44444444-4444-4444-8444-444444444444', booking_id: BOOKING, kind: 'cancellation', status: 'pending' } };
-      }
+      if (call.table === 'booking_requests' && call.op === 'select') return { data: { id: REQUEST, booking_id: BOOKING, kind: 'cancellation', status: 'pending' } };
       return undefined;
     });
   }
-  const rpcs = (calls: FakeCall[]) => calls.filter((c) => c.op === 'rpc').map((c) => [c.table, c.payload]);
 
-  it('makes the deposit due back now after the admin cancels, and says so in both languages', async () => {
+  it('cancels under the rule the admin chose and tells them what goes back, in both languages', async () => {
+    cancelling();
+    cancelBooking.mockResolvedValue(done());
+    const result = await cancelBookingAction({}, form({ reason: 'Car is in the workshop', choice: 'admin_policy' }));
+    expect(cancelBooking).toHaveBeenCalledWith({ bookingId: BOOKING, by: 'admin_policy', reason: 'Car is in the workshop', actor: expect.objectContaining({ id: 'admin-1' }) });
+    expect(result.ok?.[0]).toMatch(/Bayaran balik: sewa RM100, caj perkhidmatan RM0, deposit RM300 \(jumlah RM400\)/);
+    expect(result.ok?.[1]).toMatch(/Refund: rental RM100, service fee RM0, deposit RM300 \(total RM400\)/);
+  });
+
+  it('refunds everything when the admin chose a full refund', async () => {
+    cancelling();
+    cancelBooking.mockResolvedValue(done());
+    await cancelBookingAction({}, form({ reason: 'Car is in the workshop', choice: 'admin_full' }));
+    expect(cancelBooking).toHaveBeenCalledWith(expect.objectContaining({ by: 'admin_full' }));
+  });
+
+  it('refuses without a choice, or with any other value, and cancels nothing', async () => {
+    cancelling();
+    for (const fields of [{}, { choice: '' }, { choice: 'renter' }, { choice: 'host' }] as Record<string, string>[]) {
+      const result = await cancelBookingAction({}, form({ reason: 'Car is in the workshop', ...fields }));
+      expect(result.error?.[1]).toMatch(/Choose how to cancel/);
+    }
+    expect(cancelBooking).not.toHaveBeenCalled();
+  });
+
+  it('says the money is still being settled when the settlement stopped half way, and names the bank transfer queue', async () => {
+    cancelling();
+    cancelBooking.mockResolvedValue(done({ settled: false, method: 'transfer' }));
+    const result = await cancelBookingAction({}, form({ reason: 'Car is in the workshop', choice: 'admin_policy' }));
+    expect(result.ok?.[1]).toMatch(/Refunds by bank transfer wait in the Refunds queue/);
+    expect(result.ok?.[1]).toMatch(/scheduled task will finish it/);
+  });
+
+  it('says no refund is due when nothing goes back', async () => {
+    cancelling();
+    cancelBooking.mockResolvedValue(done({ refunds: { rentalSen: 0, serviceFeeSen: 0, depositSen: 0, totalSen: 0 } }));
+    const result = await cancelBookingAction({}, form({ reason: 'Car is in the workshop', choice: 'admin_policy' }));
+    expect(result.ok?.[1]).toMatch(/No refund is due/);
+  });
+
+  it('refuses a booking that cannot be cancelled any more', async () => {
+    cancelling();
+    cancelBooking.mockResolvedValue({ ok: false, code: 'not_cancellable' });
+    const result = await cancelBookingAction({}, form({ reason: 'Car is in the workshop', choice: 'admin_policy' }));
+    expect(result.error?.[1]).toMatch(/cannot be cancelled/);
+  });
+
+  it("approving a renter's old cancellation request needs the same choice, then cancels the same way", async () => {
+    cancelling();
+    const missing = await decideRequestAction({}, form({ request_id: REQUEST, decision: 'approved', response: 'Approved' }));
+    expect(missing.error?.[1]).toMatch(/Choose how to cancel/);
+    expect(cancelBooking).not.toHaveBeenCalled();
+
+    cancelBooking.mockResolvedValue(done());
+    const result = await decideRequestAction({}, form({ request_id: REQUEST, decision: 'approved', response: 'Approved', choice: 'admin_full' }));
+    expect(cancelBooking).toHaveBeenCalledWith({ bookingId: BOOKING, by: 'admin_full', reason: 'Approved', actor: expect.objectContaining({ id: 'admin-1' }) });
+    expect(result.ok?.[1]).toMatch(/Booking cancelled and the renter told/);
+    expect(result.ok?.[1]).toMatch(/total RM400/);
+  });
+
+  it('needs no choice to decline a cancellation request', async () => {
     const fake = cancelling();
-    const result = await cancelBookingAction({}, form({ reason: 'Car is in the workshop' }));
-    expect(rpcs(fake.calls)).toEqual([
-      ['cancel_booking', { p_booking_id: BOOKING, p_reason: 'Car is in the workshop', p_actor: 'admin-1' }],
-      ['schedule_cancelled_deposit_release', { p_booking_id: BOOKING, p_actor: 'admin-1' }],
-    ]);
-    expect(result.ok?.[0]).toMatch(/Deposit yang dibayar online akan dipulangkan kepada penyewa/);
-    expect(result.ok?.[1]).toMatch(/The deposit paid online will be returned to the renter/);
-    expect(result.ok?.[1]).toMatch(/rental and the service fee are not refunded automatically/);
-  });
-
-  it("does the same when the admin approves a renter's cancellation request", async () => {
-    const fake = cancelling();
-    const result = await decideRequestAction(
-      {},
-      form({ request_id: '44444444-4444-4444-8444-444444444444', decision: 'approved', response: 'Approved' }),
-    );
-    expect(rpcs(fake.calls).map(([name]) => name)).toEqual(['cancel_booking', 'schedule_cancelled_deposit_release']);
-    expect(result.ok?.[1]).toMatch(/The deposit paid online will be returned to the renter/);
-  });
-
-  it('promises no deposit when the booking had none paid online', async () => {
-    cancelling({ data: 'skipped' });
-    const result = await cancelBookingAction({}, form({ reason: 'Car is in the workshop' }));
-    expect(result.ok?.[1]).not.toMatch(/deposit/i);
-    expect(result.ok?.[1]).toMatch(/No refund was made automatically/);
-  });
-
-  it('keeps the cancellation and says the deposit will follow when scheduling it failed', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    cancelling({ error: { code: '08006', message: 'connection lost' } });
-    const result = await cancelBookingAction({}, form({ reason: 'Car is in the workshop' }));
-    expect(result.ok?.[1]).toMatch(/Booking cancelled/);
-    expect(result.ok?.[1]).toMatch(/scheduled task will set the deposit/);
+    const result = await decideRequestAction({}, form({ request_id: REQUEST, decision: 'declined', response: 'Please keep the booking' }));
+    expect(result.ok?.[1]).toMatch(/declined/);
+    expect(cancelBooking).not.toHaveBeenCalled();
+    expect(fake.calls.some((c) => c.table === 'booking_requests' && c.op === 'update')).toBe(true);
   });
 });

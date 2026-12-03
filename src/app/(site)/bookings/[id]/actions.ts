@@ -4,6 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { ensureAgreementCurrent } from '@/lib/agreements';
 import { audit } from '@/lib/audit';
+import { cancelBooking, previewCancellation } from '@/lib/cancellation';
 import { MAX_BOOKING_DRIVERS } from '@/lib/drivers';
 import { enqueueEmail } from '@/lib/email/outbox';
 import { UUID, getOwnedBooking } from '@/lib/renter/data';
@@ -65,17 +66,16 @@ export async function setBookingDrivers(bookingId: string, driverIds: string[]):
 export type RequestState = {
   ok?: boolean;
   /** Key in d.request */
-  error?: 'errDates' | 'errPending' | 'errMessage';
+  error?: 'errDates' | 'errPending';
   generic?: boolean;
   values?: { message: string; from: string; to: string };
 };
 
 /**
- * A renter request is only a message to the owner. It never changes the
- * booking dates, the unit's occupancy or any money; an admin decision does.
+ * A renter's date-change request is only a message to the owner. It never changes the booking dates, the unit's
+ * occupancy or any money; an admin decision does. (A renter cancels on their own: cancelOwnBookingAction.)
  */
 export async function submitRequest(_prev: RequestState, form: FormData): Promise<RequestState> {
-  const kind = form.get('kind') === 'date_change' ? 'date_change' : 'cancellation';
   const values = {
     message: String(form.get('message') ?? '').trim().slice(0, 1000),
     from: String(form.get('from') ?? ''),
@@ -86,24 +86,18 @@ export async function submitRequest(_prev: RequestState, form: FormData): Promis
   const { user, booking } = owned;
   if (booking.status !== 'confirmed' || booking.rental_status !== 'not_started') return { generic: true, values };
 
-  let start: Date | null = null;
-  let end: Date | null = null;
-  if (kind === 'date_change') {
-    start = parseKlLocal(values.from);
-    end = parseKlLocal(values.to);
-    if (!start || !end || start.getTime() <= Date.now() || end <= start) return { error: 'errDates', values };
-  } else if (values.message.length < 3) {
-    return { error: 'errMessage', values };
-  }
+  const start = parseKlLocal(values.from);
+  const end = parseKlLocal(values.to);
+  if (!start || !end || start.getTime() <= Date.now() || end <= start) return { error: 'errDates', values };
 
   const db = createServiceClient();
   const { data, error } = await db
     .from('booking_requests')
     .insert({
       booking_id: booking.id,
-      kind,
-      requested_starts_at: start?.toISOString() ?? null,
-      requested_ends_at: end?.toISOString() ?? null,
+      kind: 'date_change',
+      requested_starts_at: start.toISOString(),
+      requested_ends_at: end.toISOString(),
       message: values.message,
       created_by: user.id,
     })
@@ -111,8 +105,47 @@ export async function submitRequest(_prev: RequestState, form: FormData): Promis
     .single();
   if (error || !data) return error?.code === '23505' ? { error: 'errPending', values } : { generic: true, values };
 
-  await enqueueEmail({ dedupeKey: `request_received:${data.id}`, to: 'admin', locale: 'ms', template: 'admin_request_received', bookingId: booking.id, data: { kind } });
-  await audit({ actor: user, action: 'request.created', bookingId: booking.id, entityType: 'booking_request', entityId: data.id, metadata: { kind } });
+  await enqueueEmail({ dedupeKey: `request_received:${data.id}`, to: 'admin', locale: 'ms', template: 'admin_request_received', bookingId: booking.id, data: { kind: 'date_change' } });
+  await audit({ actor: user, action: 'request.created', bookingId: booking.id, entityType: 'booking_request', entityId: data.id, metadata: { kind: 'date_change' } });
   revalidatePath(`/bookings/${booking.id}`);
   return { ok: true };
+}
+
+/** The reason on a cancellation the renter gave none for; the admin and the host see it. */
+const DEFAULT_CANCEL_REASON = 'Dibatalkan oleh penyewa / Cancelled by the renter';
+
+export type CancelState = {
+  /** Key in d.cancelOwn, or 'generic' for d.errors.generic. */
+  error?: 'errChanged' | 'errClosed' | 'generic';
+};
+
+/**
+ * A renter cancels their own booking, under the car's rule. Only their own booking, only while it is confirmed and
+ * not picked up. The refund the page showed is sent back with the form; when it is no longer what the rule gives
+ * (a tier boundary passed, or a refund was made meanwhile) nothing is cancelled and the renter looks again.
+ */
+export async function cancelOwnBookingAction(_prev: CancelState, form: FormData): Promise<CancelState> {
+  const owned = await getOwnedBooking(String(form.get('booking_id') ?? ''));
+  if (!owned) return { error: 'errClosed' };
+  const { user, booking } = owned;
+  if (booking.status !== 'confirmed' || booking.rental_status !== 'not_started') return { error: 'errClosed' };
+
+  const preview = await previewCancellation(booking.id, 'renter');
+  if (!preview.ok) return { error: preview.code === 'failed' ? 'generic' : 'errClosed' };
+  const shown = String(form.get('shown_total') ?? '');
+  if (shown !== String(preview.refunds.totalSen)) {
+    // The page is drawn again with the amounts that now apply.
+    revalidatePath(`/bookings/${booking.id}`);
+    return { error: 'errChanged' };
+  }
+
+  const reason = String(form.get('reason') ?? '').trim().slice(0, 1000) || DEFAULT_CANCEL_REASON;
+  const result = await cancelBooking({ bookingId: booking.id, by: 'renter', reason, actor: user });
+  if (!result.ok) return { error: result.code === 'failed' ? 'generic' : 'errClosed' };
+
+  const page = `/bookings/${booking.id}`;
+  revalidatePath(page);
+  revalidatePath('/bookings');
+  revalidatePath('/admin');
+  redirect(`${page}?cancelled=1`);
 }

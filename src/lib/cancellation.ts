@@ -1,7 +1,7 @@
 import 'server-only';
 import { audit } from './audit';
 import type { SessionUser } from './auth';
-import { DEFAULT_PRESETS, cancellationOutcome, policyFor, validatePresets, type CancelBy, type CancellationOutcome } from './cancellation-rules';
+import { DEFAULT_PRESETS, cancellationOutcome, policyFor, validatePresets, type CancelBy, type CancellationOutcome, type CancellationPolicy } from './cancellation-rules';
 import { returnDepositAfterCancel } from './deposit';
 import { enqueueEmail } from './email/outbox';
 import type { Locale } from './i18n/config';
@@ -19,7 +19,23 @@ const REFUND_REASON = 'Tempahan dibatalkan / Booking cancelled';
 /** The note on a host's penalty, which the host sees on their earnings page. */
 const PENALTY_NOTE = 'Penalti pembatalan oleh hos / Host cancellation penalty';
 
-export type CancelResult = { ok: true; outcome: CancellationOutcome } | { ok: false; code: 'not_cancellable' | 'failed' };
+/** What goes back to the renter, in sen, for each part of the payment (see previewCancellation). */
+export type RefundLines = { rentalSen: number; serviceFeeSen: number; depositSen: number; totalSen: number };
+
+/** How the money goes back: to the card it was paid with, or by a bank transfer the admin makes (Billplz and cash). */
+export type RefundMethod = 'card' | 'transfer';
+
+export type CancelResult =
+  | {
+      ok: true;
+      outcome: CancellationOutcome;
+      /** What goes back to the renter: the outcome's amounts, each capped by what is still refundable of that part. */
+      refunds: RefundLines;
+      method: RefundMethod;
+      /** False when the settlement stopped half way: the scheduled task finishes it and the admin was told. */
+      settled: boolean;
+    }
+  | { ok: false; code: 'not_cancellable' | 'failed' };
 
 const CANCEL_COLUMNS =
   'id, status, rental_status, host_id, starts_at, rental_total_sen, service_fee_sen, deposit_sen, deposit_online, commission_pct, cancellation_policy, customer_email, locale';
@@ -44,36 +60,66 @@ type CancelRow = Pick<
 const cancellable = (b: Pick<Booking, 'status' | 'rental_status'>) => b.status !== 'cancelled' && b.status !== 'expired' && b.rental_status === 'not_started';
 
 /**
- * Cancels a booking and settles it. What it costs each side is worked out now, under the rule the booking was made
- * under (a booking made before rules existed: the moderate rule as the settings give it now). A booking never paid
- * costs nothing: its outcome is all zeros. The booking is cancelled and the outcome stored in one step
- * (mark_booking_cancelled), and the renter and the host are told at once; the settlement follows, and if it stops
- * half way the scheduled task finishes it (and the admin is told), so the cancellation stands either way. Calling it
- * again for the same booking gets 'not_cancellable'.
+ * What goes back of each part of the payment: what the outcome gives back of it, less what was already refunded of it
+ * (by the admin, or by an earlier run), and never more than refundable() allows. The one place this is worked out, for
+ * the settlement, the preview and the emails alike.
  */
-export async function cancelBooking(input: { bookingId: string; by: CancelBy; reason: string; actor: SessionUser | null }): Promise<CancelResult> {
-  const { bookingId, by, reason, actor } = input;
+function refundLines(
+  booking: Pick<Booking, 'rental_total_sen' | 'service_fee_sen' | 'deposit_sen'>,
+  outcome: Pick<CancellationOutcome, 'rentalRefundSen' | 'serviceFeeRefundSen' | 'depositRefundSen'>,
+  left: { rental: number; serviceFee: number; deposit: number },
+): RefundLines {
+  const line = (due: number, total: number, remaining: number) => Math.min(remaining, Math.max(0, due - (total - remaining)));
+  const rentalSen = line(outcome.rentalRefundSen, booking.rental_total_sen, left.rental);
+  const serviceFeeSen = line(outcome.serviceFeeRefundSen, booking.service_fee_sen, left.serviceFee);
+  const depositSen = line(outcome.depositRefundSen, booking.deposit_sen, left.deposit);
+  return { rentalSen, serviceFeeSen, depositSen, totalSen: rentalSen + serviceFeeSen + depositSen };
+}
+
+export type CancellationPreview = {
+  ok: true;
+  booking: CancelRow;
+  /** The rule the cancellation falls under: the booking's own, or the moderate rule as the settings give it now. */
+  policy: CancellationPolicy;
+  outcome: CancellationOutcome;
+  refunds: RefundLines;
+  method: RefundMethod;
+};
+
+/**
+ * What cancelling this booking now, by this party, would cost each side: the same inputs cancelBooking uses, so the
+ * renter's page, the admin's page and the cancellation itself cannot differ. Each refund line is the outcome's amount
+ * less what was already refunded of that part, capped by what is still refundable. A booking never paid costs nothing.
+ * Reads only; not_cancellable when the booking is cancelled, expired or picked up.
+ */
+export async function previewCancellation(bookingId: string, by: CancelBy, now: Date = new Date()): Promise<CancellationPreview | { ok: false; code: 'not_cancellable' | 'failed' }> {
   const db = createServiceClient();
   const { data, error } = await db.from('bookings').select(CANCEL_COLUMNS).eq('id', bookingId).maybeSingle();
   if (error) return { ok: false, code: 'failed' };
   const booking = data as CancelRow | null;
   if (!booking || !cancellable(booking)) return { ok: false, code: 'not_cancellable' };
 
-  const [hostRead, settingsRead, paymentsRead] = await Promise.all([
+  const [hostRead, settingsRead, paymentsRead, refundsRead, depositsRead] = await Promise.all([
     db.from('hosts').select('is_business').eq('id', booking.host_id).maybeSingle(),
     db.from('app_settings').select('cancellation_presets, host_cancel_penalty_sen').eq('id', 1).single(),
-    db.from('payments').select('id').eq('booking_id', bookingId).eq('status', 'succeeded').limit(1),
+    db.from('payments').select('id, provider').eq('booking_id', bookingId).eq('status', 'succeeded').limit(1),
+    db.from('refunds').select('purpose, amount_sen, status').eq('booking_id', bookingId),
+    db.from('deposit_transactions').select('kind, amount_sen, idempotency_key').eq('booking_id', bookingId),
   ]);
-  if (hostRead.error || settingsRead.error || paymentsRead.error || !hostRead.data || !settingsRead.data) return { ok: false, code: 'failed' };
+  if (hostRead.error || settingsRead.error || paymentsRead.error || refundsRead.error || depositsRead.error || !hostRead.data || !settingsRead.data) {
+    return { ok: false, code: 'failed' };
+  }
   const settings = settingsRead.data as { cancellation_presets: unknown; host_cancel_penalty_sen: number };
   // As mark_booking_cancelled checks it: paid once a payment succeeded.
-  const paid = ((paymentsRead.data ?? []) as unknown[]).length > 0;
+  const payment = ((paymentsRead.data ?? []) as { provider: string }[])[0];
+  const paid = !!payment;
 
+  const policy = booking.cancellation_policy ?? policyFor('moderate', validatePresets(settings.cancellation_presets) ?? DEFAULT_PRESETS);
   const outcome = cancellationOutcome({
     by,
-    policy: booking.cancellation_policy ?? policyFor('moderate', validatePresets(settings.cancellation_presets) ?? DEFAULT_PRESETS),
+    policy,
     startsAt: new Date(booking.starts_at),
-    now: new Date(),
+    now,
     rentalSen: paid ? booking.rental_total_sen : 0,
     serviceFeeSen: paid ? booking.service_fee_sen : 0,
     // A deposit taken at pickup was never paid, so there is none to give back.
@@ -82,6 +128,24 @@ export async function cancelBooking(input: { bookingId: string; by: CancelBy; re
     hostIsBusiness: !!(hostRead.data as { is_business: boolean }).is_business,
     penaltySen: paid ? settings.host_cancel_penalty_sen : 0,
   });
+  const left = refundable(booking, (refundsRead.data ?? []) as RefundRow[], (depositsRead.data ?? []) as Pick<DepositTransaction, 'kind' | 'amount_sen' | 'idempotency_key'>[]);
+  return { ok: true, booking, policy, outcome, refunds: refundLines(booking, outcome, left), method: payment?.provider === 'stripe' ? 'card' : 'transfer' };
+}
+
+/**
+ * Cancels a booking and settles it. What it costs each side is worked out now (previewCancellation), under the rule
+ * the booking was made under. A booking never paid costs nothing: its outcome is all zeros. The booking is cancelled
+ * and the outcome stored in one step (mark_booking_cancelled), and the renter and the host are told at once, the
+ * renter with what goes back to them; the settlement follows, and if it stops half way the scheduled task finishes
+ * it (and the admin is told), so the cancellation stands either way. Calling it again for the same booking gets
+ * 'not_cancellable'.
+ */
+export async function cancelBooking(input: { bookingId: string; by: CancelBy; reason: string; actor: SessionUser | null }): Promise<CancelResult> {
+  const { bookingId, by, reason, actor } = input;
+  const db = createServiceClient();
+  const preview = await previewCancellation(bookingId, by);
+  if (!preview.ok) return preview;
+  const { booking, outcome, refunds, method } = preview;
 
   const { data: marked, error: markError } = await db.rpc('mark_booking_cancelled', {
     p_booking_id: bookingId,
@@ -103,7 +167,13 @@ export async function cancelBooking(input: { bookingId: string; by: CancelBy; re
     locale: booking.locale,
     template: 'booking_cancelled',
     bookingId,
-    data: { reason, by, outcome },
+    data: {
+      reason,
+      by,
+      outcome,
+      refund: { rental_sen: refunds.rentalSen, service_fee_sen: refunds.serviceFeeSen, deposit_sen: refunds.depositSen, total_sen: refunds.totalSen },
+      method,
+    },
   });
   await enqueueEmail({
     dedupeKey: `host_booking_cancelled:${bookingId}`,
@@ -114,13 +184,14 @@ export async function cancelBooking(input: { bookingId: string; by: CancelBy; re
     data: { by, host_earning_sen: outcome.hostEarningSen, host_penalty_sen: outcome.hostPenaltySen },
   });
 
+  let settled = false;
   try {
-    await settleCancellation(bookingId);
+    settled = await settleCancellation(bookingId);
   } catch (err) {
     // The scheduled task settles it later.
     console.error('[cancellation] not settled', bookingId, err instanceof Error ? err.message : 'error');
   }
-  return { ok: true, outcome };
+  return { ok: true, outcome, refunds, method, settled };
 }
 
 const SETTLE_COLUMNS =
@@ -180,13 +251,12 @@ export async function settleCancellation(bookingId: string): Promise<boolean> {
     failedSteps.push(step);
   };
 
-  const parts: [RefundPurpose & SettlementStep, number, number, number][] = [
-    ['rental', outcome.rentalRefundSen, booking.rental_total_sen, left.rental],
-    ['service_fee', outcome.serviceFeeRefundSen, booking.service_fee_sen, left.serviceFee],
+  const lines = refundLines(booking, outcome, left);
+  const parts: [RefundPurpose & SettlementStep, number][] = [
+    ['rental', lines.rentalSen],
+    ['service_fee', lines.serviceFeeSen],
   ];
-  for (const [purpose, due, total, remaining] of parts) {
-    const alreadyRefunded = total - remaining;
-    const amountSen = Math.min(remaining, Math.max(0, due - alreadyRefunded));
+  for (const [purpose, amountSen] of parts) {
     if (amountSen <= 0) continue;
     const result = await issueRefund({ bookingId, purpose, amountSen, reason: REFUND_REASON, idempotencyKey: `cancel:${bookingId}:${purpose}`, actor: null });
     if (!result.ok) stepFailed(purpose, result.code);

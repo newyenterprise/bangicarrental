@@ -329,6 +329,72 @@ describe('emails', () => {
     expect(email.text).toContain('by hand');
   });
 
+  describe('the booking cancelled email', () => {
+    const refund = { rental_sen: 12000, service_fee_sen: 0, deposit_sen: 30000, total_sen: 42000 };
+    const cancelled = (locale: 'ms' | 'en', data: Record<string, unknown>) =>
+      renderEmail('booking_cancelled', { booking: booking(), modelName: 'Nissan Serena', settings, locale, data, appUrl: 'https://x.test' });
+
+    it.each([
+      ['ms', 'Bayaran balik sewa: RM120', 'Bayaran balik deposit: RM300', 'Jumlah bayaran balik: RM420', 'dikembalikan ke kad', 'sebanyak 50%'],
+      ['en', 'Rental refund: RM120', 'Deposit refund: RM300', 'Total refund: RM420', 'goes back to the card', 'refunded at 50%'],
+    ] as const)('lists what is refunded and says it goes back to the card (%s)', (locale, rental, deposit, total, card, partial) => {
+      const email = cancelled(locale, { by: 'renter', reason: 'Dibatalkan oleh penyewa', outcome: { refundPct: 50 }, refund, method: 'card' });
+      for (const text of [rental, deposit, total, card, partial]) expect(email.text).toContain(text);
+      // A line that gives nothing back is left out, and a card refund never asks for bank details.
+      expect(email.text).not.toMatch(/Caj perkhidmatan: |Service fee refund/);
+      expect(email.html).not.toContain('/account/bank');
+      // The renter's own reason is not a note from the owner.
+      expect(email.text).not.toContain('Dibatalkan oleh penyewa');
+    });
+
+    it.each([
+      ['ms', 'pindahan bank'],
+      ['en', 'by bank transfer'],
+    ] as const)('says a refund by bank transfer needs bank details and links to where to add them (%s)', (locale, transfer) => {
+      const email = cancelled(locale, { by: 'host', reason: 'Kereta rosak', outcome: { refundPct: 100 }, refund: { ...refund, rental_sen: 24000, service_fee_sen: 1200, total_sen: 55200 }, method: 'transfer' });
+      expect(email.text).toContain(transfer);
+      expect(email.html).toContain('https://x.test/account/bank');
+      expect(email.text).toContain('RM552');
+      // A full refund is no partial refund, and an owner's reason is shown.
+      expect(email.text).not.toMatch(/50%|sebanyak/);
+      expect(email.text).toContain('Kereta rosak');
+    });
+
+    it('says no refund is due when nothing goes back, and still renders an older queued email without the refund', () => {
+      const none = cancelled('en', { by: 'renter', refund: { rental_sen: 0, service_fee_sen: 0, deposit_sen: 0, total_sen: 0 }, method: 'card' });
+      expect(none.text).toContain('No refund is due');
+      expect(none.text).not.toContain('Total refund');
+      expect(cancelled('en', { reason: 'Old' }).text).toContain('Your booking has been cancelled.');
+    });
+  });
+
+  describe('the host booking cancelled email', () => {
+    const hostMail = (locale: 'ms' | 'en', data: Record<string, unknown>) =>
+      renderEmail('host_booking_cancelled', { booking: booking(), modelName: 'Nissan Serena', settings, locale, data, appUrl: 'https://x.test' });
+
+    it.each([
+      ['renter', 'The renter cancelled this booking.'],
+      ['deadline', 'The renter cancelled this booking.'],
+      ['admin_policy', 'cancelled by the admin'],
+      ['admin_full', 'cancelled by the admin'],
+      ['host', 'You cancelled this booking.'],
+      ['no_show', 'did not come for the car'],
+      ['expired_papers', 'road tax or insurance'],
+    ])('says who cancelled when it was %s', (by, sentence) => {
+      expect(hostMail('en', { by, host_earning_sen: 0, host_penalty_sen: 0 }).text).toContain(sentence);
+    });
+
+    it('shows what the host earns and any penalty, in both languages', () => {
+      const en_ = hostMail('en', { by: 'renter', host_earning_sen: 9000, host_penalty_sen: 0 });
+      expect(en_.text).toContain('What you earn from it: RM90');
+      expect(en_.text).not.toContain('penalty');
+      const ms_ = hostMail('ms', { by: 'host', host_earning_sen: 0, host_penalty_sen: 5000 });
+      expect(ms_.text).toContain('Penalti pembatalan: RM50');
+      expect(ms_.text).toContain('Anda membatalkan tempahan ini.');
+      expect(ms_.text).not.toContain('Pendapatan anda');
+    });
+  });
+
   describe('the refund issued email', () => {
     const issued = (locale: 'ms' | 'en', data: Record<string, unknown>) =>
       renderEmail('refund_issued', { booking: booking(), modelName: 'Nissan Serena', settings, locale, data: { amount_sen: 20000, reason: 'Dibatalkan', ...data }, appUrl: 'https://x.test' });

@@ -226,9 +226,34 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
       blocks.push({ button: [e.openDashboard, bookingUrl] });
       return done(fmt(e.requestOutcomeSubject, { reference }), blocks);
     }
+    // What goes back, line by line, and how: to the card, or by a bank transfer that needs the renter's bank details.
     case 'booking_cancelled': {
       const blocks: Block[] = [greeting, { p: e.cancelledBody }, summary];
-      if (str('reason')) blocks.push({ p: e.ownerNote }, { quote: str('reason') });
+      // The renter's own reason is not a note from the owner.
+      if (str('reason') && str('by') !== 'renter' && str('by') !== 'deadline') blocks.push({ p: e.ownerNote }, { quote: str('reason') });
+      const refund = typeof data.refund === 'object' && data.refund !== null ? (data.refund as Record<string, unknown>) : null;
+      if (refund) {
+        const sen = (key: string) => (typeof refund[key] === 'number' ? (refund[key] as number) : 0);
+        const rows: [string, string][] = [];
+        if (sen('rental_sen') > 0) rows.push([e.cancelledRefundRental, formatRM(sen('rental_sen'))]);
+        if (sen('service_fee_sen') > 0) rows.push([e.cancelledRefundServiceFee, formatRM(sen('service_fee_sen'))]);
+        if (sen('deposit_sen') > 0) rows.push([e.cancelledRefundDeposit, formatRM(sen('deposit_sen'))]);
+        if (rows.length > 0) {
+          rows.push([e.cancelledRefundTotal, formatRM(sen('total_sen'))]);
+          blocks.push({ p: e.cancelledRefundIntro }, { rows });
+        } else {
+          blocks.push({ p: e.cancelledRefundNone });
+        }
+        const outcome = typeof data.outcome === 'object' && data.outcome !== null ? (data.outcome as Record<string, unknown>) : null;
+        if (outcome && typeof outcome.refundPct === 'number' && outcome.refundPct < 100 && sen('rental_sen') > 0 && (str('by') === 'renter' || str('by') === 'admin_policy' || str('by') === 'deadline')) {
+          blocks.push({ p: fmt(e.cancelledPartial, { pct: outcome.refundPct }) });
+        }
+        if (rows.length > 0) {
+          const transfer = data.method === 'transfer';
+          blocks.push({ p: transfer ? e.cancelledByTransfer : e.cancelledByCard });
+          if (transfer) blocks.push({ button: [e.refundBankCta, `${appUrl}/account/bank`] });
+        }
+      }
       blocks.push({ button: [e.openDashboard, bookingUrl] });
       return done(fmt(e.cancelledSubject, { reference }), blocks);
     }
@@ -326,8 +351,21 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
     // To the host of the car: no renter details, those are shown in the host's own booking page.
     case 'host_booking_paid':
       return done(fmt(e.hostBookingPaidSubject, { reference }), [{ p: e.hostBookingPaidBody }, summary, { button: [e.hostBookingPaidCta, hostUrl] }]);
-    case 'host_booking_cancelled':
-      return done(fmt(e.hostBookingCancelledSubject, { reference }), [{ p: e.hostBookingCancelledBody }, summary, { button: [e.hostBookingPaidCta, hostUrl] }]);
+    // Who cancelled, and what the host earns from it (and any penalty).
+    case 'host_booking_cancelled': {
+      const by = str('by');
+      const who = by === 'host' || by === 'expired_papers' || by === 'no_show' ? by : by.startsWith('admin') ? 'admin' : 'renter';
+      const rows: [string, string][] = [];
+      if (typeof data.host_earning_sen === 'number' && data.host_earning_sen > 0) rows.push([e.hostCancelledEarning, formatRM(data.host_earning_sen)]);
+      if (typeof data.host_penalty_sen === 'number' && data.host_penalty_sen > 0) rows.push([e.hostCancelledPenalty, formatRM(data.host_penalty_sen)]);
+      return done(fmt(e.hostBookingCancelledSubject, { reference }), [
+        { p: e.hostBookingCancelledBody },
+        { p: e.hostCancelledBy[who] },
+        summary,
+        ...(rows.length ? [{ rows }] : []),
+        { button: [e.hostBookingPaidCta, hostUrl] },
+      ]);
+    }
     case 'admin_booking_on_unlisted_car': {
       const rows: [string, string][] = [];
       if (str('listing_status')) rows.push(['Status kereta / Car status', str('listing_status')]);

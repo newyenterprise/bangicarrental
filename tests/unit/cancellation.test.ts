@@ -14,7 +14,7 @@ vi.mock('@/lib/email/outbox', () => ({ enqueueEmail }));
 vi.mock('@/lib/deposit', () => ({ returnDepositAfterCancel }));
 vi.mock('@/lib/refunds', async (original) => ({ ...(await original<typeof import('@/lib/refunds')>()), issueRefund }));
 
-const { cancelBooking, settleCancellation, settlePendingCancellations } = await import('@/lib/cancellation');
+const { cancelBooking, previewCancellation, settleCancellation, settlePendingCancellations } = await import('@/lib/cancellation');
 
 const moderate: CancellationPolicy = { preset: 'moderate', tiers: [{ hours_before: 72, refund_pct: 100 }], after_pct: 50 };
 const hoursFromNow = (h: number) => new Date(Date.now() + h * 3600_000).toISOString();
@@ -44,6 +44,8 @@ type RefundRow = { purpose: string; amount_sen: number; status: string };
 let booking: Row;
 let refunds: RefundRow[];
 let paid: boolean;
+/** Who took the payment: stripe refunds to the card, anything else waits for a bank transfer. */
+let provider: string;
 let business: boolean;
 let presets: unknown;
 let calls: FakeCall[];
@@ -72,7 +74,7 @@ function setup() {
     if (call.table === 'hosts') return { data: { is_business: business, user_id: 'host-user' } };
     if (call.table === 'profiles') return { data: { locale: 'en' } };
     if (call.table === 'app_settings') return { data: { cancellation_presets: presets, host_cancel_penalty_sen: 5000 } };
-    if (call.table === 'payments') return { data: paid ? [{ id: 'pay-1' }] : [] };
+    if (call.table === 'payments') return { data: paid ? [{ id: 'pay-1', provider }] : [] };
     if (call.table === 'mark_booking_cancelled') {
       if (markResult) return markResult;
       if (booking.status === 'cancelled') return { data: false };
@@ -116,6 +118,7 @@ beforeEach(() => {
   };
   refunds = [];
   paid = true;
+  provider = 'stripe';
   business = false;
   presets = DEFAULT_PRESETS;
   markResult = null;
@@ -146,6 +149,9 @@ describe('cancelBooking', () => {
         by: 'renter', refundPct: 50, rentalRefundSen: 12000, serviceFeeRefundSen: 0, depositRefundSen: 20000,
         keptRentalSen: 12000, commissionSen: 1200, hostEarningSen: 10800, hostPenaltySen: 0,
       },
+      refunds: { rentalSen: 12000, serviceFeeSen: 0, depositSen: 20000, totalSen: 32000 },
+      method: 'card',
+      settled: true,
     });
     expect(rpcs('mark_booking_cancelled')[0].payload).toMatchObject({ p_booking_id: 'b1', p_by: 'renter', p_reason: 'Plans changed', p_actor: 'u-renter' });
     expect(issueRefund).toHaveBeenCalledTimes(1);
@@ -163,7 +169,7 @@ describe('cancelBooking', () => {
   it('tells the renter and the host as soon as it is cancelled, even when the settlement stops half way', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     issueRefund.mockResolvedValue({ ok: false, code: 'PROVIDER_FAILED' } satisfies RefundResult);
-    expect(await cancelBooking({ bookingId: 'b1', by: 'host', reason: 'Car broke down', actor: renter })).toMatchObject({ ok: true });
+    expect(await cancelBooking({ bookingId: 'b1', by: 'host', reason: 'Car broke down', actor: renter })).toMatchObject({ ok: true, settled: false });
     expect(booking.cancellation_settled_at).toBeNull();
     expect(enqueueEmail.mock.calls.map(([e]) => e.dedupeKey)).toEqual(['booking_cancelled:b1', 'host_booking_cancelled:b1', 'admin_cancellation_unsettled:b1']);
     expect(enqueueEmail).toHaveBeenCalledWith(expect.objectContaining({ template: 'admin_cancellation_unsettled', data: { steps: ['rental', 'service_fee'] } }));
@@ -198,6 +204,9 @@ describe('cancelBooking', () => {
         by: 'host', refundPct: 100, rentalRefundSen: 0, serviceFeeRefundSen: 0, depositRefundSen: 0,
         keptRentalSen: 0, commissionSen: 0, hostEarningSen: 0, hostPenaltySen: 0,
       },
+      refunds: { rentalSen: 0, serviceFeeSen: 0, depositSen: 0, totalSen: 0 },
+      method: 'transfer',
+      settled: true,
     });
     expect(issueRefund).not.toHaveBeenCalled();
     expect(returnDepositAfterCancel).not.toHaveBeenCalled();
@@ -236,6 +245,83 @@ describe('cancelBooking', () => {
     presets = { ...DEFAULT_PRESETS, moderate: { tiers: [{ hours_before: 48, refund_pct: 100 }], after_pct: 30 } };
     const result = await cancelBooking({ bookingId: 'b1', by: 'renter', reason: 'x', actor: renter });
     expect(result).toMatchObject({ ok: true, outcome: { refundPct: 30, rentalRefundSen: 7200 } });
+  });
+});
+
+describe('previewCancellation', () => {
+  it('shows a late renter half the rental, no service fee and the whole deposit, and writes nothing', async () => {
+    const preview = await previewCancellation('b1', 'renter');
+    expect(preview).toMatchObject({
+      ok: true,
+      policy: moderate,
+      outcome: { refundPct: 50, rentalRefundSen: 12000, serviceFeeRefundSen: 0, depositRefundSen: 20000 },
+      refunds: { rentalSen: 12000, serviceFeeSen: 0, depositSen: 20000, totalSen: 32000 },
+      method: 'card',
+    });
+    expect(rpcs('mark_booking_cancelled')).toHaveLength(0);
+    expect(issueRefund).not.toHaveBeenCalled();
+  });
+
+  it('gives the service fee back only with the full refund an admin may choose', async () => {
+    expect(await previewCancellation('b1', 'admin_full')).toMatchObject({ refunds: { rentalSen: 24000, serviceFeeSen: 1200, depositSen: 20000, totalSen: 45200 } });
+    expect(await previewCancellation('b1', 'admin_policy')).toMatchObject({ refunds: { rentalSen: 12000, serviceFeeSen: 0, totalSen: 32000 } });
+  });
+
+  it('refunds the whole rental and the fee a week ahead under the moderate rule', async () => {
+    booking.starts_at = hoursFromNow(24 * 7);
+    expect(await previewCancellation('b1', 'renter')).toMatchObject({ refunds: { rentalSen: 24000, serviceFeeSen: 1200, depositSen: 20000, totalSen: 45200 } });
+  });
+
+  it('counts an earlier refund towards the outcome, so each line is capped by what is still refundable', async () => {
+    refunds = [
+      { purpose: 'rental', amount_sen: 10000, status: 'succeeded' },
+      { purpose: 'service_fee', amount_sen: 1200, status: 'pending' },
+      { purpose: 'deposit', amount_sen: 5000, status: 'failed' },
+    ];
+    // Full refund: RM240 less the RM100 already refunded; the fee is already refunded; a failed refund counts for nothing.
+    expect(await previewCancellation('b1', 'admin_full')).toMatchObject({ refunds: { rentalSen: 14000, serviceFeeSen: 0, depositSen: 20000, totalSen: 34000 } });
+    // Half the rental is RM120, of which RM100 was already refunded.
+    expect(await previewCancellation('b1', 'renter')).toMatchObject({ refunds: { rentalSen: 2000, serviceFeeSen: 0, depositSen: 20000, totalSen: 22000 } });
+  });
+
+  it('is the same amounts that cancelBooking returns and puts in the renter’s email', async () => {
+    refunds = [{ purpose: 'rental', amount_sen: 10000, status: 'succeeded' }];
+    provider = 'billplz';
+    const preview = await previewCancellation('b1', 'admin_full');
+    const result = await cancelBooking({ bookingId: 'b1', by: 'admin_full', reason: 'Car is in the workshop', actor: { id: 'admin-1', email: 'a@example.test', role: 'admin' } });
+    expect(result).toMatchObject({ ok: true, refunds: (preview as { refunds: unknown }).refunds, method: 'transfer' });
+    expect(enqueueEmail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        template: 'booking_cancelled',
+        data: expect.objectContaining({
+          by: 'admin_full',
+          refund: { rental_sen: 14000, service_fee_sen: 1200, deposit_sen: 20000, total_sen: 35200 },
+          method: 'transfer',
+        }),
+      }),
+    );
+    expect(issueRefund).toHaveBeenCalledWith(expect.objectContaining({ purpose: 'rental', amountSen: 14000 }));
+  });
+
+  it('gives a booking never paid nothing back, and a deposit taken at pickup is no deposit to give back', async () => {
+    paid = false;
+    expect(await previewCancellation('b1', 'admin_full')).toMatchObject({ refunds: { totalSen: 0 } });
+    paid = true;
+    booking.deposit_online = false;
+    expect(await previewCancellation('b1', 'admin_full')).toMatchObject({ refunds: { rentalSen: 24000, serviceFeeSen: 1200, depositSen: 0, totalSen: 25200 } });
+  });
+
+  it('falls back to the moderate rule for a booking made before rules existed', async () => {
+    booking.cancellation_policy = null;
+    expect(await previewCancellation('b1', 'renter')).toMatchObject({ policy: { preset: 'moderate' }, outcome: { refundPct: 50 } });
+  });
+
+  it('refuses a booking that is cancelled or picked up', async () => {
+    booking.rental_status = 'picked_up';
+    expect(await previewCancellation('b1', 'renter')).toEqual({ ok: false, code: 'not_cancellable' });
+    booking.rental_status = 'not_started';
+    booking.status = 'cancelled';
+    expect(await previewCancellation('b1', 'renter')).toEqual({ ok: false, code: 'not_cancellable' });
   });
 });
 

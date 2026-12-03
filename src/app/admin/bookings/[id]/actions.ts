@@ -7,7 +7,8 @@ import { GENERIC_ERROR, INVALID_INPUT, dbError, echo, str, type FormState, type 
 import { ensureAgreementCurrent } from '@/lib/agreements';
 import { audit } from '@/lib/audit';
 import { assertAdmin, type SessionUser } from '@/lib/auth';
-import { awardDeduction, releaseDeposit, returnDepositAfterCancel, type CancelledDeposit } from '@/lib/deposit';
+import { cancelBooking, type CancelResult } from '@/lib/cancellation';
+import { awardDeduction, releaseDeposit } from '@/lib/deposit';
 import { enqueueEmail } from '@/lib/email/outbox';
 import { confirmHandover, readingsFromForm, saveHandoverReadings } from '@/lib/handover';
 import { isHandoverKind } from '@/lib/handover-rules';
@@ -328,28 +329,47 @@ export async function confirmHandoverAction(_prev: FormState, form: FormData): P
   return confirmHandover({ bookingId: id, kind }, { user: actor, role: 'admin' });
 }
 
-/**
- * The message after a cancellation, in both languages: the cancellation itself, then what happens to a deposit
- * paid online (it comes back by itself), and that the rental and service fee are a separate refund.
- */
-function cancelledMessage(lead: Msg, deposit: CancelledDeposit): Msg {
-  switch (deposit) {
-    case 'due':
-      return [
-        `${lead[0]} Deposit yang dibayar online akan dipulangkan kepada penyewa secara automatik. Sewa dan caj perkhidmatan tidak dipulangkan secara automatik: guna borang Bayaran balik jika perlu.`,
-        `${lead[1]} The deposit paid online will be returned to the renter automatically. The rental and the service fee are not refunded automatically: use the Refund form if one is due.`,
-      ];
-    case 'failed':
-      return [
-        `${lead[0]} Pemulangan deposit belum dapat dijadualkan; tugas berjadual akan menjadualkannya. Sewa dan caj perkhidmatan tidak dipulangkan secara automatik: guna borang Bayaran balik jika perlu.`,
-        `${lead[1]} The deposit's return could not be scheduled yet; the scheduled task will set the deposit to be returned. The rental and the service fee are not refunded automatically: use the Refund form if one is due.`,
-      ];
-    case 'none':
-      return [`${lead[0]} Bayaran balik TIDAK dibuat secara automatik: guna borang Bayaran balik jika perlu.`, `${lead[1]} No refund was made automatically: use the Refund form if one is due.`];
-  }
+/** How an admin cancels: under the car's own rule, or with everything refunded. Required, never assumed. */
+const CHOICE_REQUIRED: Msg = ['Pilih cara membatalkan: ikut peraturan kereta atau bayaran balik penuh.', 'Choose how to cancel: apply the car’s rule or a full refund.'];
+
+function cancelChoice(form: FormData): 'admin_policy' | 'admin_full' | null {
+  const choice = str(form, 'choice');
+  return choice === 'admin_policy' || choice === 'admin_full' ? choice : null;
 }
 
-/** Admin decision on a renter's cancellation or date-change request. Never refunds the rental by itself; a deposit paid online comes back. */
+const NOT_CANCELLABLE: Msg = ['Tempahan ini tidak boleh dibatalkan (sudah diambil, dibatalkan atau tamat tempoh).', 'This booking cannot be cancelled (already picked up, cancelled or expired).'];
+
+/**
+ * The message after a cancellation, in both languages: the cancellation itself, what goes back to the renter for each
+ * part of the payment, how a refund by bank transfer is made, and whether the money has settled.
+ */
+function cancelledMessage(lead: Msg, done: Extract<CancelResult, { ok: true }>): Msg {
+  const r = done.refunds;
+  const [ms, en] = lead;
+  const amounts =
+    r.totalSen > 0
+      ? [
+          ` Bayaran balik: sewa ${formatRM(r.rentalSen)}, caj perkhidmatan ${formatRM(r.serviceFeeSen)}, deposit ${formatRM(r.depositSen)} (jumlah ${formatRM(r.totalSen)}).`,
+          ` Refund: rental ${formatRM(r.rentalSen)}, service fee ${formatRM(r.serviceFeeSen)}, deposit ${formatRM(r.depositSen)} (total ${formatRM(r.totalSen)}).`,
+        ]
+      : [' Tiada bayaran balik perlu dibuat.', ' No refund is due.'];
+  const transfer =
+    r.totalSen > 0 && done.method === 'transfer'
+      ? [' Bayaran balik melalui pindahan bank menunggu dalam baris Bayaran balik.', ' Refunds by bank transfer wait in the Refunds queue.']
+      : ['', ''];
+  const pending = done.settled
+    ? ['', '']
+    : [
+        ' Penyelesaian wang belum siap; tugas berjadual akan menyiapkannya dan anda akan diemel jika ia gagal.',
+        ' Settling the money has not finished; the scheduled task will finish it and you will be emailed if it fails.',
+      ];
+  return [`${ms}${amounts[0]}${transfer[0]}${pending[0]}`, `${en}${amounts[1]}${transfer[1]}${pending[1]}`];
+}
+
+/**
+ * Admin decision on a renter's cancellation or date-change request. Approving an old cancellation request cancels the
+ * booking with the admin's required choice (the car's rule, or a full refund) and settles it.
+ */
 export async function decideRequestAction(_prev: FormState, form: FormData): Promise<FormState> {
   const actor = await admin();
   if (!actor) return { error: FORBIDDEN };
@@ -368,12 +388,13 @@ export async function decideRequestAction(_prev: FormState, form: FormData): Pro
   const bundle = await loadBooking(id);
   if (!bundle) return { error: INVALID_INPUT, values };
 
-  let deposit: CancelledDeposit = 'none';
+  let cancelled: Extract<CancelResult, { ok: true }> | null = null;
   if (decision === 'approved' && request.kind === 'cancellation') {
-    const { data: cancelled, error } = await db.rpc('cancel_booking', { p_booking_id: id, p_reason: response || 'Customer request', p_actor: actor.id });
-    if (error) return { error: dbError(error), values };
-    if (cancelled !== true) return { error: ['Tempahan ini tidak boleh dibatalkan (sudah diambil atau sudah dibatalkan).', 'This booking cannot be cancelled (already picked up or already cancelled).'], values };
-    deposit = await returnDepositAfterCancel(id, actor);
+    const choice = cancelChoice(form);
+    if (!choice) return { error: CHOICE_REQUIRED, values };
+    const result = await cancelBooking({ bookingId: id, by: choice, reason: response || 'Customer request', actor });
+    if (!result.ok) return { error: result.code === 'failed' ? GENERIC_ERROR : NOT_CANCELLABLE, values };
+    cancelled = result;
   }
 
   if (decision === 'approved' && request.kind === 'date_change') {
@@ -410,9 +431,9 @@ export async function decideRequestAction(_prev: FormState, form: FormData): Pro
   });
   refresh(id);
   revalidatePath('/admin');
-  if (decision === 'approved' && request.kind === 'cancellation') {
+  if (cancelled) {
     revalidatePath(`/bookings/${id}`);
-    return { ok: cancelledMessage(['Tempahan dibatalkan dan penyewa dimaklumkan.', 'Booking cancelled and the renter told.'], deposit) };
+    return { ok: cancelledMessage(['Tempahan dibatalkan dan penyewa dimaklumkan.', 'Booking cancelled and the renter told.'], cancelled) };
   }
   if (decision === 'approved') {
     return { ok: ['Tarikh ditukar dan penyewa dimaklumkan. Harga asal dikekalkan; sebarang perbezaan diurus secara berasingan.', 'Dates changed and the renter told. The original price is kept; settle any difference separately.'] };
@@ -457,7 +478,10 @@ export async function moveBookingAction(_prev: FormState, form: FormData): Promi
   return { ok: ['Tempahan dipindahkan. Harga asal dikekalkan.', 'Booking moved. The original price is kept.'] };
 }
 
-/** Cancel a booking and free the unit. A deposit paid online comes back by itself; any other refund is a separate explicit action. */
+/**
+ * Cancel a booking and free the unit, with the admin's required choice: apply the car's cancellation rule, or refund
+ * everything. cancelBooking settles it: the refunds, the deposit, the host's earning, and tells the renter and the host.
+ */
 export async function cancelBookingAction(_prev: FormState, form: FormData): Promise<FormState> {
   const actor = await admin();
   if (!actor) return { error: FORBIDDEN };
@@ -465,20 +489,15 @@ export async function cancelBookingAction(_prev: FormState, form: FormData): Pro
   const id = bookingId(form);
   const reason = str(form, 'reason').slice(0, 2000);
   if (!id) return { error: INVALID_INPUT, values };
+  const choice = cancelChoice(form);
+  if (!choice) return { error: CHOICE_REQUIRED, values };
   if (reason.length < 3) return { error: ['Nyatakan sebab pembatalan. Penyewa akan nampak sebab ini.', 'Give a cancellation reason. The renter will see it.'], values };
 
-  const db = createServiceClient();
-  const { data: cancelled, error } = await db.rpc('cancel_booking', { p_booking_id: id, p_reason: reason, p_actor: actor.id });
-  if (error) return { error: dbError(error), values };
-  if (cancelled !== true) return { error: ['Tempahan ini tidak boleh dibatalkan (sudah diambil, dibatalkan atau tamat tempoh).', 'This booking cannot be cancelled (already picked up, cancelled or expired).'], values };
-  const deposit = await returnDepositAfterCancel(id, actor);
-  const { data: booking } = await db.from('bookings').select('customer_email, locale').eq('id', id).single();
-  if (booking) {
-    await enqueueEmail({ dedupeKey: `booking_cancelled:${id}`, to: booking.customer_email, locale: booking.locale, template: 'booking_cancelled', bookingId: id, data: { reason } });
-  }
+  const result = await cancelBooking({ bookingId: id, by: choice, reason, actor });
+  if (!result.ok) return { error: result.code === 'failed' ? GENERIC_ERROR : NOT_CANCELLABLE, values };
   refresh(id);
   revalidatePath('/admin');
   revalidatePath('/admin/calendar');
   revalidatePath(`/bookings/${id}`);
-  return { ok: cancelledMessage(['Tempahan dibatalkan dan tarikh dilepaskan.', 'Booking cancelled and the dates released.'], deposit) };
+  return { ok: cancelledMessage(['Tempahan dibatalkan dan tarikh dilepaskan.', 'Booking cancelled and the dates released.'], result) };
 }

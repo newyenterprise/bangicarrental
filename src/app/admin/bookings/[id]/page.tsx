@@ -4,6 +4,7 @@ import { AdminForm } from '@/components/admin/AdminForm';
 import { Disclosure, Empty, PageTitle, Row, Section, StatusTag } from '@/components/admin/ui';
 import { HandoverPanel } from '@/components/HandoverPanel';
 import { actorEmails, loadBooking } from '@/lib/admin/data';
+import type { Msg } from '@/lib/admin/form';
 import {
   AGREEMENT_STATUS,
   ATTENTION_REASON,
@@ -21,6 +22,8 @@ import {
 } from '@/lib/admin/labels';
 import { requireAdmin } from '@/lib/auth';
 import { isPaid, licenceCovers, missingDocuments } from '@/lib/booking-state';
+import { previewCancellation, type CancellationPreview } from '@/lib/cancellation';
+import { describePolicy, type CancelBy } from '@/lib/cancellation-rules';
 import { depositLeft, readHoldReasons } from '@/lib/deposit';
 import { PICKUP_BLOCKER_MESSAGE, expiredPapers } from '@/lib/handover-rules';
 import { getLocale, pick } from '@/lib/i18n/server';
@@ -42,6 +45,17 @@ import {
   releaseDepositAction,
   saveHandoverAction,
 } from './actions';
+
+/** Who or what cancelled a booking, as the settlement treated it. */
+const CANCELLED_BY: Record<CancelBy, Msg> = {
+  renter: ['Dibatalkan oleh penyewa', 'Cancelled by the renter'],
+  host: ['Dibatalkan oleh hos', 'Cancelled by the host'],
+  admin_policy: ['Admin (ikut peraturan kereta)', 'Admin (the car’s rule)'],
+  admin_full: ['Admin (bayaran balik penuh)', 'Admin (full refund)'],
+  no_show: ['Penyewa tidak hadir', 'Renter did not show up'],
+  deadline: ['Tarikh akhir tidak dipenuhi', 'Deadline missed'],
+  expired_papers: ['Dokumen kereta tamat', 'Car papers expired'],
+};
 
 export default async function AdminBookingPage({ params }: PageProps<'/admin/bookings/[id]'>) {
   const { id } = await params;
@@ -113,6 +127,23 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
   for (const paper of vehicle ? expiredPapers(vehicle, klDateKey(new Date())) : []) missing.push(L(...PICKUP_BLOCKER_MESSAGE[paper]));
 
   const canChange = booking.status === 'confirmed' && booking.rental_status === 'not_started';
+
+  // What cancelling now would give back under each choice, as cancelBooking works it out; shown before the admin confirms.
+  const [byRule, byFull] = canChange
+    ? await Promise.all([previewCancellation(booking.id, 'admin_policy'), previewCancellation(booking.id, 'admin_full')])
+    : [null, null];
+  const refundText = (preview: CancellationPreview | { ok: false } | null) =>
+    preview?.ok
+      ? `${L('sewa', 'rental')} ${formatRM(preview.refunds.rentalSen)}, ${L('caj perkhidmatan', 'service fee')} ${formatRM(preview.refunds.serviceFeeSen)}, ${L('deposit', 'deposit')} ${formatRM(preview.refunds.depositSen)} = ${formatRM(preview.refunds.totalSen)}`
+      : '';
+  const cancelChoices = [
+    { value: '', label: L('Pilih…', 'Choose…') },
+    {
+      value: 'admin_policy',
+      label: `${L('Ikut peraturan kereta', 'Apply the car’s rule')}${byRule?.ok ? ` (${byRule.outcome.refundPct}%): ${refundText(byRule)}` : ''}`,
+    },
+    { value: 'admin_full', label: `${L('Bayaran balik penuh', 'Full refund')}${byFull?.ok ? `: ${refundText(byFull)}` : ''}` },
+  ];
 
   return (
     <div className="mx-auto max-w-3xl space-y-4">
@@ -189,20 +220,36 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
               />
             </Disclosure>
             <Disclosure summary={L('Batalkan tempahan', 'Cancel booking')}>
+              {byRule?.ok && (
+                <div className="mb-3 text-sm" data-testid="admin-cancel-rule">
+                  <p className="font-semibold">{L('Peraturan pembatalan kereta ini', 'This car’s cancellation rule')}</p>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-5">
+                    {describePolicy(byRule.policy, locale).map((line) => (
+                      <li key={line}>{line}</li>
+                    ))}
+                  </ul>
+                  <p className="field-hint mt-2">
+                    {L(
+                      'Caj perkhidmatan hanya dipulangkan bersama bayaran balik penuh. Bayaran balik dibuat sebaik tempahan dibatalkan; deposit yang dibayar online dipulangkan dengan sendirinya.',
+                      'The service fee comes back only with a full refund. The refunds are made as soon as the booking is cancelled; a deposit paid online is returned automatically.',
+                    )}
+                  </p>
+                </div>
+              )}
               <AdminForm
                 action={cancelBookingAction}
                 hidden={hidden('cancel')}
                 danger
                 submitLabel={L('Batalkan tempahan', 'Cancel booking')}
-                confirm={
-                  onlineHeld
-                    ? L(
-                        'Batalkan tempahan ini dan lepaskan tarikhnya? Deposit yang dibayar online akan dipulangkan secara automatik; sewa dan caj perkhidmatan tidak.',
-                        'Cancel this booking and release its dates? The deposit paid online is returned automatically; the rental and service fee are not.',
-                      )
-                    : L('Batalkan tempahan ini dan lepaskan tarikhnya? Bayaran balik tidak dibuat secara automatik.', 'Cancel this booking and release its dates? No refund is made automatically.')
-                }
-                fields={[{ name: 'reason', label: L('Sebab (dipaparkan kepada penyewa)', 'Reason (shown to the renter)'), type: 'textarea', required: true }]}
+                confirm={L(
+                  'Batalkan tempahan ini dan lepaskan tarikhnya? Bayaran balik dibuat serta-merta dengan jumlah di bawah dan penyewa serta hos dimaklumkan.',
+                  'Cancel this booking and release its dates? The refunds are made now, with the amounts below, and the renter and the host are told.',
+                )}
+                confirmFields={['choice', 'reason']}
+                fields={[
+                  { name: 'choice', label: L('Cara membatalkan', 'How to cancel'), type: 'select', required: true, options: cancelChoices },
+                  { name: 'reason', label: L('Sebab (dipaparkan kepada penyewa)', 'Reason (shown to the renter)'), type: 'textarea', required: true },
+                ]}
               />
             </Disclosure>
           </>
@@ -211,6 +258,12 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
           <p className="notice mt-3 text-sm">
             {L('Dibatalkan', 'Cancelled')} {booking.cancelled_at ? formatDateTime(booking.cancelled_at, locale) : ''}
             {booking.cancellation_reason ? ` · ${booking.cancellation_reason}` : ''}
+          </p>
+        )}
+        {booking.status === 'cancelled' && booking.cancellation_outcome && (
+          <p className={`notice mt-2 text-sm ${booking.cancellation_settled_at ? '' : 'notice-warn font-semibold'}`} data-testid="cancellation-settlement">
+            {L(...CANCELLED_BY[booking.cancellation_outcome.by])} · {L('bayaran balik sewa', 'rental refund')} {booking.cancellation_outcome.refundPct}% ·{' '}
+            {booking.cancellation_settled_at ? L('Wang telah diselesaikan', 'Money settled') : L('Wang belum diselesaikan; tugas berjadual mencuba lagi', 'Money not settled yet; the scheduled task keeps trying')}
           </p>
         )}
       </Section>
@@ -585,7 +638,7 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
               <div className="mt-3">
                 <p className="field-hint mb-2">
                   {r.kind === 'cancellation'
-                    ? L('Meluluskan akan membatalkan tempahan dan melepaskan tarikh. Bayaran balik tidak dibuat secara automatik.', 'Approving cancels the booking and releases the dates. No refund is made automatically.')
+                    ? L('Meluluskan akan membatalkan tempahan, melepaskan tarikh dan membuat bayaran balik mengikut pilihan di bawah.', 'Approving cancels the booking, releases the dates and makes the refunds for the choice below.')
                     : L('Meluluskan akan menyemak konflik dahulu, kemudian memindahkan tempahan ke tarikh yang diminta.', 'Approving checks for conflicts first, then moves the booking to the requested dates.')}
                 </p>
                 <AdminForm
@@ -594,7 +647,7 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
                   compact
                   submitLabel={L('Hantar keputusan', 'Send decision')}
                   confirm={L('Hantar keputusan ini kepada penyewa?', 'Send this decision to the renter?')}
-                  confirmFields={['decision', 'response']}
+                  confirmFields={r.kind === 'cancellation' ? ['decision', 'choice', 'response'] : ['decision', 'response']}
                   fields={[
                     {
                       name: 'decision',
@@ -606,6 +659,10 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
                         { value: 'declined', label: L('Tolak', 'Decline') },
                       ],
                     },
+                    // Approving a cancellation needs the same choice as cancelling: the car's rule, or a full refund.
+                    ...(r.kind === 'cancellation'
+                      ? [{ name: 'choice', label: L('Jika diluluskan: cara membatalkan', 'If approved: how to cancel'), type: 'select' as const, options: cancelChoices }]
+                      : []),
                     { name: 'response', label: L('Mesej kepada penyewa', 'Message to the renter'), type: 'textarea', rows: 2 },
                   ]}
                 />

@@ -6,6 +6,8 @@ import { DriverStatusTag, StatusTags } from '@/components/renter/StatusTags';
 import { ensureAgreementCurrent, getCurrentAgreement } from '@/lib/agreements';
 import { requireUser } from '@/lib/auth';
 import { computeBookingState, licenceCovers, type NextAction } from '@/lib/booking-state';
+import { previewCancellation } from '@/lib/cancellation';
+import { describePolicy } from '@/lib/cancellation-rules';
 import { depositLeft } from '@/lib/deposit';
 import { MAX_BOOKING_DRIVERS, listAccountDrivers, listBookingDrivers } from '@/lib/drivers';
 import { fmt } from '@/lib/i18n/config';
@@ -21,6 +23,7 @@ import { createServiceClient, createUserClient } from '@/lib/supabase/server';
 import { formatDate, formatDateTime, toKlLocal } from '@/lib/time';
 import type { Agreement, Booking, BookingRequest, DepositTransaction, DocumentRow, Payment, Refund } from '@/lib/types';
 import { createDriver } from '@/app/(site)/account/drivers/actions';
+import { CancelBooking } from './CancelBooking';
 import { DriverPicker } from './DriverPicker';
 import { RequestForms } from './RequestForms';
 
@@ -50,7 +53,7 @@ function nextCopy(d: Dict, next: NextAction): { title: string; body: string; cta
 
 export default async function BookingPage({ params, searchParams }: PageProps<'/bookings/[id]'>) {
   const { id } = await params;
-  const driversNotice = (await searchParams).drivers;
+  const { drivers: driversNotice, cancelled: justCancelled } = await searchParams;
   if (!UUID.test(id)) notFound();
   const user = await requireUser(`/bookings/${id}`);
   const { locale, d } = await getI18n();
@@ -97,6 +100,8 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
     state.next === 'sign' ? `${base}/agreement` : state.next === 'ready' ? '#pickup' : state.driverId ? `/account/drivers/${state.driverId}?booking=${id}` : null;
   const open = booking.status === 'confirmed' && booking.rental_status === 'not_started';
   const deadline = new Date(new Date(booking.starts_at).getTime() - settings.verification_deadline_hours * 3600_000);
+  // What cancelling now would give back, as cancelBooking works it out; only while the booking can still be cancelled.
+  const cancelPreview = open ? await previewCancellation(id, 'renter') : null;
   const paid = booking.payment_status === 'paid' || booking.payment_status === 'partially_refunded' || booking.payment_status === 'refunded';
 
   // Car details are private; fetched with the service role only now that ownership is established. Before the
@@ -176,6 +181,10 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
             </Link>
           )}
         </section>
+
+        {justCancelled === '1' && booking.status === 'cancelled' && (
+          <p role="status" className="notice font-semibold" data-testid="cancelled-notice">{d.cancelOwn.done}</p>
+        )}
 
         {waitingForTransfer.map((r) => (
           <section key={r.id} className="notice notice-warn" role="status" data-testid="refund-waiting">
@@ -414,6 +423,20 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
               </div>
             ))}
           </section>
+        )}
+
+        {cancelPreview?.ok && (
+          <CancelBooking
+            bookingId={id}
+            rule={describePolicy(cancelPreview.policy, locale)}
+            rentalRefund={cancelPreview.refunds.rentalSen > 0 ? formatRM(cancelPreview.refunds.rentalSen) : null}
+            serviceFeeRefund={cancelPreview.refunds.serviceFeeSen > 0 ? formatRM(cancelPreview.refunds.serviceFeeSen) : null}
+            depositRefund={cancelPreview.refunds.depositSen > 0 ? formatRM(cancelPreview.refunds.depositSen) : null}
+            totalRefund={formatRM(cancelPreview.refunds.totalSen)}
+            totalSen={cancelPreview.refunds.totalSen}
+            serviceFeeKept={cancelPreview.booking.service_fee_sen > 0 && cancelPreview.refunds.serviceFeeSen === 0}
+            method={cancelPreview.method}
+          />
         )}
 
         {(open || requests.length > 0) && (

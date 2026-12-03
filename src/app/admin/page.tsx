@@ -18,6 +18,8 @@ import type { Agreement, Booking, DocumentRow, Host, Vehicle } from '@/lib/types
 type Joined<T> = T | T[] | null;
 const one = <T,>(value: Joined<T>): T | null => (Array.isArray(value) ? (value[0] ?? null) : value);
 type Ref = { id: string; reference: string; customer_name: string };
+/** A cancellation counts as stuck once it has been unsettled this long (the scheduled task retries every minute). */
+const UNSETTLED_AFTER_MS = 10 * 60_000;
 
 export default async function AdminTodayPage() {
   await requireAdmin('/admin');
@@ -31,7 +33,7 @@ export default async function AdminTodayPage() {
   const dayEnd = new Date(dayStart.getTime() + 86_400_000);
   const range = { from: dayStart.toISOString(), to: dayEnd.toISOString() };
 
-  const [pickups, returns, awaiting, unsigned, attention, refundIssues, requests, failedEmails, applications, listings, upcoming, payable, income, heldDeposits] = await Promise.all([
+  const [pickups, returns, awaiting, unsigned, attention, refundIssues, requests, failedEmails, applications, listings, upcoming, payable, income, heldDeposits, unsettled] = await Promise.all([
     db.from('bookings').select('*').eq('status', 'confirmed').eq('rental_status', 'not_started').gte('starts_at', range.from).lt('starts_at', range.to).order('starts_at'),
     db.from('bookings').select('*').eq('status', 'confirmed').neq('rental_status', 'returned').gte('ends_at', range.from).lt('ends_at', range.to).order('ends_at'),
     db.from('drivers').select('id, full_name, submitted_at').eq('status', 'submitted').order('submitted_at'),
@@ -56,6 +58,15 @@ export default async function AdminTodayPage() {
     platformIncomeThisMonth().catch(() => null),
     // Online deposits held back: a problem at the return, the admin's hold, or an automatic refund that failed for good.
     db.from('bookings').select('id, reference, customer_name, deposit_sen').eq('deposit_online', true).eq('deposit_status', 'collected').eq('deposit_hold', true).order('updated_at'),
+    // Cancelled bookings whose money has not been settled, after the scheduled task has had its chance to finish it.
+    db
+      .from('bookings')
+      .select('id, reference, customer_name, cancelled_at')
+      .eq('status', 'cancelled')
+      .not('cancellation_outcome', 'is', null)
+      .is('cancellation_settled_at', null)
+      .lt('cancelled_at', new Date(new Date().getTime() - UNSETTLED_AFTER_MS).toISOString())
+      .order('cancelled_at'),
   ]);
 
   // Ready-for-pickup needs drivers, documents and the current agreement for today's bookings.
@@ -364,6 +375,19 @@ export default async function AdminTodayPage() {
         ) : (
           <Empty>{L('Tidak dapat memuatkan pendapatan. Cuba muat semula.', 'Could not load the income. Try reloading.')}</Empty>
         )}
+      </Section>
+
+      <Section id="unsettled-cancellations" title={`${L('Pembatalan belum selesai', 'Cancellations not settled')} (${unsettled.data?.length ?? 0})`}>
+        {(unsettled.data ?? []).length === 0 && <Empty>{L('Semua pembatalan telah diselesaikan.', 'Every cancellation is settled.')}</Empty>}
+        {((unsettled.data ?? []) as (Ref & { cancelled_at: string | null })[]).map((b) => (
+          <BookingLink
+            key={b.id}
+            href={`/admin/bookings/${b.id}#payment`}
+            title={b.customer_name}
+            meta={`${b.reference}${b.cancelled_at ? ` · ${L('dibatalkan', 'cancelled')} ${formatDateTime(b.cancelled_at, locale)}` : ''}`}
+            tags={<span className="tag tag-danger">{L('Wang belum diselesaikan', 'Money not settled')}</span>}
+          />
+        ))}
       </Section>
 
       <Section id="payments" title={`${L('Bayaran perlu perhatian', 'Payments needing attention')} (${(attention.data?.length ?? 0) + refundProblems.length})`}>
