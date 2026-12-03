@@ -227,9 +227,17 @@ $$;
 -- Admin: the bank transfer to a host was made. Takes every unpaid, payable
 -- entry of the host (locked, so two payouts never take the same entry),
 -- refuses when they come to nothing or less, and records one payout for
--- their sum. A second submit of the same payout finds nothing to pay.
+-- their sum. A second submit of the same payout finds nothing to pay. With
+-- p_expected_sen (the amount the admin saw and transferred), a sum that has
+-- changed since is refused (AMOUNT_CHANGED) and nothing is recorded.
 -- ---------------------------------------------------------------------------
-create or replace function public.record_host_payout(p_host_id uuid, p_reference text, p_note text, p_actor uuid)
+create or replace function public.record_host_payout(
+  p_host_id uuid,
+  p_reference text,
+  p_note text,
+  p_actor uuid,
+  p_expected_sen int default null
+)
 returns jsonb
 language plpgsql
 security definer
@@ -260,6 +268,9 @@ begin
   if v_sum <= 0 then
     raise exception 'NOTHING_TO_PAY';
   end if;
+  if p_expected_sen is not null and v_sum <> p_expected_sen then
+    raise exception 'AMOUNT_CHANGED';
+  end if;
 
   insert into public.host_payouts (host_id, amount_sen, reference, note, paid_by)
   values (p_host_id, v_sum, left(trim(p_reference), 200), nullif(left(trim(coalesce(p_note, '')), 1000), ''), p_actor)
@@ -274,12 +285,12 @@ revoke all on function public.record_host_earning(uuid) from public, anon, authe
 revoke all on function public.record_missed_host_earnings(int) from public, anon, authenticated;
 revoke all on function public.record_host_ledger_entry(uuid, uuid, text, int, text, text, uuid) from public, anon, authenticated;
 revoke all on function public.host_balance(uuid) from public, anon, authenticated;
-revoke all on function public.record_host_payout(uuid, text, text, uuid) from public, anon, authenticated;
+revoke all on function public.record_host_payout(uuid, text, text, uuid, int) from public, anon, authenticated;
 grant execute on function public.record_host_earning(uuid) to service_role;
 grant execute on function public.record_missed_host_earnings(int) to service_role;
 grant execute on function public.record_host_ledger_entry(uuid, uuid, text, int, text, text, uuid) to service_role;
 grant execute on function public.host_balance(uuid) to service_role;
-grant execute on function public.record_host_payout(uuid, text, text, uuid) to service_role;
+grant execute on function public.record_host_payout(uuid, text, text, uuid, int) to service_role;
 
 -- ---------------------------------------------------------------------------
 -- host_bookings gains two columns at the end: the platform's commission and

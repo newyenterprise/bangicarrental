@@ -35,7 +35,8 @@ async function communityHost(hostId: string) {
 
 /**
  * Records the bank transfer the admin made to a host: every unpaid entry that is payable goes into one payout for
- * their sum. A double submit finds nothing left to pay and answers with the payout already recorded. The host is
+ * their sum, which must still be the amount the page showed (expected_sen); if it changed meanwhile nothing is
+ * recorded. A double submit finds nothing left to pay and answers with the payout already recorded. The host is
  * told by email. The audit keeps the amount, the number of entries and the reference; never the bank details.
  */
 export async function recordPayoutAction(_prev: FormState, form: FormData): Promise<FormState> {
@@ -45,14 +46,32 @@ export async function recordPayoutAction(_prev: FormState, form: FormData): Prom
   const hostId = Uuid.safeParse(form.get('host_id'));
   const reference = str(form, 'reference').slice(0, 200);
   const note = str(form, 'note').slice(0, 1000);
-  if (!hostId.success) return { error: INVALID_INPUT, values };
+  // The amount the page showed, which is what the admin transferred.
+  const expected = Number(str(form, 'expected_sen'));
+  if (!hostId.success || !Number.isInteger(expected) || expected <= 0) return { error: INVALID_INPUT, values };
   if (!reference) return { error: dbError({ message: 'REFERENCE_REQUIRED' }), values };
   const host = await communityHost(hostId.data);
   if (!host) return { error: INVALID_INPUT, values };
 
   const db = createServiceClient();
-  const { data, error } = await db.rpc('record_host_payout', { p_host_id: host.id, p_reference: reference, p_note: note, p_actor: actor.id });
+  const { data, error } = await db.rpc('record_host_payout', {
+    p_host_id: host.id,
+    p_reference: reference,
+    p_note: note,
+    p_actor: actor.id,
+    p_expected_sen: expected,
+  });
   if (error) {
+    // Something was added to or taken off what the host is owed after the page was opened: nothing was recorded.
+    if (error.message?.includes('AMOUNT_CHANGED')) {
+      return {
+        error: [
+          'Jumlah yang perlu dibayar kepada hos ini telah berubah sejak halaman dibuka. Tiada bayaran direkodkan. Muat semula halaman dan semak jumlahnya sebelum membayar.',
+          'The amount owed to this host has changed since the page was opened. No payout was recorded. Reload the page and check the amount before paying.',
+        ],
+        values,
+      };
+    }
     if (error.message?.includes('NOTHING_TO_PAY')) {
       // Most likely the same form sent twice: the first payout took everything.
       const { data: earlier } = await db

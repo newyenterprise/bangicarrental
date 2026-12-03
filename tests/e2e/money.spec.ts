@@ -477,28 +477,49 @@ test.describe('refunds by bank transfer', () => {
     await admin.goto('/admin/payouts');
     await expect(row.getByLabel('Rujukan pindahan bank')).toHaveAttribute('required', '');
     const transfer = `PAY-${RUN.toUpperCase()}-${tag.toUpperCase()}`;
+
+    // While the page is open, RM1 more becomes owed: the RM360 shown is no longer the amount, so nothing is recorded.
+    const adjusted = await db.rpc('record_host_ledger_entry', {
+      p_host_id: hostId, p_booking_id: null, p_kind: 'adjustment', p_amount_sen: 100, p_note: 'Pelarasan ujian', p_idempotency_key: `e2e-${RUN}-${tag}-adj`, p_actor: adminUser,
+    });
+    expect(adjusted.data).toBe('recorded');
     await row.getByLabel('Rujukan pindahan bank').fill(transfer);
     await row.getByRole('button', { name: 'Rekod bayaran' }).click();
     await expect(admin.getByRole('dialog')).toContainText('RM360');
+    await admin.getByRole('button', { name: 'Ya, teruskan' }).click();
+    await expect(row.getByRole('alert')).toContainText('telah berubah sejak halaman dibuka');
+    expect((await db.from('host_payouts').select('id').eq('host_id', hostId)).data).toEqual([]);
+    expect(await earnings()).toEqual([{ kind: 'earning', amount_sen: 36000, payout_id: null }]);
+    expect((await db.from('email_outbox').select('id').eq('template', 'host_payout_sent').eq('to_email', hostMail)).data).toEqual([]);
+
+    // Reloaded, the page shows RM361 owed, and that is recorded. The entry is payable from the database's clock,
+    // which can run a moment ahead of the app's, so the page may need another reload to count it.
+    await expect(async () => {
+      await admin.goto('/admin/payouts');
+      await expect(row.getByTestId('payable-balance')).toHaveText('RM361', { timeout: 2_000 });
+    }).toPass({ timeout: 30_000 });
+    await row.getByLabel('Rujukan pindahan bank').fill(transfer);
+    await row.getByRole('button', { name: 'Rekod bayaran' }).click();
+    await expect(admin.getByRole('dialog')).toContainText('RM361');
     await admin.getByRole('button', { name: 'Ya, teruskan' }).click();
     // The paid host leaves the list of hosts owed (its form with it) once the page refreshes.
     await expect(admin.getByTestId(`payable-${hostId}`)).toHaveCount(0);
 
     const { data: payouts } = await db.from('host_payouts').select('id, amount_sen, reference, paid_by').eq('host_id', hostId);
-    expect(payouts).toEqual([{ id: expect.any(String), amount_sen: 36000, reference: transfer, paid_by: adminUser }]);
+    expect(payouts).toEqual([{ id: expect.any(String), amount_sen: 36100, reference: transfer, paid_by: adminUser }]);
     const payoutId = payouts![0].id as string;
     expect(await earnings()).toEqual([{ kind: 'earning', amount_sen: 36000, payout_id: payoutId }]);
     // The payout is under the past payouts, and the host is still not owed anything after a reload.
     await admin.goto('/admin/payouts');
     await expect(admin.getByTestId(`payable-${hostId}`)).toHaveCount(0);
     await expect(admin.getByTestId(`payout-${payoutId}`)).toContainText(transfer);
-    await expect(admin.getByTestId(`payout-${payoutId}`)).toContainText('RM360');
+    await expect(admin.getByTestId(`payout-${payoutId}`)).toContainText('RM361');
 
     // The host is emailed once with the amount and the reference; the audit names them too; neither has the account number.
     const { data: mail } = await db.from('email_outbox').select('to_email, booking_id, data').eq('template', 'host_payout_sent').eq('to_email', hostMail);
-    expect(mail).toEqual([{ to_email: hostMail, booking_id: null, data: { name: 'Zainab E2E', amount_sen: 36000, reference: transfer } }]);
+    expect(mail).toEqual([{ to_email: hostMail, booking_id: null, data: { name: 'Zainab E2E', amount_sen: 36100, reference: transfer } }]);
     const { data: audited } = await db.from('audit_log').select('actor_id, metadata').eq('action', 'host_payout.recorded').eq('entity_id', payoutId);
-    expect(audited).toEqual([{ actor_id: adminUser, metadata: { host_id: hostId, amount_sen: 36000, entries: 1, reference: transfer } }]);
+    expect(audited).toEqual([{ actor_id: adminUser, metadata: { host_id: hostId, amount_sen: 36100, entries: 2, reference: transfer } }]);
     const everywhere = JSON.stringify([
       (await db.from('audit_log').select('*').or(`actor_id.eq.${adminUser},booking_id.eq.${booked.id},entity_id.eq.${payoutId}`)).data,
       (await db.from('email_outbox').select('*').or(`to_email.eq."${hostMail}",booking_id.eq.${booked.id}`)).data,
@@ -511,7 +532,7 @@ test.describe('refunds by bank transfer', () => {
     await expect(host.getByTestId('earnings-unpaid')).toHaveCount(0);
     const paid = host.getByTestId(`host-payout-${payoutId}`);
     await expect(paid).toContainText(transfer);
-    await expect(paid).toContainText('RM360');
+    await expect(paid).toContainText('RM361');
     await paid.locator('summary').click();
     await expect(paid).toContainText(booked.reference);
     await setLanguage(host, 'en');

@@ -461,9 +461,9 @@ describe('the host ledger', () => {
   let returnedBooking: string;
   let secondReturnedBooking: string;
 
-  // A paid booking of the listed car (rental 24000, commission 2400, host earnings 21600) that has been returned.
-  const returned = async (day: number) => {
-    const h = await hold(listedCar, at(day), at(day + 2), `ledger-${day}@example.test`);
+  // A paid booking of the listed car, or the car given (rental 24000, commission 2400, host earnings 21600), that has been returned.
+  const returned = async (day: number, car = listedCar) => {
+    const h = await hold(car, at(day), at(day + 2), `ledger-${day}@example.test`);
     expect((await one<{ r: string }>('select public.record_payment_success($1,$2,$3,$4) as r', [h.booking_id, `cs_${h.reference}`, `pi_${h.reference}`, 45200])).r).toBe('paid');
     await db.query("update bookings set rental_status = 'returned' where id = $1", [h.booking_id]);
     return h.booking_id;
@@ -606,7 +606,7 @@ describe('the host ledger', () => {
       'public.record_missed_host_earnings(int)',
       'public.record_host_ledger_entry(uuid, uuid, text, int, text, text, uuid)',
       'public.host_balance(uuid)',
-      'public.record_host_payout(uuid, text, text, uuid)',
+      'public.record_host_payout(uuid, text, text, uuid, int)',
     ]) {
       const p = await one(
         `select has_function_privilege('anon', $1, 'execute') as anon, has_function_privilege('authenticated', $1, 'execute') as authed,
@@ -615,6 +615,38 @@ describe('the host ledger', () => {
       );
       expect(p, fn).toEqual({ anon: false, authed: false, service: true });
     }
+  });
+
+  it('refuses a payout whose amount changed since the admin saw it, and records nothing', async () => {
+    const userC = await createUser(db, 'ledger-c@example.test');
+    const hostC = await createHost(db, userC);
+    const carC = (
+      await one<{ id: string }>(
+        `insert into vehicles (model_id, host_id, label, registration_no, listing_status, daily_rate_sen, deposit_sen)
+         values ($1, $2, 'C-LISTED', 'REG C-LISTED', 'listed', 12000, 20000) returning id`,
+        [serena, hostC],
+      )
+    ).id;
+    const first = await returned(70, carC);
+    const second = await returned(73, carC);
+    await db.query('select public.record_host_earning($1)', [first]);
+    // The admin sees and transfers 21600; meanwhile a second return adds another 21600.
+    await db.query('select public.record_host_earning($1)', [second]);
+    await expect(db.query("select public.record_host_payout($1, 'TRX-20', '', $2, 21600)", [hostC, admin])).rejects.toThrow(/AMOUNT_CHANGED/);
+    expect((await db.query('select 1 from host_payouts where host_id = $1', [hostC])).rows).toHaveLength(0);
+    expect((await db.query('select 1 from host_ledger where host_id = $1 and payout_id is not null', [hostC])).rows).toHaveLength(0);
+    expect((await one('select public.host_balance($1) as b', [hostC])).b).toBe(43200);
+    // With the amount owed now, it goes through.
+    const p = (await one<{ r: { amount_sen: number; entries: number } }>("select public.record_host_payout($1, 'TRX-21', '', $2, 43200) as r", [hostC, admin])).r;
+    expect(p).toMatchObject({ amount_sen: 43200, entries: 2 });
+    expect((await one('select public.host_balance($1) as b', [hostC])).b).toBe(0);
+  });
+
+  it('leaves no four-argument payout function behind', async () => {
+    const { rows } = await db.query<{ args: string }>(
+      "select pg_get_function_identity_arguments(p.oid) as args from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = 'record_host_payout'",
+    );
+    expect(rows).toEqual([{ args: 'p_host_id uuid, p_reference text, p_note text, p_actor uuid, p_expected_sen integer' }]);
   });
 
   it('shows the host the commission and their earnings on host_bookings', async () => {

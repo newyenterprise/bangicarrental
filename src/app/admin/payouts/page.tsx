@@ -119,7 +119,7 @@ export default async function AdminPayoutsPage() {
               <div className="mt-4">
                 <AdminForm
                   action={recordPayoutAction}
-                  hidden={{ host_id: host.id, form_id: `payout-${host.id}-` }}
+                  hidden={{ host_id: host.id, expected_sen: String(balanceSen), form_id: `payout-${host.id}-` }}
                   submitLabel={L('Rekod bayaran', 'Record the payout')}
                   confirm={L(
                     `Pastikan pindahan bank sebanyak ${formatRM(balanceSen)} telah dibuat kepada ${hostName(host)}. Semua catatan yang belum dibayar akan ditandakan sebagai dibayar dan hos dimaklumkan.`,
