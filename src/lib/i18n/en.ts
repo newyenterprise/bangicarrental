@@ -534,6 +534,7 @@ export const en: Dict = {
     refundPending: 'Refund of {amount} is being processed',
     refundDone: 'Refund of {amount} has been issued',
     refundFailed: 'Refund of {amount} failed. We’ll contact you.',
+    refundCancelled: 'Refund of {amount} was cancelled',
   },
   statuses: {
     booking: {

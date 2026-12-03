@@ -603,6 +603,87 @@ describe('cancelling a paid booking', () => {
   });
 });
 
+describe('cancelling a refund waiting for a bank transfer', () => {
+  let admin: string;
+  const payByBillplz = async (bookingId: string) => {
+    const bill = `bill_${bookingId}`;
+    const { total_sen } = await one<{ total_sen: number }>('select total_sen from bookings where id = $1', [bookingId]);
+    await db.query("insert into payments (booking_id, provider, checkout_session_id, amount_sen, status) values ($1, 'billplz', $2, $3, 'open')", [bookingId, bill, total_sen]);
+    expect((await one<{ r: string }>('select public.record_payment_success($1,$2,$3,$4) as r', [bookingId, bill, bill, total_sen])).r).toBe('paid');
+  };
+  const refund = async (bookingId: string, purpose: string, amount: number, key = `key-${crypto.randomUUID()}`) =>
+    (await one<{ r: { refund_id: string; status: string } }>('select public.request_booking_refund($1,$2,$3,$4,$5,$6) as r', [bookingId, purpose, amount, 'Returned', key, null])).r;
+  const cancelRefund = async (refundId: string, reason = 'Wrong amount typed') =>
+    (await one<{ r: string }>('select public.cancel_manual_refund($1, $2, $3) as r', [refundId, reason, admin])).r;
+
+  beforeAll(async () => {
+    admin = await createUser(db, 'cancel-refund-admin@example.test', true);
+  });
+
+  it('marks a pending bank-transfer refund failed with the reason, once, keeping the row and the audit trail', async () => {
+    const b = (await hold(listedCar, at(100), at(101), 'cancel-refund@example.test')).booking_id;
+    await payByBillplz(b);
+    const release = await refund(b, 'deposit', 20000, `deposit-release:${b}`);
+    await expect(db.query('select public.cancel_manual_refund($1, $2, $3)', [release.refund_id, '  ', admin])).rejects.toThrow(/REASON_REQUIRED/);
+    expect(await cancelRefund(release.refund_id)).toBe('cancelled');
+    expect(await one('select status, failure_reason from refunds where id = $1', [release.refund_id])).toEqual({
+      status: 'failed', failure_reason: 'cancelled: Wrong amount typed',
+    });
+    expect(await cancelRefund(release.refund_id)).toBe('duplicate');
+    expect((await db.query('select 1 from refunds where booking_id = $1', [b])).rows).toHaveLength(1);
+    expect(await one("select actor_id, actor_role, entity_id, metadata from audit_log where booking_id = $1 and action = 'refund.cancelled'", [b])).toEqual({
+      actor_id: admin, actor_role: 'admin', entity_id: release.refund_id,
+      metadata: { amount_sen: 20000, purpose: 'deposit', reason: 'Wrong amount typed' },
+    });
+
+    // The deposit is reachable again: nothing is pending, so it can be deducted from, refunded under the next
+    // release key (one failed release refund: ':1') and settled.
+    expect(await one('select public.settle_used_deposit($1, null) as r', [b])).toEqual({ r: 'left' });
+    await db.query("select public.record_deposit_transaction($1, 'deduction', 5000, null, 'Scratch', $2, $3)", [b, `cr-deduct-${b}`, admin]);
+    const again = await refund(b, 'deposit', 15000, `deposit-release:${b}:1`);
+    expect(again.status).toBe('pending');
+    await db.query("select public.complete_manual_refund($1, 'TRX-CR1', $2)", [again.refund_id, admin]);
+    expect(await one('select deposit_status, payment_status, refunded_sen from bookings where id = $1', [b])).toEqual({
+      deposit_status: 'settled', payment_status: 'paid', refunded_sen: 0,
+    });
+  });
+
+  it('keeps the payment status right after a cancelled rental refund', async () => {
+    const b = (await hold(listedCar, at(103), at(104), 'cancel-refund-rental@example.test')).booking_id;
+    await payByBillplz(b);
+    const paidPart = await refund(b, 'rental', 2000);
+    await db.query("select public.complete_manual_refund($1, 'TRX-CR2', $2)", [paidPart.refund_id, admin]);
+    const wrong = await refund(b, 'rental', 10000);
+    expect(await cancelRefund(wrong.refund_id)).toBe('cancelled');
+    expect(await one('select payment_status, refunded_sen from bookings where id = $1', [b])).toEqual({ payment_status: 'partially_refunded', refunded_sen: 2000 });
+    // The cancelled amount no longer counts against the cap.
+    expect((await refund(b, 'rental', 10000)).status).toBe('pending');
+  });
+
+  it('refuses a card refund, a paid refund and an unknown one', async () => {
+    const h = await hold(listedCar, at(106), at(107), 'cancel-refund-card@example.test');
+    const { total_sen } = await one<{ total_sen: number }>('select total_sen from bookings where id = $1', [h.booking_id]);
+    await db.query('select public.record_payment_success($1,$2,$3,$4)', [h.booking_id, `cs_${h.reference}`, `pi_${h.reference}`, total_sen]);
+    const card = await refund(h.booking_id, 'rental', 1000);
+    await expect(cancelRefund(card.refund_id)).rejects.toThrow(/NOT_MANUAL/);
+    const b = (await hold(listedCar, at(109), at(110), 'cancel-refund-paid@example.test')).booking_id;
+    await payByBillplz(b);
+    const paid = await refund(b, 'rental', 1000);
+    await db.query("select public.complete_manual_refund($1, 'TRX-CR3', $2)", [paid.refund_id, admin]);
+    await expect(cancelRefund(paid.refund_id)).rejects.toThrow(/NOT_PENDING/);
+    await expect(cancelRefund(crypto.randomUUID())).rejects.toThrow(/NOT_FOUND/);
+  });
+
+  it('keeps cancelling a refund to the server', async () => {
+    const p = await one(
+      `select has_function_privilege('anon', $1, 'execute') as anon, has_function_privilege('authenticated', $1, 'execute') as authed,
+              has_function_privilege('service_role', $1, 'execute') as service`,
+      ['public.cancel_manual_refund(uuid, text, uuid)'],
+    );
+    expect(p).toEqual({ anon: false, authed: false, service: true });
+  });
+});
+
 describe('the host ledger', () => {
   let admin: string;
   let userA: string;

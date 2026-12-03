@@ -22,8 +22,29 @@ vi.mock('stripe', () => {
 });
 
 process.env.STRIPE_SECRET_KEY = 'sk_test_unit';
-const { issueRefund, refundable } = await import('@/lib/refunds');
+const { isCancelledRefund, issueRefund, refundable, waitingForTransfer } = await import('@/lib/refunds');
 const { handleStripeEvent } = await import('@/lib/payments');
+
+describe('refunds waiting for a bank transfer, as the renter sees them', () => {
+  const payments = [
+    { id: 'p-bill', provider: 'billplz' as const },
+    { id: 'p-card', provider: 'stripe' as const },
+  ];
+  const row = (id: string, payment_id: string, status: Refund['status'], failure_reason: string | null = null) => ({ id, payment_id, status, failure_reason });
+
+  it('lists a pending refund of a Billplz or cash payment, and not a card refund', () => {
+    const waiting = waitingForTransfer([row('r1', 'p-bill', 'pending'), row('r2', 'p-card', 'pending'), row('r3', 'p-bill', 'succeeded')], payments);
+    expect(waiting.map((r) => r.id)).toEqual(['r1']);
+  });
+
+  it('stops saying it waits once the admin cancelled it, and tells a cancelled refund from a failed one', () => {
+    const cancelled = row('r1', 'p-bill', 'failed', 'cancelled: Wrong amount typed');
+    expect(waitingForTransfer([cancelled], payments)).toEqual([]);
+    expect(isCancelledRefund(cancelled)).toBe(true);
+    expect(isCancelledRefund(row('r2', 'p-card', 'failed', 'card_declined'))).toBe(false);
+    expect(isCancelledRefund(row('r3', 'p-bill', 'pending'))).toBe(false);
+  });
+});
 
 describe('refundable', () => {
   const booking = { rental_total_sen: 24000, service_fee_sen: 1200, deposit_sen: 20000, deposit_online: true };

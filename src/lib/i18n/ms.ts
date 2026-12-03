@@ -536,6 +536,7 @@ export const ms = {
     refundPending: 'Bayaran balik {amount} sedang diproses',
     refundDone: 'Bayaran balik {amount} telah dibuat',
     refundFailed: 'Bayaran balik {amount} gagal. Kami akan hubungi anda.',
+    refundCancelled: 'Bayaran balik {amount} dibatalkan',
   },
   statuses: {
     booking: {

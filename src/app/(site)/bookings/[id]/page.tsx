@@ -13,6 +13,7 @@ import { getI18n } from '@/lib/i18n/server';
 import type { Dict } from '@/lib/i18n/ms';
 import { pickupInstructionsFor } from '@/lib/host/rules';
 import { formatRM } from '@/lib/money';
+import { isCancelledRefund, waitingForTransfer as refundsWaitingForTransfer } from '@/lib/refunds';
 import { depositStatusKey } from '@/lib/pricing';
 import { UUID } from '@/lib/renter/data';
 import { getSettings, localized } from '@/lib/settings';
@@ -85,10 +86,8 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
     state = computeBookingState({ booking, drivers, documents, agreement });
   }
   // A refund of a Billplz or cash payment waits for the owner's bank transfer; the renter is asked for bank details if none are saved.
-  const waitingForTransfer = refunds.filter((r) => {
-    const provider = payments.find((p) => p.id === r.payment_id)?.provider;
-    return r.status === 'pending' && !!provider && provider !== 'stripe';
-  });
+  // A refund the admin cancelled is no longer pending, so it stops showing as waiting.
+  const waitingForTransfer = refundsWaitingForTransfer(refunds, payments);
   const hasBankDetails = waitingForTransfer.length
     ? !!(await supabase.from('renter_bank_details').select('user_id').eq('user_id', user.id).maybeSingle()).data
     : true;
@@ -264,7 +263,16 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
             {refunds.filter((r) => !waitingForTransfer.includes(r)).map((r) => (
               <div key={r.id} className="row-line last:border-b-0">
                 <dt className="text-sm">
-                  {fmt(r.status === 'succeeded' ? d.request.refundDone : r.status === 'failed' ? d.request.refundFailed : d.request.refundPending, { amount: formatRM(r.amount_sen) })}
+                  {fmt(
+                    r.status === 'succeeded'
+                      ? d.request.refundDone
+                      : isCancelledRefund(r)
+                        ? d.request.refundCancelled
+                        : r.status === 'failed'
+                          ? d.request.refundFailed
+                          : d.request.refundPending,
+                    { amount: formatRM(r.amount_sen) },
+                  )}
                   <span className="block text-muted">{formatDate(r.created_at, locale)}</span>
                 </dt>
                 <dd>{r.status === 'succeeded' ? `-${formatRM(r.amount_sen)}` : ''}</dd>

@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { AdminForm } from '@/components/admin/AdminForm';
-import { Empty, PageTitle, Row, Section } from '@/components/admin/ui';
+import { Disclosure, Empty, PageTitle, Row, Section } from '@/components/admin/ui';
 import { REFUND_PURPOSE } from '@/lib/admin/labels';
 import { requireAdmin } from '@/lib/auth';
 import { getLocale, pick } from '@/lib/i18n/server';
@@ -8,13 +8,13 @@ import { formatRM } from '@/lib/money';
 import { createServiceClient } from '@/lib/supabase/server';
 import { formatDateTime } from '@/lib/time';
 import type { Booking, Payment, Refund } from '@/lib/types';
-import { completeRefundAction } from './actions';
+import { cancelRefundAction, completeRefundAction } from './actions';
 
 type Joined<T> = T | T[] | null;
 const one = <T,>(value: Joined<T>): T | null => (Array.isArray(value) ? (value[0] ?? null) : value);
 
 type QueueRow = Pick<Refund, 'id' | 'purpose' | 'amount_sen' | 'reason' | 'created_at'> & {
-  bookings: Joined<Pick<Booking, 'id' | 'reference' | 'customer_name' | 'customer_email' | 'customer_phone' | 'renter_id'>>;
+  bookings: Joined<Pick<Booking, 'id' | 'reference' | 'customer_name' | 'customer_email' | 'customer_phone' | 'renter_id' | 'deposit_hold'>>;
   payments: Joined<Pick<Payment, 'provider'>>;
 };
 
@@ -32,7 +32,7 @@ export default async function AdminRefundsPage() {
   // A card refund is made by Stripe itself and is never completed here.
   const { data } = await db
     .from('refunds')
-    .select('id, purpose, amount_sen, reason, created_at, bookings!inner(id, reference, customer_name, customer_email, customer_phone, renter_id), payments!inner(provider)')
+    .select('id, purpose, amount_sen, reason, created_at, bookings!inner(id, reference, customer_name, customer_email, customer_phone, renter_id, deposit_hold), payments!inner(provider)')
     .eq('status', 'pending')
     .neq('payments.provider', 'stripe')
     .order('created_at');
@@ -77,12 +77,23 @@ export default async function AdminRefundsPage() {
         if (!booking) return null;
         const bank = booking.renter_id ? (details.get(booking.renter_id) ?? null) : null;
         const provider = one(refund.payments)?.provider;
+        // A deposit held back after its return was queued (for example a problem found later): check before paying it.
+        const heldBack = refund.purpose === 'deposit' && booking.deposit_hold;
         return (
           <Section
             key={refund.id}
             id={`refund-${refund.id}`}
             title={`${booking.reference} · ${formatRM(refund.amount_sen)}`}
-            aside={<span className="tag tag-warn">{L(...(REFUND_PURPOSE[refund.purpose] ?? REFUND_PURPOSE.rental))}</span>}
+            aside={
+              <span className="flex flex-wrap justify-end gap-1">
+                {heldBack && (
+                  <span className="tag tag-danger" data-testid="refund-deposit-held">
+                    Deposit ditahan / Deposit on hold
+                  </span>
+                )}
+                <span className="tag tag-warn">{L(...(REFUND_PURPOSE[refund.purpose] ?? REFUND_PURPOSE.rental))}</span>
+              </span>
+            }
           >
             <div data-testid={`refund-${refund.id}`}>
               <dl>
@@ -140,6 +151,24 @@ export default async function AdminRefundsPage() {
                   ]}
                 />
               </div>
+              <Disclosure summary={L('Batalkan bayaran balik ini', 'Cancel this refund')}>
+                <p className="field-hint mb-3">
+                  {L(
+                    'Untuk bayaran balik yang salah atau tidak lagi perlu. Ia disimpan sebagai dibatalkan dan tidak lagi dikira. Deposit yang tidak ditahan akan dijadualkan semula untuk dipulangkan; tahan deposit di halaman tempahan dahulu untuk menyimpannya.',
+                    'For a refund that is wrong or no longer due. It is kept as cancelled and no longer counts. A deposit that is not held is scheduled to be returned again; hold the deposit on the booking page first to keep it.',
+                  )}
+                </p>
+                <AdminForm
+                  action={cancelRefundAction}
+                  hidden={{ refund_id: refund.id, form_id: `cancel-${refund.id}-` }}
+                  danger
+                  compact
+                  submitLabel={L('Batalkan bayaran balik', 'Cancel the refund')}
+                  confirm={L('Batalkan bayaran balik ini? Ia tidak lagi menunggu pindahan bank.', 'Cancel this refund? It will no longer wait for a bank transfer.')}
+                  confirmFields={['reason']}
+                  fields={[{ name: 'reason', label: L('Sebab', 'Reason'), type: 'textarea', rows: 2, required: true }]}
+                />
+              </Disclosure>
             </div>
           </Section>
         );

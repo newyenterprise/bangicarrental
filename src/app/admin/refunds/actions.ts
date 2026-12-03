@@ -70,3 +70,47 @@ export async function completeRefundAction(_prev: FormState, form: FormData): Pr
   }
   return { ok: ['Bayaran balik direkodkan sebagai dibayar dan penyewa dimaklumkan.', 'The refund is recorded as paid and the renter has been told.'] };
 }
+
+/**
+ * Withdraws a refund that is waiting for a bank transfer (for example one with the wrong amount, or a deposit
+ * release queued before a problem was found), with a reason. The database keeps the refund, marked failed as
+ * cancelled, so it no longer counts against what can be refunded; a card refund is refused there. A deposit
+ * that is not held comes back into the scheduled task's catch-up, and the admin can return it again from the
+ * booking page; hold it first to keep it.
+ */
+export async function cancelRefundAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const actor = await admin();
+  if (!actor) return { error: FORBIDDEN };
+  const values = echo(form);
+  const refundId = Uuid.safeParse(form.get('refund_id'));
+  const reason = str(form, 'reason').slice(0, 500);
+  if (!refundId.success) return { error: INVALID_INPUT, values };
+  if (reason.length < 3) return { error: ['Nyatakan sebab bayaran balik ini dibatalkan.', 'Give the reason for cancelling this refund.'], values };
+
+  const db = createServiceClient();
+  const { data, error } = await db.rpc('cancel_manual_refund', { p_refund_id: refundId.data, p_reason: reason, p_actor: actor.id });
+  if (error) return { error: dbError(error), values };
+
+  const { data: refund } = await db.from('refunds').select('id, booking_id, purpose, amount_sen').eq('id', refundId.data).maybeSingle();
+  if (data === 'cancelled' && refund) {
+    await audit({
+      actor,
+      action: 'refund.cancel_recorded',
+      bookingId: refund.booking_id,
+      entityType: 'refund',
+      entityId: refund.id,
+      metadata: { amount_sen: refund.amount_sen, purpose: refund.purpose },
+    });
+  }
+  revalidatePath('/admin/refunds');
+  revalidatePath('/admin');
+  if (refund) {
+    revalidatePath(`/admin/bookings/${refund.booking_id}`);
+    revalidatePath(`/bookings/${refund.booking_id}`);
+  }
+
+  if (data === 'duplicate') {
+    return { warn: ['Bayaran balik ini sudah dibatalkan. Tiada apa-apa diubah.', 'This refund was already cancelled. Nothing was changed.'] };
+  }
+  return { ok: ['Bayaran balik dibatalkan. Ia tidak lagi menunggu pindahan bank.', 'The refund is cancelled. It is no longer waiting for a bank transfer.'] };
+}

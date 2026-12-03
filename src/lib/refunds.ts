@@ -5,7 +5,7 @@ import type { SessionUser } from './auth';
 import { enqueueEmail } from './email/outbox';
 import { getStripe, mapRefundStatus, notifyRefund } from './payments';
 import { createServiceClient } from './supabase/server';
-import type { Booking, DepositTransaction, Refund, RefundPurpose } from './types';
+import type { Booking, DepositTransaction, Payment, Refund, RefundPurpose } from './types';
 
 export const REFUND_PURPOSES: readonly RefundPurpose[] = ['rental', 'service_fee', 'deposit'];
 
@@ -32,6 +32,22 @@ export function refundable(
     serviceFee: Math.max(0, booking.service_fee_sen - committed('service_fee')),
     deposit: booking.deposit_online ? Math.max(0, booking.deposit_sen - usedOtherwise - committed('deposit')) : 0,
   };
+}
+
+/** A refund the admin withdrew before paying it (cancel_manual_refund): kept, marked failed as 'cancelled: <reason>'. */
+export function isCancelledRefund(refund: Pick<Refund, 'status' | 'failure_reason'>): boolean {
+  return refund.status === 'failed' && !!refund.failure_reason?.startsWith('cancelled:');
+}
+
+/**
+ * The refunds of a Billplz or cash payment still waiting for the owner's bank transfer: pending and not paid by
+ * card. A refund the admin cancelled is failed, so it no longer waits.
+ */
+export function waitingForTransfer<R extends Pick<Refund, 'payment_id' | 'status'>>(refunds: R[], payments: Pick<Payment, 'id' | 'provider'>[]): R[] {
+  return refunds.filter((r) => {
+    const provider = payments.find((p) => p.id === r.payment_id)?.provider;
+    return r.status === 'pending' && !!provider && provider !== 'stripe';
+  });
 }
 
 export type RefundResult =

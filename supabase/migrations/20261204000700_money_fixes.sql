@@ -136,3 +136,60 @@ $$;
 
 revoke all on function public.schedule_cancelled_deposit_release(uuid, uuid) from public, anon, authenticated;
 grant execute on function public.schedule_cancelled_deposit_release(uuid, uuid) to service_role;
+
+-- ---------------------------------------------------------------------------
+-- Admin: withdraws a refund that is waiting for a bank transfer (a Billplz or
+-- cash payment), for example one with the wrong amount, or a deposit release
+-- queued before a problem was found. The reason is required. The refund is
+-- kept, marked failed with 'cancelled: <reason>', so it no longer counts
+-- against the caps or blocks a deduction or a settlement; nothing is removed.
+-- A card refund is left to Stripe and refused here. 'cancelled', or
+-- 'duplicate' when it was already cancelled.
+-- ---------------------------------------------------------------------------
+create or replace function public.cancel_manual_refund(p_refund_id uuid, p_reason text, p_actor uuid)
+returns text
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_refund public.refunds;
+  v_provider text;
+  v_reason text := left(trim(coalesce(p_reason, '')), 500);
+begin
+  if v_reason = '' then
+    raise exception 'REASON_REQUIRED';
+  end if;
+  select * into v_refund from public.refunds where id = p_refund_id;
+  if not found then
+    raise exception 'NOT_FOUND';
+  end if;
+  -- The booking first, as every other money function locks it.
+  perform 1 from public.bookings where id = v_refund.booking_id for update;
+  select * into v_refund from public.refunds where id = p_refund_id for update;
+  if v_refund.status = 'failed' and coalesce(v_refund.failure_reason, '') like 'cancelled:%' then
+    return 'duplicate';
+  end if;
+  if v_refund.status <> 'pending' then
+    raise exception 'NOT_PENDING';
+  end if;
+  select provider into v_provider from public.payments where id = v_refund.payment_id;
+  if v_provider = 'stripe' then
+    raise exception 'NOT_MANUAL';
+  end if;
+
+  update public.refunds
+    set status = 'failed', failure_reason = 'cancelled: ' || v_reason, updated_at = now()
+    where id = p_refund_id;
+  perform public.sync_refund_totals(v_refund.booking_id);
+
+  insert into public.audit_log (actor_id, actor_role, action, booking_id, entity_type, entity_id, metadata)
+  values (p_actor, case when p_actor is null then 'system' else 'admin' end, 'refund.cancelled',
+          v_refund.booking_id, 'refund', p_refund_id::text,
+          jsonb_build_object('amount_sen', v_refund.amount_sen, 'purpose', v_refund.purpose, 'reason', v_reason));
+  return 'cancelled';
+end;
+$$;
+
+revoke all on function public.cancel_manual_refund(uuid, text, uuid) from public, anon, authenticated;
+grant execute on function public.cancel_manual_refund(uuid, text, uuid) to service_role;

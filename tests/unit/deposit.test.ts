@@ -9,7 +9,18 @@ vi.mock('@/lib/supabase/server', () => ({ createServiceClient: () => state.clien
 vi.mock('@/lib/audit', () => ({ audit }));
 vi.mock('@/lib/refunds', async (original) => ({ ...(await original<typeof import('@/lib/refunds')>()), issueRefund }));
 
-const { RELEASE_FAILED_REASON, awardDeduction, depositLeft, releaseDueDeposits, scheduleDepositRelease } = await import('@/lib/deposit');
+const { RELEASE_FAILED_REASON, awardDeduction, depositLeft, releaseDueDeposits, releaseKey, scheduleDepositRelease } = await import('@/lib/deposit');
+
+describe('releaseKey after a refund the admin cancelled', () => {
+  it('gives a fresh key once the queued release refund was cancelled (cancel_manual_refund marks it failed)', () => {
+    const cancelled = { status: 'failed', idempotency_key: 'deposit-release:b1' } as const;
+    expect(releaseKey('b1', [])).toBe('deposit-release:b1');
+    expect(releaseKey('b1', [cancelled])).toBe('deposit-release:b1:1');
+    expect(releaseKey('b1', [cancelled, { status: 'failed', idempotency_key: 'deposit-release:b1:1' }])).toBe('deposit-release:b1:2');
+    // A deposit refund the admin made with the Refund form, then cancelled, does not use up a release key.
+    expect(releaseKey('b1', [{ status: 'failed', idempotency_key: 'form-key-1' }])).toBe('deposit-release:b1');
+  });
+});
 
 describe('depositLeft', () => {
   it('takes the deductions off the deposit', () => {
