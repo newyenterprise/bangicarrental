@@ -324,6 +324,8 @@ test.describe('host applications', () => {
 
     // --- Admin: the variant and internal label are the admin's, and the host never sees them ---
     await admin.goto(`/admin/listings/${vehicleId}`);
+    // Typing before the page is interactive is lost when it hydrates (the dev server compiles on first visit).
+    await admin.waitForLoadState('networkidle');
     await admin.locator('#car-label').fill('E2E Satu');
     await admin.locator('#car-notes').fill('Highway Star Hybrid');
     await admin.getByRole('button', { name: 'Simpan', exact: true }).click();
