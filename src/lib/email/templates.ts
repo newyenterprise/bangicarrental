@@ -359,7 +359,8 @@ function renderBookinglessEmail(template: EmailTemplate, ctx: Context): Rendered
         { p: fmt(e.documentExpiringBody, { name, car: str('car'), paper, date: expiryDate(str('expiry'), locale), days: String(days) }) },
         { rows: [[e.registrationNo, str('registration_no') || '-'], [paper, expiryDate(str('expiry'), locale)]] },
         { p: e.documentExpiringNext },
-        { button: [e.documentExpiringCta, `${appUrl}/host/cars/${str('vehicle_id')}`] },
+        // The business's reminder goes to the admin, who has no host area: link to the admin's page for the car.
+        { button: [e.documentExpiringCta, `${appUrl}/${data.admin === true ? 'admin/listings' : 'host/cars'}/${str('vehicle_id')}`] },
       ]);
     }
     case 'admin_listing_expired': {

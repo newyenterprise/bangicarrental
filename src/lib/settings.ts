@@ -2,6 +2,7 @@ import 'server-only';
 import { cache } from 'react';
 import { otherProvider, providerMode, type PaymentMode, type PaymentProvider } from './env';
 import { limitsComplete } from './host/limits';
+import { splitLaunchItems, type LaunchItem } from './launch';
 import { createServiceClient } from './supabase/server';
 import type { Locale } from './i18n/config';
 import type { Settings } from './types';
@@ -17,11 +18,13 @@ export function localized(settings: Settings, field: 'pickup_instructions' | 'op
   return (primary || settings[`${field}_${locale === 'ms' ? 'en' : 'ms'}`] || '').trim();
 }
 
-export type LaunchItem = { key: string; done: boolean; ms: string; en: string; href: string };
-
 export type LaunchStatus = {
+  /** The items that gate the business's own bookings. */
   items: LaunchItem[];
   complete: boolean;
+  /** Items needed before community (host) bookings may be switched on. They never gate the business's bookings. */
+  communityItems: LaunchItem[];
+  communityReady: boolean;
   /** Mode of the provider customers are actually sent to. */
   paymentMode: PaymentMode;
   /** The provider in use: the chosen primary, or the backup when the primary has no credentials. */
@@ -64,14 +67,14 @@ export const getLaunchStatus = cache(async (): Promise<LaunchStatus> => {
     { key: 'company', done: !!settings.company_name.trim() && !!settings.contact_phone.trim(), ms: 'Nama syarikat dan nombor telefon', en: 'Company name and contact phone', href: '/admin/settings' },
     { key: 'pickup', done: businessCars.length > 0 && businessCars.every((c) => !!c.pickup_instructions_ms.trim() && !!c.pickup_instructions_en.trim()), ms: 'Arahan ambil untuk kereta syarikat (BM dan English)', en: "Pickup instructions on the business's cars (BM and English)", href: '/admin/listings' },
     { key: 'cancellation', done: !!settings.cancellation_terms_ms.trim() && !!settings.cancellation_terms_en.trim(), ms: 'Terma pembatalan (BM dan English)', en: 'Cancellation terms (BM and English)', href: '/admin/settings' },
-    { key: 'limits', done: limitsComplete(models ?? []), ms: 'Had harga untuk setiap jenis kereta', en: 'Price limits for every car type', href: '/admin/fleet' },
+    { key: 'limits', scope: 'community', done: limitsComplete(models ?? []), ms: 'Had harga untuk setiap jenis kereta', en: 'Price limits for every car type', href: '/admin/fleet' },
     { key: 'units', done: businessCars.length > 0 && businessCars.every((c) => c.registration_no.trim() !== ''), ms: 'No. pendaftaran untuk setiap kereta syarikat yang disenaraikan', en: 'Registration number for every listed car of the business', href: '/admin/listings' },
-    { key: 'host_terms', done: !!settings.host_terms_ms.trim() && !!settings.host_terms_en.trim(), ms: 'Terma hos (BM dan English)', en: 'Host terms (BM and English)', href: '/admin/settings' },
+    { key: 'host_terms', scope: 'community', done: !!settings.host_terms_ms.trim() && !!settings.host_terms_en.trim(), ms: 'Terma hos (BM dan English)', en: 'Host terms (BM and English)', href: '/admin/settings' },
     { key: 'agreement', done: published.has('ms') && published.has('en'), ms: 'Perjanjian diterbitkan (BM dan English)', en: 'Agreement published (BM and English)', href: '/admin/agreement' },
     { key: 'email', done: !!(settings.email_from.trim() || process.env.EMAIL_FROM) && !!process.env.RESEND_API_KEY, ms: 'Emel penghantar dan kunci Resend', en: 'Sender email and Resend key', href: '/admin/settings' },
     { key: 'payments', done: mode !== 'unconfigured' && webhookReady, ms: 'Kunci penyedia bayaran (Billplz atau Stripe)', en: 'Payment provider keys (Billplz or Stripe)', href: '/admin/settings' },
   ];
-  const complete = items.every((i) => i.done);
+  const { items: gating, communityItems, complete, communityReady } = splitLaunchItems(items);
   const bookingsOpen = mode === 'test' || (mode === 'live' && complete && settings.live_payments_enabled);
-  return { items, complete, paymentMode: mode, provider, backup, bookingsOpen };
+  return { items: gating, complete, communityItems, communityReady, paymentMode: mode, provider, backup, bookingsOpen };
 });

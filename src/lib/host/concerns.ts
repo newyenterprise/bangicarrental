@@ -11,7 +11,7 @@ export type BookingConcern =
 /**
  * What is wrong with a booking that has not been picked up yet: the car is no longer listed (paused,
  * suspended, back in review), a paper has expired, or its host is not approved; or the host recorded
- * that the car could not be handed over. Empty when all is well, or the booking is past that point.
+ * that the car could not be handed over (shown only until the car is picked up). Empty when all is well, or the booking is past that point.
  */
 export function bookingConcerns(input: {
   booking: Pick<Booking, 'status' | 'rental_status' | 'handover_refused_at'>;
@@ -27,6 +27,6 @@ export function bookingConcerns(input: {
     for (const paper of expiredPapers(vehicle, todayKey)) concerns.push({ kind: 'paper', paper });
     if (host.status !== 'approved') concerns.push({ kind: 'host', status: host.status });
   }
-  if (booking.handover_refused_at && booking.status !== 'cancelled') concerns.push({ kind: 'refused' });
+  if (booking.handover_refused_at && booking.status !== 'cancelled' && booking.rental_status === 'not_started') concerns.push({ kind: 'refused' });
   return concerns;
 }

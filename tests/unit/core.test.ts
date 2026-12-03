@@ -453,6 +453,10 @@ describe('document expiry', () => {
       expect(email.html + email.text, template).toContain('WXY 1234');
       expect(email.html + email.text, template).not.toMatch(/\{\w+\}|undefined|BCR-/);
     }
+    // The business's reminder goes to the admin, so it links to the admin's page for the car.
+    const business = renderEmail('host_document_expiring', { ...args, data: { ...data, admin: true } });
+    expect(business.html).toContain('https://x.test/admin/listings/v1');
+    expect(business.html).not.toContain('/host/cars/');
     const host = renderEmail('host_document_expiring', args);
     expect(host.subject).toContain('WXY 1234');
     expect(host.text).toContain(locale === 'en' ? 'Insurance' : 'Insurans');

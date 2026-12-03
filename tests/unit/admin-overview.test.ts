@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { hostChoices, hostFilterValue } from '@/lib/admin/host-filter';
 import { bookingConcerns } from '@/lib/host/concerns';
+import { splitLaunchItems, type LaunchItem } from '@/lib/launch';
 
 const open = { status: 'confirmed', rental_status: 'not_started', handover_refused_at: null } as const;
 const car = { listing_status: 'listed', road_tax_expiry: '2027-06-01', insurance_expiry: '2027-06-01' } as const;
@@ -36,6 +37,12 @@ describe('bookingConcerns', () => {
     expect(bookingConcerns({ booking: { ...refused, status: 'cancelled' }, vehicle: car, host, todayKey: today })).toEqual([]);
   });
 
+  it('stops flagging a refused handover once the car is picked up', () => {
+    const pickedUp = { status: 'confirmed', rental_status: 'picked_up', handover_refused_at: '2026-12-03T01:00:00Z' } as const;
+    expect(bookingConcerns({ booking: pickedUp, vehicle: car, host, todayKey: today })).toEqual([]);
+    expect(bookingConcerns({ booking: { ...pickedUp, rental_status: 'returned' }, vehicle: car, host, todayKey: today })).toEqual([]);
+  });
+
   it('ignores a booking that is no longer upcoming', () => {
     const onRental = { status: 'confirmed', rental_status: 'picked_up', handover_refused_at: null } as const;
     expect(bookingConcerns({ booking: onRental, vehicle: { ...car, listing_status: 'paused' }, host: { status: 'suspended' }, todayKey: today })).toEqual([]);
@@ -62,5 +69,27 @@ describe('host filter', () => {
     expect(hostFilterValue("x'); drop table hosts;--", choices)).toBe('');
     expect(hostFilterValue(undefined, choices)).toBe('');
     expect(hostFilterValue([hosts[0].id], choices)).toBe('');
+  });
+});
+
+describe('launch checklist split', () => {
+  const item = (key: string, done: boolean, scope?: LaunchItem['scope']): LaunchItem => ({ key, done, scope, ms: key, en: key, href: '/' });
+
+  it('lets only the business items decide complete, as before hosts existed', () => {
+    const split = splitLaunchItems([item('company', true), item('limits', false, 'community'), item('host_terms', false, 'community'), item('agreement', true)]);
+    expect(split.complete).toBe(true);
+    expect(split.items.map((i) => i.key)).toEqual(['company', 'agreement']);
+    expect(split.communityItems.map((i) => i.key)).toEqual(['limits', 'host_terms']);
+    expect(split.communityReady).toBe(false);
+  });
+
+  it('is incomplete when a business item is missing, whatever the community items say', () => {
+    expect(splitLaunchItems([item('company', false), item('limits', true, 'community')]).complete).toBe(false);
+  });
+
+  it('is community ready only when every community item is done', () => {
+    expect(splitLaunchItems([item('limits', true, 'community'), item('host_terms', false, 'community')]).communityReady).toBe(false);
+    expect(splitLaunchItems([item('limits', true, 'community'), item('host_terms', true, 'community')]).communityReady).toBe(true);
+    expect(splitLaunchItems([item('company', true)]).communityReady).toBe(true);
   });
 });

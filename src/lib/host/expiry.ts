@@ -53,35 +53,50 @@ const nameOf = (car: ListedCar) => carName(car.vehicle_models ?? { name: '' }, c
  * Emails the host of each listed car once per paper and expiry date, starting 30 days before it runs
  * out. The business host has no account, so its reminders go to the admin alert address. A paper that
  * has already expired gets no reminder (the admin is told instead, see flagExpiredListings).
- * Returns how many reminders were due; the outbox keeps each to one email.
+ * Returns how many reminders were due; the outbox keeps each to one email, and a paper already queued
+ * is skipped before any account lookup.
  */
 export async function sendExpiryReminders(): Promise<number> {
+  const db = createServiceClient();
   const today = new Date();
   let due = 0;
   for (const car of await listedCars()) {
     if (car.hosts?.status !== 'approved') continue;
-    const papers = remindablePapers(car, today);
+    const papers = remindablePapers(car, today).map((paper) => ({ ...paper, key: `expiry:${car.id}:${paper.kind}:${paper.expiry}` }));
     if (papers.length === 0) continue;
-    // The business host has no account: its mail goes to the admin address, in Malay.
-    const contact = car.hosts.user_id ? await ownerContact(car.hosts.user_id) : { email: 'admin', locale: 'ms' as const };
-    if (!contact) continue;
-    for (const paper of papers) {
-      due += 1;
-      await enqueueEmail({
-        dedupeKey: `expiry:${car.id}:${paper.kind}:${paper.expiry}`,
-        to: contact.email,
-        locale: contact.locale,
-        template: 'host_document_expiring',
-        data: {
-          name: car.hosts.display_name || car.hosts.legal_name,
-          car: nameOf(car),
-          registration_no: car.registration_no,
-          paper: paper.kind,
-          expiry: paper.expiry,
-          days: paper.days,
-          vehicle_id: car.id,
-        },
-      });
+    due += papers.length;
+    try {
+      // Already queued (or sent) for this paper and date: skip before the account lookup below.
+      const { data: queued, error } = await db.from('email_outbox').select('dedupe_key').in('dedupe_key', papers.map((p) => p.key));
+      if (error) throw new Error('outbox lookup failed');
+      const queuedKeys = new Set((queued ?? []).map((row) => row.dedupe_key));
+      const fresh = papers.filter((p) => !queuedKeys.has(p.key));
+      if (fresh.length === 0) continue;
+      // The business host has no account: its mail goes to the admin address, in Malay, and links to the admin page.
+      const isBusiness = !car.hosts.user_id;
+      const contact = isBusiness ? { email: 'admin', locale: 'ms' as const } : await ownerContact(car.hosts.user_id);
+      if (!contact) continue;
+      for (const paper of fresh) {
+        await enqueueEmail({
+          dedupeKey: paper.key,
+          to: contact.email,
+          locale: contact.locale,
+          template: 'host_document_expiring',
+          data: {
+            name: car.hosts.display_name || car.hosts.legal_name,
+            car: nameOf(car),
+            registration_no: car.registration_no,
+            paper: paper.kind,
+            expiry: paper.expiry,
+            days: paper.days,
+            vehicle_id: car.id,
+            admin: isBusiness,
+          },
+        });
+      }
+    } catch (err) {
+      // One car's failed lookup must not stop the others. No names or addresses in the log.
+      console.error('[expiry] could not queue a reminder', err instanceof Error ? err.message : 'error');
     }
   }
   return due;

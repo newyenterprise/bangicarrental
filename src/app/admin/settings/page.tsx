@@ -39,6 +39,18 @@ export default async function AdminSettingsPage() {
             </li>
           ))}
         </ul>
+        <p className="mt-3 text-sm font-semibold">{L('Sebelum membuka tempahan komuniti:', 'Before opening community bookings:')}</p>
+        <ul>
+          {launch.communityItems.map((item) => (
+            <li key={item.key}>
+              <Link href={item.href} className="flex min-h-11 items-center gap-3 border-b border-line-soft py-2">
+                <span className={item.done ? 'tag tag-live' : 'tag tag-warn'} aria-hidden>{item.done ? '✓' : '•'}</span>
+                <span className={item.done ? 'text-muted' : 'font-semibold'}>{L(item.ms, item.en)}</span>
+                <span className="sr-only">{item.done ? L('selesai', 'done') : L('belum', 'to do')}</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
       </Section>
 
       <Section id="live" title={L('Bayaran sebenar', 'Live payments')} aside={<span className={settings.live_payments_enabled ? 'tag tag-live' : 'tag'}>{settings.live_payments_enabled ? L('Dihidupkan', 'Enabled') : L('Dimatikan', 'Disabled')}</span>}>

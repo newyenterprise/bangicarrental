@@ -94,7 +94,7 @@ New tables added later get no API access by default only if you keep the pattern
 | `20261203000700_handover_steps` | Odometer, fuel, photos and "could not hand over" for hosts. |
 | `20261203000800_agreement_host_drafts` | Adds one new **draft** agreement per language that names the host (see below). Publishes nothing and changes no existing template. |
 
-`app_settings.rates_confirmed` and `deposit_confirmed` stay in the database but nothing reads them any more (the launch checklist uses price limits per car type instead).
+`app_settings.rates_confirmed` and `deposit_confirmed` stay in the database but nothing reads them any more (the launch checklist uses price limits per car type instead, as a community item).
 
 **Deploy order matters for the 20261203 migrations.** Unlike earlier releases, they remove functions (`create_manual_booking`, `create_booking_hold`, `model_is_available`, `quote_rental`) and replace access rules (the driver, document and decision policies, and the `public_vehicles` view) that the previous image still uses. Between `pnpm db:push` and the new image going live, booking, driver and admin pages of the old image fail. Run `pnpm db:push` and deploy the new image straight after, outside busy hours, and take a database backup first (Supabase > Database > Backups).
 
@@ -190,22 +190,25 @@ Admin > Today shows a checklist until every item is done. Live payments cannot b
 - Company name and contact phone (Settings)
 - Pickup instructions in BM and English on each of the business's listed cars (Listings): shown to a renter only once they are ready for pickup
 - Cancellation terms in BM and English (Settings): shown before payment and copied into the agreement
-- Price limits (lowest and highest daily price) for every car type that is shown, Preview or Bookable (Fleet)
 - Registration number for every listed car of the business (Listings): used in the private agreement, never shown publicly
-- Host terms in BM and English (Settings)
 - Agreement reviewed and published in BM and English (Agreement). The seeded text is a starter draft, not legal advice.
 - Sender email and Resend key; payment provider keys (Billplz, or Stripe with its webhook secret)
 - Before the first real customer: `pnpm cleanup:test-data --all --confirm=WIPE-ALL-BOOKINGS`, swap the payment keys to the live values, then switch on "Enable live payments".
+
+**Before opening community bookings** (a separate short list on Admin > Today, and checked when you switch on `community_bookings_enabled`; these never hold back the business's own bookings or live payments):
+
+- Price limits (lowest and highest daily price) for every car type that is shown, Preview or Bookable (Fleet)
+- Host terms in BM and English (Settings)
 
 Other settings: operating hours, minimum notice (lead time), verification deadline, checkout hold length, maximum rental length, document retention period, email identity, the Bangi postcode list, the maximum car age.
 
 ### The owner's to-do list after deploying the marketplace release
 
-1. **Host terms.** Admin > Settings: write the host terms in BM and English (raise the version number whenever they change).
-2. **Price limits.** Admin > Fleet: for each car type set the lowest and highest daily price (and the highest deposit) a host may use.
+1. **Host terms** (needed before community bookings can be switched on, not for the business's own bookings). Admin > Settings: write the host terms in BM and English (raise the version number whenever they change).
+2. **Price limits** (same: needed before community bookings can be switched on). Admin > Fleet: for each car type set the lowest and highest daily price (and the highest deposit) a host may use.
 3. **The business's Serena.** Admin > Listings > the Serena: enter the road tax and insurance expiry dates and upload both papers, and check the registration number and pickup instructions. Until the dates are entered no expiry reminder is sent for it.
 4. **Agreement.** Admin > Agreement: the migration added a new **draft** in each language (the highest version number). It names the host (`{{host_name}}`) as the Owner, says the platform (`{{platform_name}}`) is only the service the booking was made through, and rewords the documents clause to "used to manage your rentals on this platform", with documents reused for later rentals until deleted under the retention rule. Review it (ideally with a lawyer) and publish it in **both** languages. Until you do, renters keep signing the published older text, which still names the company. Publishing does not change agreements already signed.
-5. Keep `community_bookings_enabled` **off** until the money stage ships.
+5. Keep `community_bookings_enabled` **off** until the money stage ships. The switch refuses to turn on until the host terms and price limits are in place; the business's own bookings keep working in the meantime.
 
 ## Adding another car type or car
 

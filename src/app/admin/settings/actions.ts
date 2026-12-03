@@ -102,6 +102,22 @@ export async function saveHostSettingsAction(_prev: FormState, form: FormData): 
   const next = { ...parsed.data, community_bookings_enabled: form.get('community_bookings_enabled') === 'on' };
 
   const before = (await getSettings()) as unknown as Record<string, unknown>;
+  // Community bookings open only once the host terms and the price limits are in place. Closing them is always allowed.
+  if (next.community_bookings_enabled && before.community_bookings_enabled !== true) {
+    const launch = await getLaunchStatus();
+    // The terms may be filled in by this same save, so the submitted text counts, not the stored one.
+    const termsSaved = !!next.host_terms_ms.trim() && !!next.host_terms_en.trim();
+    const missing = launch.communityItems.filter((item) => !(item.key === 'host_terms' ? termsSaved : item.done));
+    if (missing.length > 0) {
+      return {
+        error: [
+          `Tempahan komuniti belum boleh dibuka. Lengkapkan dahulu:\n${missing.map((i) => `• ${i.ms}`).join('\n')}`,
+          `Community bookings cannot be opened yet. Complete these first:\n${missing.map((i) => `• ${i.en}`).join('\n')}`,
+        ],
+        values,
+      };
+    }
+  }
   const changed = Object.keys(next).filter((key) => String(before[key]) !== String((next as Record<string, unknown>)[key]));
   if (changed.length === 0) return { ok: ['Tiada perubahan.', 'Nothing changed.'], values };
   const { error } = await createServiceClient()

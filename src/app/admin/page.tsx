@@ -44,7 +44,8 @@ export default async function AdminTodayPage() {
     db
       .from('bookings')
       .select('id, reference, customer_name, starts_at, status, rental_status, handover_refused_at, vehicles(listing_status, registration_no, road_tax_expiry, insurance_expiry, vehicle_models(name)), hosts(status, display_name, legal_name)')
-      .or('and(status.eq.confirmed,rental_status.eq.not_started),and(handover_refused_at.not.is.null,status.neq.cancelled)')
+      .eq('rental_status', 'not_started')
+      .or('status.eq.confirmed,and(handover_refused_at.not.is.null,status.neq.cancelled)')
       .order('starts_at'),
   ]);
 
@@ -140,6 +141,22 @@ export default async function AdminTodayPage() {
               <Link href="/admin/settings#live" className="underline">{L('Buka Tetapan', 'Open Settings')}</Link>
             </p>
           )}
+        </Section>
+      )}
+
+      {!launch.communityReady && (
+        <Section id="community" title={L('Sebelum membuka tempahan komuniti', 'Before opening community bookings')}>
+          <ul>
+            {launch.communityItems.map((item) => (
+              <li key={item.key}>
+                <Link href={item.href} className="flex min-h-11 items-center gap-3 border-b border-line-soft py-2 last:border-b-0">
+                  <span className={item.done ? 'tag tag-live' : 'tag tag-warn'} aria-hidden>{item.done ? '✓' : '•'}</span>
+                  <span className={item.done ? 'text-muted line-through' : 'font-semibold'}>{L(item.ms, item.en)}</span>
+                  <span className="sr-only">{item.done ? L('selesai', 'done') : L('belum', 'to do')}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
         </Section>
       )}
 
