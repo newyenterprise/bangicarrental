@@ -1,4 +1,5 @@
 import type { Locale } from './i18n/config';
+import { pct as percentOf } from './pricing';
 
 /**
  * Cancellation presets. A car has one of three rules; the numbers behind each come from the settings, and a booking
@@ -160,4 +161,67 @@ export function presetsFromFields(read: (name: string) => string): CancellationP
     built[name] = { tiers, after_pct: after };
   }
   return validatePresets(built);
+}
+
+/**
+ * Who or what cancelled a booking, as the settlement treats it. An admin cancels either under the car's rule
+ * (admin_policy) or with everything refunded (admin_full); a deadline the renter missed counts as the renter
+ * cancelling then; papers that expired before pickup count as the host cancelling.
+ */
+export type CancelBy = 'renter' | 'host' | 'admin_policy' | 'admin_full' | 'no_show' | 'deadline' | 'expired_papers';
+
+/**
+ * What a cancellation costs each side, in sen: what goes back to the renter of each part of the payment, what is
+ * kept of the rental, the platform's commission on that, what the host earns from it, and the host's penalty.
+ */
+export type CancellationOutcome = {
+  by: CancelBy;
+  refundPct: number;
+  rentalRefundSen: number;
+  serviceFeeRefundSen: number;
+  depositRefundSen: number;
+  keptRentalSen: number;
+  commissionSen: number;
+  hostEarningSen: number;
+  hostPenaltySen: number;
+};
+
+/** Cancellations under the car's rule: the renter's own, an admin applying the rule, and a missed deadline. */
+const UNDER_THE_RULE: readonly CancelBy[] = ['renter', 'admin_policy', 'deadline'];
+/** Cancellations the host answers for, which carry the penalty. */
+const HOST_AT_FAULT: readonly CancelBy[] = ['host', 'expired_papers'];
+
+/**
+ * What a cancellation made at `now` costs each side. The refund percentage applies to the rental only; the service
+ * fee comes back only with a full refund, and the deposit always comes back whole. The host earns the part of the
+ * rental that is kept, less commission at the booking's rate. A no-show is settled at the rule's last tier.
+ */
+export function cancellationOutcome(input: {
+  by: CancelBy;
+  policy: PolicyInput;
+  startsAt: Date;
+  now: Date;
+  rentalSen: number;
+  serviceFeeSen: number;
+  depositSen: number;
+  commissionPct: number;
+  hostIsBusiness: boolean;
+  penaltySen: number;
+}): CancellationOutcome {
+  const { by } = input;
+  const pct = UNDER_THE_RULE.includes(by) ? refundPct(input.policy, input.startsAt, input.now) : by === 'no_show' ? input.policy.after_pct : 100;
+  const rentalRefundSen = percentOf(input.rentalSen, pct);
+  const keptRentalSen = input.rentalSen - rentalRefundSen;
+  const commissionSen = percentOf(keptRentalSen, input.commissionPct);
+  return {
+    by,
+    refundPct: pct,
+    rentalRefundSen,
+    serviceFeeRefundSen: pct >= 100 ? input.serviceFeeSen : 0,
+    depositRefundSen: input.depositSen,
+    keptRentalSen,
+    commissionSen,
+    hostEarningSen: keptRentalSen - commissionSen,
+    hostPenaltySen: HOST_AT_FAULT.includes(by) && !input.hostIsBusiness ? input.penaltySen : 0,
+  };
 }

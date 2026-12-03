@@ -295,7 +295,7 @@ describe('emails', () => {
   const templates: EmailTemplate[] = [
     'payment_confirmed', 'payment_attention', 'correction_requested', 'agreement_ready', 'ready_for_pickup', 'request_outcome',
     'booking_cancelled', 'refund_issued', 'admin_booking_paid', 'admin_documents_review', 'admin_payment_attention',
-    'admin_request_received', 'admin_agreement_signed', 'host_booking_paid', 'admin_booking_on_unlisted_car',
+    'admin_request_received', 'admin_agreement_signed', 'host_booking_paid', 'host_booking_cancelled', 'admin_booking_on_unlisted_car',
     'admin_return_problem', 'admin_handover_refused', 'refund_bank_details_needed', 'admin_refund_pending',
     'admin_deposit_release_failed',
   ];

@@ -43,6 +43,11 @@ export function fakeSupabase(handler: FakeHandler) {
       neq: filter('neq'),
       in: filter('in'),
       is: filter('is'),
+      // not(column, operator, value) is recorded as ['not', column, `${operator}.${value}`], as PostgREST spells it.
+      not: (column: string, operator: string, value: unknown) => {
+        call.filters.push(['not', column, `${operator}.${value}`]);
+        return builder;
+      },
       lt: filter('lt'),
       lte: filter('lte'),
       gte: filter('gte'),

@@ -633,6 +633,8 @@ export const ms = {
     hostBookingPaidSubject: 'Kereta anda ditempah · {reference}',
     hostBookingPaidBody: 'Satu tempahan untuk kereta anda telah dibayar dan disahkan. Buka untuk melihat butiran.',
     hostBookingPaidCta: 'Buka tempahan',
+    hostBookingCancelledSubject: 'Tempahan kereta anda dibatalkan · {reference}',
+    hostBookingCancelledBody: 'Satu tempahan untuk kereta anda telah dibatalkan dan tarikhnya dilepaskan. Buka untuk melihat butiran.',
     hostApprovedSubject: 'Permohonan hos anda diluluskan',
     hostApprovedBody: 'Selamat datang, {name}. Anda kini hos yang diluluskan. Anda boleh tambah kereta dan hantarnya untuk semakan.',
     hostApprovedCta: 'Buka Kereta saya',

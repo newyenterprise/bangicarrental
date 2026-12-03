@@ -107,3 +107,132 @@ describe('the policy on a booking', () => {
     await db.query("update bookings set cancelled_by = 'no_show' where id = $1", [id]);
   });
 });
+
+describe('cancelling with an outcome', () => {
+  let admin: string;
+  let businessCar: string;
+
+  const pay = async (bookingId: string) => {
+    const bill = `bill_${bookingId}`;
+    const { total_sen } = await one<{ total_sen: number }>('select total_sen from bookings where id = $1', [bookingId]);
+    await db.query("insert into payments (booking_id, provider, checkout_session_id, amount_sen, status) values ($1, 'billplz', $2, $3, 'open')", [bookingId, bill, total_sen]);
+    expect((await one<{ r: string }>('select public.record_payment_success($1,$2,$3,$4) as r', [bookingId, bill, bill, total_sen])).r).toBe('paid');
+  };
+  /** An outcome as cancellationOutcome gives it; the rental parts must add up to what was paid for the rental. */
+  const outcome = (by: string, rentalRefundSen: number, keptRentalSen: number) => ({
+    by, refundPct: keptRentalSen === 0 ? 100 : 50, rentalRefundSen, serviceFeeRefundSen: 0, depositRefundSen: 0, keptRentalSen,
+    commissionSen: 0, hostEarningSen: keptRentalSen, hostPenaltySen: 0,
+  });
+  const mark = async (bookingId: string, by: string, out: unknown) =>
+    (await one<{ r: boolean }>("select public.mark_booking_cancelled($1, $2, $3, 'Plans changed', $4) as r", [bookingId, by, JSON.stringify(out), admin])).r;
+  const read = (bookingId: string) =>
+    one<{ status: string; cancelled_by: string | null; cancellation_outcome: unknown; cancellation_settled_at: string | null; cancellation_reason: string | null }>(
+      'select status, cancelled_by, cancellation_outcome, cancellation_settled_at, cancellation_reason from bookings where id = $1',
+      [bookingId],
+    );
+  const occupied = async (bookingId: string) => (await db.query('select 1 from occupancy where booking_id = $1', [bookingId])).rows.length > 0;
+  const earn = async (bookingId: string, amount: number) => (await one<{ r: string }>('select public.record_cancellation_earning($1, $2) as r', [bookingId, amount])).r;
+
+  beforeAll(async () => {
+    admin = await createUser(db, 'rules-admin@example.test', true);
+    const serena = (await one<{ id: string }>("select id from vehicle_models where slug = 'nissan-serena'")).id;
+    businessCar = (await one<{ id: string }>('select v.id from vehicles v join hosts h on h.id = v.host_id where h.is_business and v.model_id = $1', [serena])).id;
+  });
+
+  it('stores who cancelled and the outcome, unsettled, and frees the dates', async () => {
+    const b = (await hold(car, at(40), at(41), 'mark-paid@example.test')).booking_id; // 1 day: rental 12000
+    await pay(b);
+    const out = outcome('admin_policy', 6000, 6000);
+    expect(await mark(b, 'admin_policy', out)).toBe(true);
+    expect(await read(b)).toEqual({
+      status: 'cancelled', cancelled_by: 'admin', cancellation_outcome: out, cancellation_settled_at: null, cancellation_reason: 'Plans changed',
+    });
+    expect(await occupied(b)).toBe(false);
+    // The dates are free for someone else.
+    expect((await hold(car, at(40), at(41), 'mark-next@example.test')).booking_id).toBeTruthy();
+    // Asked again: the booking is already cancelled.
+    expect(await mark(b, 'admin_policy', out)).toBe(false);
+  });
+
+  it('keeps the broad name of who cancelled: the system for a deadline or expired papers, the renter, host or no-show as they are', async () => {
+    for (const [by, stored, day] of [['deadline', 'system', 44], ['expired_papers', 'system', 45], ['admin_full', 'admin', 46], ['renter', 'renter', 47], ['host', 'host', 48], ['no_show', 'no_show', 49]] as const) {
+      const b = (await hold(car, at(day), at(day, 12), `mark-${by}@example.test`)).booking_id;
+      // Never paid: nothing to give back or keep.
+      expect(await mark(b, by, outcome(by, 0, 0))).toBe(true);
+      expect((await read(b)).cancelled_by, by).toBe(stored);
+    }
+  });
+
+  it('refuses a booking already picked up, and leaves it as it was', async () => {
+    const b = (await hold(car, at(50), at(51), 'mark-picked@example.test')).booking_id;
+    await pay(b);
+    await db.query("update bookings set rental_status = 'picked_up' where id = $1", [b]);
+    expect(await mark(b, 'host', outcome('host', 12000, 0))).toBe(false);
+    expect(await read(b)).toMatchObject({ status: 'confirmed', cancelled_by: null, cancellation_outcome: null });
+    expect(await occupied(b)).toBe(true);
+  });
+
+  it('refuses an outcome worked out before a payment landed, and changes nothing', async () => {
+    const b = (await hold(car, at(52), at(53), 'mark-stale@example.test')).booking_id;
+    const beforePayment = outcome('renter', 0, 0);
+    await pay(b);
+    await expect(mark(b, 'renter', beforePayment)).rejects.toThrow(/OUTCOME_STALE/);
+    expect(await read(b)).toMatchObject({ status: 'confirmed', cancellation_outcome: null });
+    expect(await occupied(b)).toBe(true);
+    await expect(mark(b, 'stranger', outcome('renter', 12000, 0))).rejects.toThrow(/INVALID_BY/);
+    await expect(mark(b, 'renter', { by: 'renter' })).rejects.toThrow(/INVALID_OUTCOME/);
+  });
+
+  it('records the earning of a cancellation once, under the same key as the earning of a return', async () => {
+    const b = (await hold(car, at(54), at(55), 'earn-cancel@example.test')).booking_id;
+    await pay(b);
+    await expect(earn(b, 5400)).rejects.toThrow(/NOT_CANCELLED/);
+    expect(await mark(b, 'renter', outcome('renter', 6000, 6000))).toBe(true);
+    await expect(earn(b, 12001)).rejects.toThrow(/INVALID_AMOUNT/);
+    await expect(earn(b, -1)).rejects.toThrow(/INVALID_AMOUNT/);
+    expect(await earn(b, 5400)).toBe('recorded');
+    expect(await earn(b, 5400)).toBe('duplicate');
+    expect((await db.query('select kind, amount_sen, idempotency_key, payout_id from host_ledger where booking_id = $1', [b])).rows).toEqual([
+      { kind: 'earning', amount_sen: 5400, idempotency_key: `earning:${b}`, payout_id: null },
+    ]);
+    expect(await one("select actor_role, metadata from audit_log where booking_id = $1 and action = 'host_earning.recorded'", [b])).toMatchObject({
+      actor_role: 'system', metadata: { amount_sen: 5400, by: 'cancellation' },
+    });
+    // The earning of a return can never be added on top (forced here: a cancelled booking is never returned).
+    await db.query("update bookings set rental_status = 'returned' where id = $1", [b]);
+    expect((await one('select public.record_host_earning($1) as r', [b])).r).toBe('duplicate');
+
+    // And the other way round: a returned booking's earning stops a cancellation earning.
+    const r = (await hold(car, at(56), at(57), 'earn-return@example.test')).booking_id;
+    await pay(r);
+    await db.query("update bookings set rental_status = 'returned' where id = $1", [r]);
+    expect((await one('select public.record_host_earning($1) as r', [r])).r).toBe('recorded');
+    await db.query("update bookings set status = 'cancelled' where id = $1", [r]);
+    expect(await earn(r, 500)).toBe('duplicate');
+    expect((await db.query('select 1 from host_ledger where booking_id = $1', [r])).rows).toHaveLength(1);
+  });
+
+  it('records nothing for an amount of 0 or for the business host', async () => {
+    const b = (await hold(car, at(58), at(59), 'earn-zero@example.test')).booking_id;
+    expect(await mark(b, 'renter', outcome('renter', 0, 0))).toBe(true);
+    expect(await earn(b, 0)).toBe('skipped');
+    const biz = (await hold(businessCar, at(58), at(59), 'earn-business@example.test')).booking_id;
+    await pay(biz);
+    const { rental_total_sen } = await one<{ rental_total_sen: number }>('select rental_total_sen from bookings where id = $1', [biz]);
+    expect(await mark(biz, 'renter', outcome('renter', rental_total_sen / 2, rental_total_sen / 2))).toBe(true);
+    expect(await earn(biz, 1000)).toBe('skipped');
+    expect((await db.query('select 1 from host_ledger where booking_id = any($1)', [[b, biz]])).rows).toHaveLength(0);
+    await expect(earn('00000000-0000-0000-0000-000000000000', 100)).rejects.toThrow(/NOT_FOUND/);
+  });
+
+  it('keeps both functions to the server', async () => {
+    for (const fn of ['public.mark_booking_cancelled(uuid, text, jsonb, text, uuid)', 'public.record_cancellation_earning(uuid, int)']) {
+      const p = await one(
+        `select has_function_privilege('anon', $1, 'execute') as anon, has_function_privilege('authenticated', $1, 'execute') as authed,
+                has_function_privilege('service_role', $1, 'execute') as service`,
+        [fn],
+      );
+      expect(p, fn).toEqual({ anon: false, authed: false, service: true });
+    }
+  });
+});

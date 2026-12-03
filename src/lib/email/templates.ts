@@ -24,6 +24,7 @@ export type EmailTemplate =
   | 'admin_request_received'
   | 'admin_agreement_signed'
   | 'host_booking_paid'
+  | 'host_booking_cancelled'
   | 'admin_booking_on_unlisted_car'
   | 'admin_return_problem'
   | 'admin_handover_refused'
@@ -303,6 +304,8 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
     // To the host of the car: no renter details, those are shown in the host's own booking page.
     case 'host_booking_paid':
       return done(fmt(e.hostBookingPaidSubject, { reference }), [{ p: e.hostBookingPaidBody }, summary, { button: [e.hostBookingPaidCta, hostUrl] }]);
+    case 'host_booking_cancelled':
+      return done(fmt(e.hostBookingCancelledSubject, { reference }), [{ p: e.hostBookingCancelledBody }, summary, { button: [e.hostBookingPaidCta, hostUrl] }]);
     case 'admin_booking_on_unlisted_car': {
       const rows: [string, string][] = [];
       if (str('listing_status')) rows.push(['Status kereta / Car status', str('listing_status')]);

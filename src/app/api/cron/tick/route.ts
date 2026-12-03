@@ -1,5 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import { NextResponse } from 'next/server';
+import { settlePendingCancellations } from '@/lib/cancellation';
 import { releaseDueDeposits, scheduleMissedReleases } from '@/lib/deposit';
 import { processOutbox } from '@/lib/email/outbox';
 import { env } from '@/lib/env';
@@ -37,6 +38,9 @@ export async function POST(request: Request) {
   };
 
   const holds = await run('holds', reconcileExpiredHolds);
+  // A cancellation whose settlement stopped half way is finished here (each money step once: its own key). It runs
+  // before the deposit steps, so a deposit it makes due back is returned in this same tick.
+  const cancellations = await run('cancellations', settlePendingCancellations);
   // An online deposit nobody is returning (its release was never scheduled, or its refund failed later) gets a
   // release time; a cancelled booking's is due at once, so it is returned in the next step of this same tick.
   const depositCatchUp = await run('deposit_catch_up', scheduleMissedReleases);
@@ -51,5 +55,5 @@ export async function POST(request: Request) {
   // Retention only needs to run occasionally; once an hour is plenty.
   const retention = new Date().getMinutes() === 7 ? await run('retention', purgeExpiredDocuments) : 'skipped';
 
-  return NextResponse.json({ ok: true, holds, deposit_catch_up: depositCatchUp, deposits, earnings, reminders, expired, emails, retention });
+  return NextResponse.json({ ok: true, holds, cancellations, deposit_catch_up: depositCatchUp, deposits, earnings, reminders, expired, emails, retention });
 }

@@ -12,6 +12,7 @@ vi.mock('@/lib/deposit', () => ({
   releaseDueDeposits: () => step('deposits', 1)(),
 }));
 vi.mock('@/lib/payments', () => ({ reconcileExpiredHolds: () => step('holds', 0)() }));
+vi.mock('@/lib/cancellation', () => ({ settlePendingCancellations: () => step('cancellations', 1)() }));
 vi.mock('@/lib/host/ledger', () => ({ recordMissedEarnings: () => step('earnings', 0)() }));
 vi.mock('@/lib/host/expiry', () => ({ sendExpiryReminders: () => step('reminders', 0)(), flagExpiredListings: () => step('expired', 0)() }));
 vi.mock('@/lib/email/outbox', () => ({ processOutbox: () => step('emails', 0)() }));
@@ -31,6 +32,12 @@ describe('the scheduled task', () => {
     const body = await (await tick()).json();
     expect(order.indexOf('deposit_catch_up')).toBeLessThan(order.indexOf('deposits'));
     expect(body).toMatchObject({ ok: true, deposit_catch_up: 2, deposits: 1, earnings: 0 });
+  });
+
+  it('finishes unsettled cancellations before the deposit steps, so a deposit they make due goes back in the same tick', async () => {
+    const body = await (await tick()).json();
+    expect(order.indexOf('cancellations')).toBeLessThan(order.indexOf('deposit_catch_up'));
+    expect(body).toMatchObject({ cancellations: 1 });
   });
 
   it('carries on with the other steps when the catch-up fails', async () => {

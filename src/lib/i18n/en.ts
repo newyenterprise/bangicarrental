@@ -631,6 +631,8 @@ export const en: Dict = {
     hostBookingPaidSubject: 'Your car was booked · {reference}',
     hostBookingPaidBody: 'A booking on your car has been paid and is confirmed. Open it to see the details.',
     hostBookingPaidCta: 'Open the booking',
+    hostBookingCancelledSubject: 'A booking on your car was cancelled · {reference}',
+    hostBookingCancelledBody: 'A booking on your car has been cancelled and its dates released. Open it to see the details.',
     hostApprovedSubject: 'Your host application is approved',
     hostApprovedBody: 'Welcome, {name}. You are now an approved host. You can add your cars and send them for review.',
     hostApprovedCta: 'Open My cars',

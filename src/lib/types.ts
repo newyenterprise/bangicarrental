@@ -1,4 +1,4 @@
-import type { CancellationPolicy, CancellationPresetName, CancellationPresets } from './cancellation-rules';
+import type { CancellationOutcome, CancellationPolicy, CancellationPresetName, CancellationPresets } from './cancellation-rules';
 import type { Locale } from './i18n/config';
 
 export type ModelStatus = 'hidden' | 'preview' | 'bookable';
@@ -272,7 +272,8 @@ export type Booking = {
   /** The cancellation rule the booking was made under; null on a booking made before presets existed. */
   cancellation_policy: CancellationPolicy | null;
   cancelled_by: 'renter' | 'host' | 'admin' | 'no_show' | 'system' | null;
-  cancellation_outcome: Record<string, unknown> | null;
+  /** What the cancellation costs each side, stored when it was cancelled; settled once cancellation_settled_at is set. */
+  cancellation_outcome: CancellationOutcome | null;
   cancellation_settled_at: string | null;
   refunded_sen: number;
   details_version: number;
