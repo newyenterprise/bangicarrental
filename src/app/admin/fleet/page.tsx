@@ -32,8 +32,9 @@ export default async function AdminFleetPage() {
 
   const statusOptions = [
     { value: 'hidden', label: L('Tersembunyi (tidak dipaparkan)', 'Hidden (not shown)') },
-    { value: 'preview', label: L('Pratonton ("Dalam perancangan", tidak boleh ditempah)', 'Preview ("Planned addition", cannot be booked)') },
-    { value: 'bookable', label: L('Boleh ditempah', 'Bookable') },
+    // Preview and Bookable differ only in how a type with no listed car is shown; a listed car of either can be booked.
+    { value: 'preview', label: L('Pratonton (tanpa kereta: "Dalam perancangan"; kereta yang disenaraikan boleh ditempah)', 'Preview (with no cars: "Planned addition"; its listed cars can be booked)') },
+    { value: 'bookable', label: L('Boleh ditempah (tanpa kereta: "Tempahan akan dibuka")', 'Bookable (with no cars: "Bookings opening soon")') },
   ];
   const statusLabel: Record<string, string> = { hidden: L('Tersembunyi', 'Hidden'), preview: L('Pratonton', 'Preview'), bookable: L('Boleh ditempah', 'Bookable') };
 

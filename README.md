@@ -24,7 +24,7 @@ Bilingual (Bahasa Melayu / English) car rental site for **bangicarrental.my**. I
 
 Key rules, all enforced in the database:
 
-- **One occupancy table** holds checkout holds, paid bookings and admin blocks. An exclusion constraint makes overlapping periods for the same physical car impossible, even under concurrent requests. Periods are half-open, plus the model's turnaround time.
+- **One occupancy table** holds checkout holds, paid bookings and admin blocks. An exclusion constraint makes overlapping periods for the same physical car impossible, even under concurrent requests. Periods are half-open, plus the car's own turnaround time (`vehicles.prep_buffer_minutes`, set on each car), for checkout holds, payments and an admin moving a booking alike.
 - **Prices and availability are derived on the server.** A partial 24-hour period rounds up to a full day. The accepted quote is stored on the booking, so later rate changes never alter it.
 - **A booking is only marked paid** by a signature-verified provider callback (Billplz X Signature, or the Stripe webhook) or by the server asking the provider directly. Replayed or out-of-order events are harmless. A late payment for a car that is no longer free is recorded, flagged for the admin and never confirmed.
 - **A booking is for one specific car.** Price, deposit and the host are read from that car when the quote is made and stored on the booking, so later changes never alter it. The car must be `listed`, its host approved and its road tax and insurance in date.
@@ -85,14 +85,15 @@ New tables added later get no API access by default only if you keep the pattern
 
 | File | What it does |
 |---|---|
-| `20261203000100_remove_manual_bookings` | Removes bookings added by hand (`create_manual_booking`). Old manual records still load. |
+| `20261203000100_remove_manual_bookings` | Removes adding bookings by hand (`create_manual_booking`). Old manual records still load, and one that is confirmed but unpaid can still be marked paid in cash (Admin > Bookings > Record cash payment). |
 | `20261203000200_hosts` | `hosts` and `host_documents`, host settings (`community_bookings_enabled`, `host_postcodes`, host terms, maximum car age), the `host-documents` bucket, and the business host. |
-| `20261203000300_listings` | Listing columns on `vehicles` (host, status, area, address, pickup instructions, road tax and insurance dates), `vehicle_photos`, `bookings.host_id`, the `public_vehicles` and `host_bookings` views, price limits on car types. The existing Serena is listed under the business. |
+| `20261203000300_listings` | Listing columns on `vehicles` (host, status, area, address, pickup instructions, road tax and insurance dates), `vehicle_photos`, `bookings.host_id`, the `public_vehicles` and `host_bookings` views, price limits on car types. Existing cars move to the business; a car is `listed` only if it was active **and** its car type was Bookable, every other car is `paused`. |
 | `20261203000400_vehicle_booking` | `quote_vehicle`, `vehicle_is_available` and `create_vehicle_hold` book one specific car (it must be listed, its host approved and its papers in date), and `record_payment_success` tells the host. |
 | `20261203000500_drop_model_booking` | Drops the per-car-type booking functions and extends `public_vehicles`. |
-| `20261203000600_account_drivers` | Drivers and their documents move to the renter's account, linked to bookings through `booking_drivers`; `host_booking_drivers` view; new access rules and payment-success logic. Existing approved drivers show as approved on their owner's account. |
+| `20261203000600_account_drivers` | Drivers and their documents move to the renter's account, linked to bookings through `booking_drivers`; `host_booking_drivers` view; new access rules and payment-success logic. Existing approved drivers show as approved on their owner's account: each renter's own driver is their newest approved driver, or their newest driver when none is approved. |
 | `20261203000700_handover_steps` | Odometer, fuel, photos and "could not hand over" for hosts. |
 | `20261203000800_agreement_host_drafts` | Adds one new **draft** agreement per language that names the host (see below). Publishes nothing and changes no existing template. |
+| `20261203000900_final_fixes` | `move_booking` uses the car's own turnaround time; `public_vehicles` shows the business's whole name as its cars' host. |
 
 `app_settings.rates_confirmed` and `deposit_confirmed` stay in the database but nothing reads them any more (the launch checklist uses price limits per car type instead, as a community item).
 
@@ -130,7 +131,7 @@ where id = (select id from auth.users where email = 'owner@yourdomain.com');
 
 The browser tests include the full renter and admin journey (`tests/e2e/journey.spec.ts`). Point them at a deployed site with `E2E_BASE_URL=https://bangicarrental.my pnpm test:e2e`; that is more reliable than the dev server, which reloads pages while compiling. A real Stripe test-mode payment is opt-in: `RUN_STRIPE_CHECKOUT=1 pnpm exec playwright test tests/e2e/checkout.spec.ts --project=desktop`.
 
-Tests only create `*@example.test` records. Remove them with `pnpm cleanup:test-data` (dry run) then `--confirm`.
+Tests only create `*@example.test` records. Remove them with `pnpm cleanup:test-data` (dry run: prints what it would remove) then `--confirm`. For the test accounts it removes, in this order: the photos and papers of their cars and their own host papers (files, then rows), the bookings made with a test email, the blocks on their cars, their cars, their host records, the identity documents stored under their account (`renter-documents/{owner_id}/...`), the car types the browser tests created (slug starting `e2e-`) and finally the accounts. Bookings go before cars because a car cannot be deleted while a booking uses it. Each step is checked: on the first failure the script stops, prints what it removed so far and exits with a non-zero code; fix the cause and run it again. The business's cars, real hosts and real accounts are never touched.
 
 ## Payments
 
@@ -169,6 +170,24 @@ The image is a multi-stage build of the Next.js standalone output (`Dockerfile`)
 
 **DNS (Cloudflare):** `A bangicarrental.my -> <server IP>` and `CNAME www -> bangicarrental.my`, both proxied, SSL mode Full (strict).
 
+**Before deploying the marketplace release (the 20261203 migrations)**
+
+1. Run these read-only queries in the Supabase SQL editor and keep the results:
+   ```sql
+   select v.id, v.label, v.registration_no, v.active, m.slug, m.status, m.daily_rate_sen from vehicles v join vehicle_models m on m.id = v.model_id;
+   select reference, starts_at from bookings where source='manual' and status='confirmed' and payment_status='unpaid' and rental_status='not_started';
+   select policyname, tablename from pg_policies where tablename in ('drivers','documents','verification_decisions');
+   select conname from pg_constraint where conname like '%booking_id_fkey';
+   select id, company_name, display_name from app_settings;
+   ```
+   - The cars: only a car that is `active` under a `bookable` type becomes `listed` (with the type's price); all others become `paused`. Every car that will be listed needs a registration number, or the launch checklist reopens and live checkout closes until it is entered in Admin > Listings.
+   - Hand-made bookings that are confirmed but unpaid: after the deploy, open each in Admin > Bookings and use **Record cash payment** when the money is received, otherwise it cannot be handed over. This is the only place cash can still be recorded, and only for bookings added by hand.
+   - The policies must include `own drivers`, `own documents` and `own verification decisions`, and the constraints `drivers_booking_id_fkey`, `documents_booking_id_fkey` and `verification_decisions_booking_id_fkey`: the migrations replace them by these names, and stop if one is missing.
+   - The company and display names become the business host's legal and display names (the legal name is the party in the agreement). Correct them in Admin > Settings first if needed.
+2. Switch live payments off (Admin > Settings > "Disable live payments") and wait until no checkout is in progress: `select count(*) from bookings where status = 'pending_payment';` returns 0 (holds expire after the checkout hold length). A payment that lands while the database and the image disagree can fail to confirm.
+3. Take a database backup (Supabase > Database > Backups).
+4. **Document retention:** the first hourly retention run after the deploy permanently deletes the identity documents of every driver whose licence has already expired, and of drivers whose last rental and newest upload are older than the retention period. To review them first, set the retention period to 0 (Admin > Settings) before deploying and set it back afterwards.
+
 **Deploying a change, in this order**
 
 1. Apply new database migrations (`pnpm db:push`). Normally migrations stay backward compatible with the image that is running, so this comes first. **The 20261203 marketplace migrations are the exception** (see Supabase above): deploy the new image immediately after.
@@ -180,6 +199,14 @@ The image is a multi-stage build of the Next.js standalone output (`Dockerfile`)
    - Admin > Today shows no failed emails; the scheduled task's last run succeeded.
    - Billplz > Bills (or Stripe > Webhooks) shows the callbacks arriving.
    - `/host/apply` opens for a signed-in user, and `/` shows the business's car as bookable.
+   - After the marketplace release, both of these return no rows (every booking's driver is linked to it, and every driver of a booking with an account belongs to that account):
+     ```sql
+     select d.id, d.booking_id from drivers d left join booking_drivers bd on bd.driver_id = d.id where bd.driver_id is null and d.booking_id is not null;
+     select d.id from drivers d join booking_drivers bd on bd.driver_id = d.id join bookings b on b.id = bd.booking_id where d.owner_id is null and b.renter_id is not null;
+     ```
+   - Admin > Listings shows the business's cars with the expected status, and Admin > Today's launch checklist is complete. Then switch live payments back on.
+
+**Erasing a user** (for example on request): delete their bookings first, then the user. A booking keeps its drivers linked (`booking_drivers` refuses to lose a driver), so deleting the user first fails while any of their drivers is on a booking. A host also needs their host papers, cars and host record removed before the account (see `scripts/cleanup-test-data.mjs` for the order). Remove their files in Storage too: `renter-documents/{user id}/`, and for a host `host-documents/{host id}/` and `listing-photos/{car id}/`.
 
 **Rollback:** in Coolify open the application > Deployments (or Rollback) and redeploy the previous image. For releases whose migrations are additive the previous image keeps working against the newer schema, and the database should not be rolled back unless a migration itself is the fault. **That does not hold across the 20261203 migrations:** an image from before the marketplace no longer works against them. If the marketplace release has to be undone, fix forward with a new migration or restore the backup taken before `pnpm db:push`.
 
@@ -212,4 +239,4 @@ Other settings: operating hours, minimum notice (lead time), verification deadli
 
 ## Adding another car type or car
 
-No code change is needed. Admin > Fleet adds a car type (name, seats, price limits, image) and sets it to Preview or Bookable. Cars are added in Admin > Listings ("Car for the business") or by a host at `/host/cars/new`; each car sets its own price and deposit inside the limits of its type.
+No code change is needed. Admin > Fleet adds a car type (name, seats, price limits, image) and sets it to Preview or Bookable. **Preview and Bookable now differ only in how a type with no listed car is shown** ("Planned addition" or "Bookings opening soon"): a listed car of either type is shown and can be booked. Only Hidden keeps a type's cars off the site. Cars are added in Admin > Listings ("Car for the business") or by a host at `/host/cars/new`; each car sets its own price and deposit inside the limits of its type.

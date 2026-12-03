@@ -3,12 +3,21 @@
 //   pnpm cleanup:test-data                 dry run: shows what would be removed
 //   pnpm cleanup:test-data --confirm       removes records for *@example.test only
 //   pnpm cleanup:test-data --all --confirm=WIPE-ALL-BOOKINGS
-//                                          removes EVERY booking, payment record, email
-//                                          and audit entry (use once, before the first
-//                                          real customer; never after)
+//                                          also removes EVERY booking, payment record,
+//                                          email and audit entry (use once, before the
+//                                          first real customer; never after)
 //
-// Fleet, settings, agreement templates and admin accounts are never touched.
-// Nothing is deleted without --confirm.
+// For test accounts (*@example.test) it removes, in this order: the photos and papers
+// of their cars and their own host papers (files and rows), their bookings and every
+// other booking made with a test email, the admin blocks on their cars, their cars,
+// their host records, the identity documents stored under their account, the car
+// types made by the end-to-end tests (slug starting "e2e-"), and the accounts.
+// Bookings go before cars because a car cannot be deleted while a booking uses it.
+//
+// The business's cars and every real host's cars, settings, agreement templates and
+// real accounts are never touched. Nothing is deleted without --confirm. Every step
+// is checked: on the first failure it stops, prints what was removed so far and exits
+// with a non-zero code.
 import { config } from 'dotenv';
 import { createClient } from '@supabase/supabase-js';
 
@@ -20,6 +29,16 @@ const all = args.includes('--all');
 const confirmArg = args.find((a) => a.startsWith('--confirm'));
 const confirmed = all ? confirmArg === '--confirm=WIPE-ALL-BOOKINGS' : confirmArg === '--confirm';
 const TEST_DOMAIN = '@example.test';
+// The end-to-end specs name the car types they create e2e-<run>-<tag>.
+const E2E_SLUG_PREFIX = 'e2e-';
+const BUCKET = {
+  renterDocuments: 'renter-documents',
+  agreements: 'agreements',
+  handoverPhotos: 'handover-photos',
+  modelImages: 'model-images',
+  hostDocuments: 'host-documents',
+  listingPhotos: 'listing-photos',
+};
 
 const url = process.env.SUPABASE_URL;
 const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -30,16 +49,117 @@ if (!url || !key) {
 const db = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
 console.log(`Project: ${new URL(url).host}`);
 
-let query = db.from('bookings').select('id, reference, customer_email, status');
-if (!all) query = query.like('customer_email', `%${TEST_DOMAIN}`);
-const { data: bookings, error } = await query;
-if (error) throw new Error(`Could not read bookings: ${error.message}`);
+const removed = {
+  'listing photo files': 0,
+  'listing photo rows': 0,
+  'host document files': 0,
+  'host document rows': 0,
+  'booking files': 0,
+  bookings: 0,
+  'car blocks': 0,
+  cars: 0,
+  'host records': 0,
+  'identity document files': 0,
+  'car types': 0,
+  'car type images': 0,
+  'test accounts': 0,
+};
 
-const { data: usersPage } = await db.auth.admin.listUsers({ page: 1, perPage: 1000 });
-const testUsers = (usersPage?.users ?? []).filter((u) => u.email?.toLowerCase().endsWith(TEST_DOMAIN));
+function printRemoved() {
+  for (const [what, count] of Object.entries(removed)) console.log(`  ${what}: ${count}`);
+}
+
+function stop(step, error) {
+  console.error(`\nStopped: could not ${step}: ${error?.message ?? error}`);
+  console.error('Removed before stopping:');
+  printRemoved();
+  console.error('Nothing after this step was removed. Fix the cause and run the script again.');
+  process.exit(1);
+}
+
+/** Runs a query and stops the script if it failed. */
+async function must(query, step) {
+  const { data, error } = await query;
+  if (error) stop(step, error);
+  return data ?? [];
+}
+
+const chunks = (list, size = 100) => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, i * size + size));
+
+/** Rows whose column is one of the ids, read in chunks. */
+async function selectIn(table, columns, column, ids, step) {
+  const rows = [];
+  for (const chunk of chunks(ids)) rows.push(...(await must(db.from(table).select(columns).in(column, chunk), step)));
+  return rows;
+}
+
+/** Deletes rows whose column is one of the ids, in chunks, and returns how many were deleted. */
+async function deleteIn(table, column, ids, step) {
+  let count = 0;
+  for (const chunk of chunks(ids)) count += (await must(db.from(table).delete().in(column, chunk).select('id'), step)).length;
+  return count;
+}
+
+/** Every file path under a folder of a bucket. */
+async function listFiles(bucket, prefix) {
+  const paths = [];
+  for (let offset = 0; ; offset += 1000) {
+    const { data, error } = await db.storage.from(bucket).list(prefix, { limit: 1000, offset });
+    if (error) stop(`list ${bucket}/${prefix}`, error);
+    for (const entry of data ?? []) {
+      const path = `${prefix}/${entry.name}`;
+      if (entry.id === null) paths.push(...(await listFiles(bucket, path)));
+      else paths.push(path);
+    }
+    if (!data || data.length < 1000) return paths;
+  }
+}
+
+/** Removes the given files from a bucket and returns how many were removed. */
+async function removeFiles(bucket, paths, step) {
+  let count = 0;
+  for (const chunk of chunks(paths)) {
+    const { data, error } = await db.storage.from(bucket).remove(chunk);
+    if (error) stop(step, error);
+    count += data?.length ?? 0;
+  }
+  return count;
+}
+
+async function emptyFolder(bucket, prefix, step) {
+  return removeFiles(bucket, await listFiles(bucket, prefix), step);
+}
+
+// ---------------------------------------------------------------------------
+// What would be removed
+// ---------------------------------------------------------------------------
+const users = [];
+for (let page = 1; ; page += 1) {
+  const { data, error } = await db.auth.admin.listUsers({ page, perPage: 1000 });
+  if (error) stop('list accounts', error);
+  users.push(...data.users);
+  if (data.users.length < 1000) break;
+}
+const testUsers = users.filter((u) => u.email?.toLowerCase().endsWith(TEST_DOMAIN));
+const testUserIds = testUsers.map((u) => u.id);
+
+const testHosts = await selectIn('hosts', 'id', 'user_id', testUserIds, 'read the test hosts');
+const testHostIds = testHosts.map((h) => h.id);
+const testCars = await selectIn('vehicles', 'id', 'host_id', testHostIds, 'read the test hosts’ cars');
+const testCarIds = testCars.map((v) => v.id);
+const photos = await selectIn('vehicle_photos', 'id, storage_path', 'vehicle_id', testCarIds, 'read the listing photos');
+// A host's own papers (MyKad, proof of address) and their cars' papers all carry the host id.
+const hostDocuments = await selectIn('host_documents', 'id, storage_path', 'host_id', testHostIds, 'read the host documents');
+
+let bookingQuery = db.from('bookings').select('id, reference, customer_email, status');
+if (!all) bookingQuery = bookingQuery.like('customer_email', `%${TEST_DOMAIN}`);
+const bookings = await must(bookingQuery, 'read bookings');
+const carTypes = await must(db.from('vehicle_models').select('id, slug').like('slug', `${E2E_SLUG_PREFIX}%`), 'read the test car types');
 
 console.log(`${all ? 'ALL bookings' : `Bookings for *${TEST_DOMAIN}`}: ${bookings.length}`);
 console.log(`Test accounts (*${TEST_DOMAIN}): ${testUsers.length}`);
+console.log(`  their host records: ${testHosts.length}, cars: ${testCars.length}, listing photos: ${photos.length}, host documents: ${hostDocuments.length}`);
+console.log(`Test car types (${E2E_SLUG_PREFIX}*): ${carTypes.length}`);
 
 if (!confirmed) {
   console.log('\nDry run only. Nothing was deleted.');
@@ -47,31 +167,62 @@ if (!confirmed) {
   process.exit(0);
 }
 
-async function emptyFolder(bucket, prefix) {
-  const { data: entries } = await db.storage.from(bucket).list(prefix, { limit: 1000 });
-  for (const entry of entries ?? []) {
-    const path = `${prefix}/${entry.name}`;
-    if (entry.id === null) await emptyFolder(bucket, path);
-    else await db.storage.from(bucket).remove([path]);
+// ---------------------------------------------------------------------------
+// Removal, in an order the foreign keys allow
+// ---------------------------------------------------------------------------
+
+// 1. Listing photos of the test hosts' cars: files, then rows (and anything left in each car's folder).
+removed['listing photo files'] += await removeFiles(BUCKET.listingPhotos, photos.map((p) => p.storage_path), 'remove listing photo files');
+for (const carId of testCarIds) removed['listing photo files'] += await emptyFolder(BUCKET.listingPhotos, carId, 'remove listing photo files');
+removed['listing photo rows'] = await deleteIn('vehicle_photos', 'id', photos.map((p) => p.id), 'delete listing photo rows');
+
+// 2. Host documents (the hosts' own and their cars'): files, then rows.
+removed['host document files'] += await removeFiles(BUCKET.hostDocuments, hostDocuments.map((d) => d.storage_path), 'remove host document files');
+for (const hostId of testHostIds) removed['host document files'] += await emptyFolder(BUCKET.hostDocuments, hostId, 'remove host document files');
+removed['host document rows'] = await deleteIn('host_documents', 'id', hostDocuments.map((d) => d.id), 'delete host document rows');
+
+// 3. Bookings: their files, then the rows (payments, occupancy, handovers, agreements... cascade).
+for (const booking of bookings) {
+  for (const bucket of [BUCKET.renterDocuments, BUCKET.agreements, BUCKET.handoverPhotos]) {
+    removed['booking files'] += await emptyFolder(bucket, booking.id, `remove the files of booking ${booking.reference}`);
   }
 }
-
-for (const booking of bookings) {
-  for (const bucket of ['renter-documents', 'agreements', 'handover-photos']) await emptyFolder(bucket, booking.id);
-}
-const ids = bookings.map((b) => b.id);
-for (let i = 0; i < ids.length; i += 100) {
-  const chunk = ids.slice(i, i + 100);
-  // Child rows (drivers, documents, payments, refunds, occupancy, outbox...) cascade.
-  const { error: deleteError } = await db.from('bookings').delete().in('id', chunk);
-  if (deleteError) throw new Error(`Could not delete bookings: ${deleteError.message}`);
-}
+removed.bookings = await deleteIn('bookings', 'id', bookings.map((b) => b.id), 'delete bookings');
 if (all) {
-  await db.from('payment_events').delete().not('id', 'is', null);
-  await db.from('email_outbox').delete().not('id', 'is', null);
-  await db.from('audit_log').delete().not('id', 'is', null);
-  await db.from('occupancy').delete().eq('kind', 'hold');
+  for (const [table, step] of [
+    ['payment_events', 'delete payment events'],
+    ['email_outbox', 'delete queued emails'],
+    ['audit_log', 'delete the audit log'],
+  ]) {
+    await must(db.from(table).delete().not('id', 'is', null), step);
+  }
+  await must(db.from('occupancy').delete().eq('kind', 'hold'), 'delete checkout holds');
 }
-for (const user of testUsers) await db.auth.admin.deleteUser(user.id);
 
-console.log(`Removed ${bookings.length} booking(s) and ${testUsers.length} test account(s).`);
+// 4. Admin blocks left on the test hosts' cars, then the cars. A car that still has a booking made
+//    with a real email is refused by the database, and the script stops there.
+removed['car blocks'] = await deleteIn('occupancy', 'vehicle_id', testCarIds, 'delete the blocks on the test hosts’ cars');
+removed.cars = await deleteIn('vehicles', 'id', testCarIds, 'delete the test hosts’ cars');
+
+// 5. Host records.
+removed['host records'] = await deleteIn('hosts', 'id', testHostIds, 'delete the test host records');
+
+// 6. Identity documents stored under each test account ({owner_id}/...). Their rows go with the account.
+for (const userId of testUserIds) {
+  removed['identity document files'] += await emptyFolder(BUCKET.renterDocuments, userId, 'remove identity document files');
+}
+
+// 7. Car types made by the end-to-end tests, with their images.
+for (const type of carTypes) removed['car type images'] += await emptyFolder(BUCKET.modelImages, type.id, `remove the images of car type ${type.slug}`);
+removed['car types'] = await deleteIn('vehicle_models', 'id', carTypes.map((t) => t.id), 'delete the test car types');
+
+// 8. The accounts (their drivers, documents and profile cascade).
+for (const user of testUsers) {
+  const step = `delete test account ${user.id}`;
+  const { error } = await db.auth.admin.deleteUser(user.id).catch((err) => ({ error: err }));
+  if (error) stop(step, error);
+  removed['test accounts'] += 1;
+}
+
+console.log('Removed:');
+printRemoved();
