@@ -5,6 +5,7 @@ import { DEFAULT_PRESETS, cancellationOutcome, policyFor, validatePresets, type 
 import { returnDepositAfterCancel } from './deposit';
 import { enqueueEmail } from './email/outbox';
 import type { Locale } from './i18n/config';
+import { pct } from './pricing';
 import { issueRefund, refundable } from './refunds';
 import { createServiceClient } from './supabase/server';
 import type { Booking, DepositTransaction, Refund, RefundPurpose } from './types';
@@ -21,10 +22,22 @@ const PENALTY_NOTE = 'Penalti pembatalan oleh hos / Host cancellation penalty';
 export type CancelResult = { ok: true; outcome: CancellationOutcome } | { ok: false; code: 'not_cancellable' | 'failed' };
 
 const CANCEL_COLUMNS =
-  'id, status, rental_status, host_id, starts_at, rental_total_sen, service_fee_sen, deposit_sen, deposit_online, commission_pct, cancellation_policy';
+  'id, status, rental_status, host_id, starts_at, rental_total_sen, service_fee_sen, deposit_sen, deposit_online, commission_pct, cancellation_policy, customer_email, locale';
 type CancelRow = Pick<
   Booking,
-  'id' | 'status' | 'rental_status' | 'host_id' | 'starts_at' | 'rental_total_sen' | 'service_fee_sen' | 'deposit_sen' | 'deposit_online' | 'commission_pct' | 'cancellation_policy'
+  | 'id'
+  | 'status'
+  | 'rental_status'
+  | 'host_id'
+  | 'starts_at'
+  | 'rental_total_sen'
+  | 'service_fee_sen'
+  | 'deposit_sen'
+  | 'deposit_online'
+  | 'commission_pct'
+  | 'cancellation_policy'
+  | 'customer_email'
+  | 'locale'
 >;
 
 /** As cancel_booking decides: not cancelled or expired already, and not picked up. */
@@ -34,8 +47,9 @@ const cancellable = (b: Pick<Booking, 'status' | 'rental_status'>) => b.status !
  * Cancels a booking and settles it. What it costs each side is worked out now, under the rule the booking was made
  * under (a booking made before rules existed: the moderate rule as the settings give it now). A booking never paid
  * costs nothing: its outcome is all zeros. The booking is cancelled and the outcome stored in one step
- * (mark_booking_cancelled); the settlement follows, and if it stops half way the scheduled task finishes it, so the
- * cancellation stands either way. Calling it again for the same booking gets 'not_cancellable'.
+ * (mark_booking_cancelled), and the renter and the host are told at once; the settlement follows, and if it stops
+ * half way the scheduled task finishes it (and the admin is told), so the cancellation stands either way. Calling it
+ * again for the same booking gets 'not_cancellable'.
  */
 export async function cancelBooking(input: { bookingId: string; by: CancelBy; reason: string; actor: SessionUser | null }): Promise<CancelResult> {
   const { bookingId, by, reason, actor } = input;
@@ -82,6 +96,23 @@ export async function cancelBooking(input: { bookingId: string; by: CancelBy; re
   }
   if (marked !== true) return { ok: false, code: 'not_cancellable' };
   await audit({ actor, action: 'cancellation.recorded', bookingId, entityType: 'booking', entityId: bookingId, metadata: { by, outcome } });
+  // Told once the booking is cancelled, whether or not the money settles now (each email once: its own key).
+  await enqueueEmail({
+    dedupeKey: `booking_cancelled:${bookingId}`,
+    to: booking.customer_email,
+    locale: booking.locale,
+    template: 'booking_cancelled',
+    bookingId,
+    data: { reason, by, outcome },
+  });
+  await enqueueEmail({
+    dedupeKey: `host_booking_cancelled:${bookingId}`,
+    to: 'host',
+    locale: await hostLocale(booking.host_id),
+    template: 'host_booking_cancelled',
+    bookingId,
+    data: { by, host_earning_sen: outcome.hostEarningSen, host_penalty_sen: outcome.hostPenaltySen },
+  });
 
   try {
     await settleCancellation(bookingId);
@@ -93,37 +124,40 @@ export async function cancelBooking(input: { bookingId: string; by: CancelBy; re
 }
 
 const SETTLE_COLUMNS =
-  'id, status, host_id, locale, customer_email, cancellation_reason, rental_total_sen, service_fee_sen, deposit_sen, deposit_online, deposit_status, deposit_release_at, cancellation_outcome, cancellation_settled_at';
+  'id, status, host_id, rental_total_sen, service_fee_sen, deposit_sen, deposit_online, deposit_status, deposit_release_at, commission_pct, cancellation_outcome, cancellation_settled_at';
 type SettleRow = Pick<
   Booking,
   | 'id'
   | 'status'
   | 'host_id'
-  | 'locale'
-  | 'customer_email'
-  | 'cancellation_reason'
   | 'rental_total_sen'
   | 'service_fee_sen'
   | 'deposit_sen'
   | 'deposit_online'
   | 'deposit_status'
   | 'deposit_release_at'
+  | 'commission_pct'
   | 'cancellation_outcome'
   | 'cancellation_settled_at'
 >;
 type RefundRow = Pick<Refund, 'purpose' | 'amount_sen' | 'status'>;
 
+/** The settlement steps, as the admin's email names them. */
+export type SettlementStep = 'rental' | 'service_fee' | 'deposit' | 'earning' | 'penalty';
+
 /**
- * Settles a cancelled booking from its stored outcome, each step once only, and then marks it settled and tells
- * the renter and the host. The steps:
+ * Settles a cancelled booking from its stored outcome, each step once only, and then marks it settled. The steps:
  * - the rental and the service fee: what the outcome gives back of each, less what was already refunded of it (by
  *   the admin, or by an earlier run), so never more than refundable() allows; keys cancel:{id}:rental and
  *   cancel:{id}:service_fee. A refund by bank transfer waits in the admin's queue and counts as done.
  * - the deposit paid online: made due back through the normal release (returnDepositAfterCancel), once; the release
  *   refunds it with its own key.
- * - the host's earning (record_cancellation_earning, once per booking) and penalty (key cancel:{id}:penalty).
- * Every step is tried; when any failed the booking is left unsettled, for the scheduled task to try again, and
- * false is returned.
+ * - the host's earning (record_cancellation_earning, once per booking): the outcome's, but never more than what is
+ *   really kept of the rental once every refund of it is counted, less commission at the booking's rate, so the host
+ *   is never credited money that went back to the renter. Left for a later run while the rental refund has failed.
+ * - the penalty (key cancel:{id}:penalty).
+ * Every step is tried; when any failed the booking is left unsettled, for the scheduled task to try again, the admin
+ * is emailed once (a refund that failed may need doing by hand), and false is returned.
  */
 export async function settleCancellation(bookingId: string): Promise<boolean> {
   const db = createServiceClient();
@@ -140,13 +174,13 @@ export async function settleCancellation(bookingId: string): Promise<boolean> {
   const refunds = (refundsRead.data ?? []) as RefundRow[];
   const left = refundable(booking, refunds, (depositsRead.data ?? []) as Pick<DepositTransaction, 'kind' | 'amount_sen' | 'idempotency_key'>[]);
 
-  let ok = true;
-  const stepFailed = (step: string, code: string) => {
+  const failedSteps: SettlementStep[] = [];
+  const stepFailed = (step: SettlementStep, code: string) => {
     console.error('[cancellation] settlement step failed', bookingId, step, code);
-    ok = false;
+    failedSteps.push(step);
   };
 
-  const parts: [RefundPurpose, number, number, number][] = [
+  const parts: [RefundPurpose & SettlementStep, number, number, number][] = [
     ['rental', outcome.rentalRefundSen, booking.rental_total_sen, left.rental],
     ['service_fee', outcome.serviceFeeRefundSen, booking.service_fee_sen, left.serviceFee],
   ];
@@ -165,8 +199,15 @@ export async function settleCancellation(bookingId: string): Promise<boolean> {
   if (outcome.depositRefundSen > 0 && depositUntouched && (await returnDepositAfterCancel(bookingId, null)) === 'failed') stepFailed('deposit', 'failed');
 
   if (outcome.hostEarningSen > 0) {
-    const { error } = await db.rpc('record_cancellation_earning', { p_booking_id: bookingId, p_amount_sen: outcome.hostEarningSen });
-    if (error) stepFailed('earning', error.code ?? error.message);
+    if (failedSteps.includes('rental')) stepFailed('earning', 'RENTAL_REFUND_PENDING');
+    else {
+      const earning = await earningKept(bookingId, booking, outcome.hostEarningSen);
+      if (earning === null) stepFailed('earning', 'READ_FAILED');
+      else if (earning > 0) {
+        const { error } = await db.rpc('record_cancellation_earning', { p_booking_id: bookingId, p_amount_sen: earning });
+        if (error) stepFailed('earning', error.code ?? error.message);
+      }
+    }
   }
 
   if (outcome.hostPenaltySen > 0) {
@@ -185,7 +226,17 @@ export async function settleCancellation(bookingId: string): Promise<boolean> {
     }
   }
 
-  if (!ok) return false;
+  if (failedSteps.length) {
+    await enqueueEmail({
+      dedupeKey: `admin_cancellation_unsettled:${bookingId}`,
+      to: 'admin',
+      locale: 'ms',
+      template: 'admin_cancellation_unsettled',
+      bookingId,
+      data: { steps: failedSteps },
+    });
+    return false;
+  }
 
   const { data: settled, error } = await db
     .from('bookings')
@@ -197,27 +248,24 @@ export async function settleCancellation(bookingId: string): Promise<boolean> {
     console.error('[cancellation] not marked settled', bookingId, error.code);
     return false;
   }
-  // Another run marked it settled first and told everyone.
+  // Another run marked it settled first.
   if (!settled?.length) return true;
 
   await audit({ action: 'cancellation.settled', bookingId, entityType: 'booking', entityId: bookingId, metadata: { outcome } });
-  await enqueueEmail({
-    dedupeKey: `booking_cancelled:${bookingId}`,
-    to: booking.customer_email,
-    locale: booking.locale,
-    template: 'booking_cancelled',
-    bookingId,
-    data: { reason: booking.cancellation_reason ?? '', by: outcome.by, outcome },
-  });
-  await enqueueEmail({
-    dedupeKey: `host_booking_cancelled:${bookingId}`,
-    to: 'host',
-    locale: await hostLocale(booking.host_id),
-    template: 'host_booking_cancelled',
-    bookingId,
-    data: { by: outcome.by, host_earning_sen: outcome.hostEarningSen, host_penalty_sen: outcome.hostPenaltySen },
-  });
   return true;
+}
+
+/**
+ * What the host earns from the cancellation: the outcome's earning, but no more than the rental left after every
+ * refund of it that has not failed (read again, so the refund this settlement just made counts), less commission at
+ * the booking's rate. Null when the refunds cannot be read.
+ */
+async function earningKept(bookingId: string, booking: Pick<Booking, 'rental_total_sen' | 'commission_pct'>, outcomeEarning: number): Promise<number | null> {
+  const { data, error } = await createServiceClient().from('refunds').select('purpose, amount_sen, status').eq('booking_id', bookingId);
+  if (error) return null;
+  const refunded = ((data ?? []) as RefundRow[]).filter((r) => r.purpose === 'rental' && r.status !== 'failed').reduce((sum, r) => sum + r.amount_sen, 0);
+  const kept = Math.max(0, booking.rental_total_sen - refunded);
+  return Math.min(outcomeEarning, kept - pct(kept, Number(booking.commission_pct)));
 }
 
 /** The host's own language, as their account has it; Malay for the business host (the admin) or when unknown. */
@@ -231,7 +279,7 @@ async function hostLocale(hostId: string): Promise<Locale> {
 
 /**
  * The scheduled task: settles cancelled bookings whose settlement stopped half way (cancelled, with an outcome, not
- * settled), newest first, a few per run. One booking's failure is logged and does not stop the others. Returns how
+ * settled), oldest first, a few per run. One booking's failure is logged and does not stop the others. Returns how
  * many it settled.
  */
 export async function settlePendingCancellations(): Promise<number> {
@@ -242,7 +290,7 @@ export async function settlePendingCancellations(): Promise<number> {
     .not('cancellation_outcome', 'is', null)
     .is('cancellation_settled_at', null)
     .lt('cancelled_at', new Date(Date.now() - SETTLE_GRACE_MS).toISOString())
-    .order('cancelled_at', { ascending: false })
+    .order('cancelled_at', { ascending: true })
     .limit(SETTLE_BATCH);
   if (error) throw new Error(`unsettled cancellations not read: ${error.code}`);
   let settled = 0;

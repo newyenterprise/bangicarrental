@@ -21,6 +21,7 @@ export type EmailTemplate =
   | 'admin_payment_attention'
   | 'admin_refund_pending'
   | 'admin_deposit_release_failed'
+  | 'admin_cancellation_unsettled'
   | 'admin_request_received'
   | 'admin_agreement_signed'
   | 'host_booking_paid'
@@ -126,6 +127,15 @@ function priceRows(booking: Booking, [rental, serviceFee, deposit, total]: [stri
   rows.push([total, formatRM(booking.total_sen)]);
   return rows;
 }
+
+/** The settlement steps of a cancellation, as the admin's alert names them. */
+const SETTLEMENT_STEP: Record<string, string> = {
+  rental: 'Bayaran balik sewa / Rental refund',
+  service_fee: 'Bayaran balik caj perkhidmatan / Service fee refund',
+  deposit: 'Pemulangan deposit / Deposit return',
+  earning: 'Pendapatan hos / Host earning',
+  penalty: 'Penalti hos / Host penalty',
+};
 
 /** What a refund returns, for the operator's bilingual alerts. */
 const ADMIN_REFUND_PURPOSE: Record<string, string> = {
@@ -289,6 +299,18 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
         summary,
         { button: ['Buka tempahan / Open booking', adminUrl] },
       ]);
+    // A cancelled booking whose settlement stopped at a step the scheduled task may not get past by itself.
+    case 'admin_cancellation_unsettled': {
+      const steps = Array.isArray(data.steps) ? (data.steps as unknown[]).map((step) => SETTLEMENT_STEP[String(step)] ?? String(step)) : [];
+      return done(`Pembatalan belum selesai / Cancellation not settled · ${reference}`, [
+        {
+          p: 'Tempahan ini telah dibatalkan, tetapi satu langkah penyelesaian wangnya gagal. Ia dicuba semula setiap minit. Jika bayaran balik gagal, ia mungkin perlu dibuat secara manual melalui borang Bayaran balik. / This booking was cancelled, but a step settling its money failed. It is tried again every minute. If a refund failed, it may need to be made by hand with the Refund form.',
+        },
+        { rows: [['Langkah gagal / Failed step', steps.join(', ') || '-']] },
+        summary,
+        { button: ['Buka tempahan / Open booking', adminUrl] },
+      ]);
+    }
     case 'admin_request_received':
       return done(`Permintaan pelanggan / Customer request · ${reference}`, [
         { p: `Permintaan baharu: ${str('kind')}. / New request: ${str('kind')}.` },

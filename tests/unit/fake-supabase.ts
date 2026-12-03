@@ -51,7 +51,11 @@ export function fakeSupabase(handler: FakeHandler) {
       lt: filter('lt'),
       lte: filter('lte'),
       gte: filter('gte'),
-      order: () => builder,
+      // Recorded as ['order', column, 'asc' | 'desc'].
+      order: (column: string, options?: { ascending?: boolean }) => {
+        call.filters.push(['order', column, options?.ascending === false ? 'desc' : 'asc']);
+        return builder;
+      },
       range: () => builder,
       limit: () => builder,
       single: () => builder,

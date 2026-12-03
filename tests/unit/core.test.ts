@@ -297,7 +297,7 @@ describe('emails', () => {
     'booking_cancelled', 'refund_issued', 'admin_booking_paid', 'admin_documents_review', 'admin_payment_attention',
     'admin_request_received', 'admin_agreement_signed', 'host_booking_paid', 'host_booking_cancelled', 'admin_booking_on_unlisted_car',
     'admin_return_problem', 'admin_handover_refused', 'refund_bank_details_needed', 'admin_refund_pending',
-    'admin_deposit_release_failed',
+    'admin_deposit_release_failed', 'admin_cancellation_unsettled',
   ];
   const data = { driver: 'Aina', reason: 'Gambar lesen kabur', kind: 'cancellation', status: 'approved', response: 'OK', amount_sen: 20000 };
 
@@ -318,6 +318,15 @@ describe('emails', () => {
     expect(email.text).toContain('RM200');
     expect(email.text).toContain('deposit');
     expect(email.html).toContain('https://x.test/account/bank');
+  });
+
+  it('names the failed settlement steps in both languages in the unsettled cancellation alert', () => {
+    const email = renderEmail('admin_cancellation_unsettled', {
+      booking: booking(), modelName: 'Nissan Serena', settings, locale: 'ms', data: { steps: ['rental', 'deposit'] }, appUrl: 'https://x.test',
+    });
+    expect(email.subject).toContain('Cancellation not settled');
+    expect(email.text).toContain('Bayaran balik sewa / Rental refund, Pemulangan deposit / Deposit return');
+    expect(email.text).toContain('by hand');
   });
 
   describe('the refund issued email', () => {

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_PRESETS, type CancellationOutcome, type CancellationPolicy } from '@/lib/cancellation-rules';
 import type { RefundResult } from '@/lib/refunds';
 import { fakeSupabase, hasFilter, type FakeCall, type FakeResult } from './fake-supabase';
@@ -50,14 +50,17 @@ let calls: FakeCall[];
 let markResult: FakeResult | null;
 /** An RPC that answers with an error. */
 let failing: string | null;
+/** Bookings the scheduled task's list returns before b1 (older ones). */
+let alsoListed: string[];
 
 function setup() {
   const fake = fakeSupabase((call: FakeCall): FakeResult => {
+    if (call.table === 'bookings' && call.op === 'select' && hasFilter(call, 'eq', 'id', 'broken')) throw new Error('connection reset');
     if (call.table === 'bookings' && call.op === 'select' && hasFilter(call, 'eq', 'id')) return { data: { ...booking } };
     if (call.table === 'bookings' && call.op === 'select') {
       // cancelled, with an outcome, not settled
       const listed = booking.status === 'cancelled' && booking.cancellation_outcome && !booking.cancellation_settled_at;
-      return { data: listed ? [{ id: booking.id }] : [] };
+      return { data: [...alsoListed.map((id) => ({ id })), ...(listed ? [{ id: booking.id }] : [])] };
     }
     if (call.table === 'bookings' && call.op === 'update') {
       if (booking.cancellation_settled_at) return { data: [] };
@@ -117,6 +120,7 @@ beforeEach(() => {
   presets = DEFAULT_PRESETS;
   markResult = null;
   failing = null;
+  alsoListed = [];
   issueRefund.mockReset().mockImplementation(async (input: { purpose: string; amountSen: number }) => {
     refunds.push({ purpose: input.purpose, amount_sen: input.amountSen, status: 'pending' });
     return refundOk();
@@ -125,6 +129,10 @@ beforeEach(() => {
   audit.mockReset();
   enqueueEmail.mockReset();
   setup();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 const renter = { id: 'u-renter', email: 'renter@example.test', role: 'renter' as const };
@@ -150,6 +158,15 @@ describe('cancelBooking', () => {
     expect(enqueueEmail).toHaveBeenCalledWith(expect.objectContaining({ dedupeKey: 'host_booking_cancelled:b1', to: 'host', locale: 'en', template: 'host_booking_cancelled' }));
     expect(audit).toHaveBeenCalledWith(expect.objectContaining({ actor: renter, action: 'cancellation.recorded', bookingId: 'b1' }));
     expect(audit).toHaveBeenCalledWith(expect.objectContaining({ action: 'cancellation.settled', bookingId: 'b1' }));
+  });
+
+  it('tells the renter and the host as soon as it is cancelled, even when the settlement stops half way', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    issueRefund.mockResolvedValue({ ok: false, code: 'PROVIDER_FAILED' } satisfies RefundResult);
+    expect(await cancelBooking({ bookingId: 'b1', by: 'host', reason: 'Car broke down', actor: renter })).toMatchObject({ ok: true });
+    expect(booking.cancellation_settled_at).toBeNull();
+    expect(enqueueEmail.mock.calls.map(([e]) => e.dedupeKey)).toEqual(['booking_cancelled:b1', 'host_booking_cancelled:b1', 'admin_cancellation_unsettled:b1']);
+    expect(enqueueEmail).toHaveBeenCalledWith(expect.objectContaining({ template: 'admin_cancellation_unsettled', data: { steps: ['rental', 'service_fee'] } }));
   });
 
   it('refunds everything when the host cancels and charges the penalty under its own key', async () => {
@@ -212,7 +229,6 @@ describe('cancelBooking', () => {
     markResult = { error: { message: 'OUTCOME_STALE', code: 'P0001' } };
     expect(await cancelBooking({ bookingId: 'b1', by: 'renter', reason: 'x', actor: renter })).toEqual({ ok: false, code: 'failed' });
     expect(issueRefund).not.toHaveBeenCalled();
-    vi.restoreAllMocks();
   });
 
   it('applies the moderate rule from the settings to a booking made before rules existed', async () => {
@@ -262,15 +278,39 @@ describe('settleCancellation', () => {
     expect(issueRefund).toHaveBeenCalledTimes(1);
     expect(settledUpdates()).toHaveLength(0);
     expect(booking.cancellation_settled_at).toBeNull();
-    expect(enqueueEmail).not.toHaveBeenCalled();
+    // The admin is told which step failed; the renter and host were told when it was cancelled.
+    expect(enqueueEmail).toHaveBeenCalledTimes(1);
+    expect(enqueueEmail).toHaveBeenCalledWith({
+      dedupeKey: 'admin_cancellation_unsettled:b1', to: 'admin', locale: 'ms', template: 'admin_cancellation_unsettled', bookingId: 'b1', data: { steps: ['deposit'] },
+    });
 
     issueRefund.mockClear();
+    enqueueEmail.mockClear();
     expect(await settleCancellation('b1')).toBe(true);
     expect(issueRefund).not.toHaveBeenCalled();
     expect(returnDepositAfterCancel).toHaveBeenCalledTimes(2);
     expect(booking.cancellation_settled_at).not.toBeNull();
-    expect(enqueueEmail).toHaveBeenCalledTimes(2);
-    vi.restoreAllMocks();
+    expect(enqueueEmail).not.toHaveBeenCalled();
+  });
+
+  it('never credits the host money already refunded to the renter', async () => {
+    // The admin refunded 20000 of the 24000 rental by hand; the renter then cancels late (50%).
+    refunds = [{ purpose: 'rental', amount_sen: 20000, status: 'succeeded' }];
+    const result = await cancelBooking({ bookingId: 'b1', by: 'renter', reason: 'x', actor: renter });
+    expect(result).toMatchObject({ ok: true, outcome: { refundPct: 50, hostEarningSen: 10800 } });
+    // Nothing more goes back (20000 already exceeds the 12000 due), and the host earns 4000 kept less 10%.
+    expect(issueRefund).not.toHaveBeenCalled();
+    expect(rpcs('record_cancellation_earning')[0].payload).toEqual({ p_booking_id: 'b1', p_amount_sen: 3600 });
+    expect(booking.cancellation_settled_at).not.toBeNull();
+  });
+
+  it('leaves the earning for a later run while the rental refund has failed', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    cancelledWith({ refundPct: 50, rentalRefundSen: 12000, serviceFeeRefundSen: 0, keptRentalSen: 12000, commissionSen: 1200, hostEarningSen: 10800 });
+    issueRefund.mockResolvedValueOnce({ ok: false, code: 'PROVIDER_FAILED' } satisfies RefundResult);
+    expect(await settleCancellation('b1')).toBe(false);
+    expect(rpcs('record_cancellation_earning')).toHaveLength(0);
+    expect(enqueueEmail).toHaveBeenCalledWith(expect.objectContaining({ template: 'admin_cancellation_unsettled', data: { steps: ['rental', 'earning'] } }));
   });
 
   it('leaves a deposit release already under way alone', async () => {
@@ -298,7 +338,6 @@ describe('settleCancellation', () => {
     issueRefund.mockResolvedValueOnce({ ok: true, duplicate: true, status: 'failed' } satisfies RefundResult);
     expect(await settleCancellation('b1')).toBe(false);
     expect(issueRefund).toHaveBeenLastCalledWith(expect.objectContaining({ purpose: 'rental', idempotencyKey: 'cancel:b1:rental' }));
-    vi.restoreAllMocks();
   });
 
   it('leaves the booking unsettled when the earning or the penalty is not recorded', async () => {
@@ -314,7 +353,6 @@ describe('settleCancellation', () => {
     expect(booking.cancellation_settled_at).toBeNull();
     failing = null;
     expect(await settleCancellation('b1')).toBe(true);
-    vi.restoreAllMocks();
   });
 
   it('does nothing more for a booking already settled, and nothing for one not cancelled', async () => {
@@ -330,7 +368,7 @@ describe('settleCancellation', () => {
 });
 
 describe('settlePendingCancellations', () => {
-  it('lists cancelled bookings with an outcome and not settled, and settles them', async () => {
+  it('lists cancelled bookings with an outcome and not settled, oldest first, and settles them', async () => {
     booking.status = 'cancelled';
     booking.cancellation_outcome = {
       by: 'admin_full', refundPct: 100, rentalRefundSen: 24000, serviceFeeRefundSen: 1200, depositRefundSen: 20000,
@@ -342,7 +380,22 @@ describe('settlePendingCancellations', () => {
     expect(hasFilter(list, 'not', 'cancellation_outcome', 'is.null')).toBe(true);
     expect(hasFilter(list, 'is', 'cancellation_settled_at', null)).toBe(true);
     expect(hasFilter(list, 'lt', 'cancelled_at')).toBe(true);
+    expect(hasFilter(list, 'order', 'cancelled_at', 'asc')).toBe(true);
     expect(await settlePendingCancellations()).toBe(0);
     expect(issueRefund).toHaveBeenCalledTimes(2);
+  });
+
+  it('carries on with the rest of the batch when one booking cannot be settled', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    booking.status = 'cancelled';
+    booking.cancellation_outcome = {
+      by: 'admin_full', refundPct: 100, rentalRefundSen: 24000, serviceFeeRefundSen: 1200, depositRefundSen: 20000,
+      keptRentalSen: 0, commissionSen: 0, hostEarningSen: 0, hostPenaltySen: 0,
+    };
+    // An older booking whose read throws comes first in the list.
+    alsoListed = ['broken'];
+    expect(await settlePendingCancellations()).toBe(1);
+    expect(booking.cancellation_settled_at).not.toBeNull();
+    expect(console.error).toHaveBeenCalledWith('[cancellation] settlement failed', 'broken', 'connection reset');
   });
 });
