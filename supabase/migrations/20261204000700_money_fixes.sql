@@ -92,3 +92,47 @@ begin
   return 'recorded';
 end;
 $$;
+
+-- ---------------------------------------------------------------------------
+-- After a booking is cancelled: a deposit paid online and still held is due
+-- back now. Its release time is set to now and any hold is lifted, so the
+-- scheduled task returns it through the normal release (card: refunded by
+-- Stripe; Billplz or cash: queued for the admin's bank transfer). Called by
+-- every cancel path after cancel_booking returns true. 'scheduled' when it
+-- set the time, 'already' when the deposit was already due and not held,
+-- 'skipped' for a booking that is not cancelled or has no online deposit
+-- still held.
+-- ---------------------------------------------------------------------------
+create or replace function public.schedule_cancelled_deposit_release(p_booking_id uuid, p_actor uuid)
+returns text
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_booking public.bookings;
+begin
+  select * into v_booking from public.bookings where id = p_booking_id for update;
+  if not found then
+    raise exception 'NOT_FOUND';
+  end if;
+  if v_booking.status <> 'cancelled' or not v_booking.deposit_online or v_booking.deposit_status <> 'collected' then
+    return 'skipped';
+  end if;
+  if v_booking.deposit_release_at is not null and v_booking.deposit_release_at <= now() and not v_booking.deposit_hold then
+    return 'already';
+  end if;
+
+  update public.bookings
+    set deposit_release_at = now(), deposit_hold = false, updated_at = now()
+    where id = p_booking_id;
+  insert into public.audit_log (actor_id, actor_role, action, booking_id, entity_type, entity_id, metadata)
+  values (p_actor, case when p_actor is null then 'system' else 'admin' end, 'deposit.release_scheduled',
+          p_booking_id, 'booking', p_booking_id::text,
+          jsonb_build_object('by', 'cancellation', 'release_at', now(), 'was_held', v_booking.deposit_hold));
+  return 'scheduled';
+end;
+$$;
+
+revoke all on function public.schedule_cancelled_deposit_release(uuid, uuid) from public, anon, authenticated;
+grant execute on function public.schedule_cancelled_deposit_release(uuid, uuid) to service_role;

@@ -65,6 +65,23 @@ export async function scheduleDepositRelease(bookingId: string, problem: boolean
   });
 }
 
+/** What cancelling did to the deposit: paid online and now due back, none paid online to return, or not set yet. */
+export type CancelledDeposit = 'due' | 'none' | 'failed';
+
+/**
+ * After a cancellation (every cancel path calls this once cancel_booking returned true): a deposit paid online and
+ * still held is due back now, with any hold lifted, so the scheduled task returns it through the normal release.
+ * Audited in the database. On failure the cancellation stands and the scheduled task's catch-up sets it later.
+ */
+export async function returnDepositAfterCancel(bookingId: string, actor: SessionUser | null): Promise<CancelledDeposit> {
+  const { data, error } = await createServiceClient().rpc('schedule_cancelled_deposit_release', { p_booking_id: bookingId, p_actor: actor?.id ?? null });
+  if (error) {
+    console.error('[deposit] cancelled deposit not scheduled', bookingId, error.code);
+    return 'failed';
+  }
+  return data === 'scheduled' || data === 'already' ? 'due' : 'none';
+}
+
 /**
  * How releasing a deposit ended: refunded to the card, waiting in the refund queue for the admin's bank
  * transfer, already started earlier (the same idempotency key), nothing left to return, skipped because the

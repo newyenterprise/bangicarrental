@@ -194,7 +194,14 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
                 hidden={hidden('cancel')}
                 danger
                 submitLabel={L('Batalkan tempahan', 'Cancel booking')}
-                confirm={L('Batalkan tempahan ini dan lepaskan tarikhnya? Bayaran balik tidak dibuat secara automatik.', 'Cancel this booking and release its dates? No refund is made automatically.')}
+                confirm={
+                  onlineHeld
+                    ? L(
+                        'Batalkan tempahan ini dan lepaskan tarikhnya? Deposit yang dibayar online akan dipulangkan secara automatik; sewa dan caj perkhidmatan tidak.',
+                        'Cancel this booking and release its dates? The deposit paid online is returned automatically; the rental and service fee are not.',
+                      )
+                    : L('Batalkan tempahan ini dan lepaskan tarikhnya? Bayaran balik tidak dibuat secara automatik.', 'Cancel this booking and release its dates? No refund is made automatically.')
+                }
                 fields={[{ name: 'reason', label: L('Sebab (dipaparkan kepada penyewa)', 'Reason (shown to the renter)'), type: 'textarea', required: true }]}
               />
             </Disclosure>
@@ -404,7 +411,7 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
                     </>
                   ) : booking.deposit_release_at ? (
                     `${L('Dijadualkan', 'Scheduled for')} ${formatDateTime(booking.deposit_release_at, locale)}`
-                  ) : booking.rental_status === 'returned' ? (
+                  ) : booking.rental_status === 'returned' || booking.status === 'cancelled' ? (
                     L('Belum dijadualkan', 'Not scheduled')
                   ) : (
                     L('Selepas kereta dipulangkan', 'After the car is returned')
@@ -455,7 +462,7 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
             </div>
           );
         })}
-        {onlineHeld && booking.rental_status === 'returned' && (
+        {onlineHeld && (booking.rental_status === 'returned' || booking.status === 'cancelled') && (
           <div className="mt-3 space-y-3" data-testid="deposit-release-forms">
             <AdminForm
               action={releaseDepositAction}

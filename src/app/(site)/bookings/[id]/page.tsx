@@ -135,9 +135,9 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
   const stepLabel = { done: d.bookings.done, todo: d.bookings.todo, waiting: d.bookings.waiting };
   const sum = (kind: DepositTransaction['kind']) => deposits.filter((x) => x.kind === kind).reduce((a, x) => a + x.amount_sen, 0);
   const depositLabel = d.bookings[depositStatusKey(booking.deposit_status, booking.deposit_online)];
-  // Once the car is back, an online deposit is returned at its release time, or held while a problem is checked.
-  // The admin's reason and the problem note are never shown here.
-  const depositBack = booking.deposit_online && booking.deposit_status === 'collected' && booking.rental_status === 'returned';
+  // Once the car is back, or the booking was cancelled, an online deposit is returned at its release time, or held
+  // while a problem is checked. The admin's reason and the problem note are never shown here.
+  const depositBack = booking.deposit_online && booking.deposit_status === 'collected' && (booking.rental_status === 'returned' || booking.status === 'cancelled');
   const depositToReturn = depositLeft(
     booking.deposit_sen,
     sum('deduction'),

@@ -7,7 +7,7 @@ import { GENERIC_ERROR, INVALID_INPUT, dbError, echo, str, type FormState, type 
 import { ensureAgreementCurrent } from '@/lib/agreements';
 import { audit } from '@/lib/audit';
 import { assertAdmin, type SessionUser } from '@/lib/auth';
-import { awardDeduction, releaseDeposit } from '@/lib/deposit';
+import { awardDeduction, releaseDeposit, returnDepositAfterCancel, type CancelledDeposit } from '@/lib/deposit';
 import { enqueueEmail } from '@/lib/email/outbox';
 import { confirmHandover, readingsFromForm, saveHandoverReadings } from '@/lib/handover';
 import { isHandoverKind } from '@/lib/handover-rules';
@@ -209,7 +209,7 @@ export async function awardDeductionAction(_prev: FormState, form: FormData): Pr
 
 /** Reads the booking for the hold and release actions: only a deposit paid online and still held is changed by them. */
 async function heldOnlineDeposit(id: string) {
-  const { data, error } = await createServiceClient().from('bookings').select('deposit_online, deposit_status, rental_status, deposit_hold').eq('id', id).maybeSingle();
+  const { data, error } = await createServiceClient().from('bookings').select('deposit_online, deposit_status, rental_status, status, deposit_hold').eq('id', id).maybeSingle();
   if (error) return { error: dbError(error) };
   if (!data) return { error: INVALID_INPUT };
   if (!data.deposit_online || data.deposit_status !== 'collected') {
@@ -251,9 +251,9 @@ export async function holdDepositAction(_prev: FormState, form: FormData): Promi
 }
 
 /**
- * Releases an online deposit after the car is back: clears the hold and returns what is left now, through the
- * same path (and the same idempotency key) as the scheduled task. The release time is set to now first, so a
- * refund that fails here is tried again by the scheduled task.
+ * Releases an online deposit after the car is back, or once the booking was cancelled: clears the hold and returns
+ * what is left now, through the same path (and the same idempotency key) as the scheduled task. The release time
+ * is set to now first, so a refund that fails here is tried again by the scheduled task.
  */
 export async function releaseDepositAction(_prev: FormState, form: FormData): Promise<FormState> {
   const actor = await admin();
@@ -262,7 +262,7 @@ export async function releaseDepositAction(_prev: FormState, form: FormData): Pr
   if (!id) return { error: INVALID_INPUT };
   const checked = await heldOnlineDeposit(id);
   if (checked.error) return { error: checked.error };
-  if (checked.booking.rental_status !== 'returned') {
+  if (checked.booking.rental_status !== 'returned' && checked.booking.status !== 'cancelled') {
     return { error: ['Kereta belum dipulangkan.', 'The car has not been returned yet.'] };
   }
 
@@ -328,7 +328,28 @@ export async function confirmHandoverAction(_prev: FormState, form: FormData): P
   return confirmHandover({ bookingId: id, kind }, { user: actor, role: 'admin' });
 }
 
-/** Admin decision on a renter's cancellation or date-change request. Never refunds by itself. */
+/**
+ * The message after a cancellation, in both languages: the cancellation itself, then what happens to a deposit
+ * paid online (it comes back by itself), and that the rental and service fee are a separate refund.
+ */
+function cancelledMessage(lead: Msg, deposit: CancelledDeposit): Msg {
+  switch (deposit) {
+    case 'due':
+      return [
+        `${lead[0]} Deposit yang dibayar online akan dipulangkan kepada penyewa secara automatik. Sewa dan caj perkhidmatan tidak dipulangkan secara automatik: guna borang Bayaran balik jika perlu.`,
+        `${lead[1]} The deposit paid online will be returned to the renter automatically. The rental and the service fee are not refunded automatically: use the Refund form if one is due.`,
+      ];
+    case 'failed':
+      return [
+        `${lead[0]} Pemulangan deposit belum dapat dijadualkan; tugas berjadual akan menjadualkannya. Sewa dan caj perkhidmatan tidak dipulangkan secara automatik: guna borang Bayaran balik jika perlu.`,
+        `${lead[1]} The deposit's return could not be scheduled yet; the scheduled task will set the deposit to be returned. The rental and the service fee are not refunded automatically: use the Refund form if one is due.`,
+      ];
+    case 'none':
+      return [`${lead[0]} Bayaran balik TIDAK dibuat secara automatik: guna borang Bayaran balik jika perlu.`, `${lead[1]} No refund was made automatically: use the Refund form if one is due.`];
+  }
+}
+
+/** Admin decision on a renter's cancellation or date-change request. Never refunds the rental by itself; a deposit paid online comes back. */
 export async function decideRequestAction(_prev: FormState, form: FormData): Promise<FormState> {
   const actor = await admin();
   if (!actor) return { error: FORBIDDEN };
@@ -347,10 +368,12 @@ export async function decideRequestAction(_prev: FormState, form: FormData): Pro
   const bundle = await loadBooking(id);
   if (!bundle) return { error: INVALID_INPUT, values };
 
+  let deposit: CancelledDeposit = 'none';
   if (decision === 'approved' && request.kind === 'cancellation') {
     const { data: cancelled, error } = await db.rpc('cancel_booking', { p_booking_id: id, p_reason: response || 'Customer request', p_actor: actor.id });
     if (error) return { error: dbError(error), values };
     if (cancelled !== true) return { error: ['Tempahan ini tidak boleh dibatalkan (sudah diambil atau sudah dibatalkan).', 'This booking cannot be cancelled (already picked up or already cancelled).'], values };
+    deposit = await returnDepositAfterCancel(id, actor);
   }
 
   if (decision === 'approved' && request.kind === 'date_change') {
@@ -388,7 +411,8 @@ export async function decideRequestAction(_prev: FormState, form: FormData): Pro
   refresh(id);
   revalidatePath('/admin');
   if (decision === 'approved' && request.kind === 'cancellation') {
-    return { ok: ['Tempahan dibatalkan dan penyewa dimaklumkan. Bayaran balik TIDAK dibuat secara automatik: guna borang Bayaran balik jika perlu.', 'Booking cancelled and the renter told. NO refund was made automatically: use the Refund form if one is due.'] };
+    revalidatePath(`/bookings/${id}`);
+    return { ok: cancelledMessage(['Tempahan dibatalkan dan penyewa dimaklumkan.', 'Booking cancelled and the renter told.'], deposit) };
   }
   if (decision === 'approved') {
     return { ok: ['Tarikh ditukar dan penyewa dimaklumkan. Harga asal dikekalkan; sebarang perbezaan diurus secara berasingan.', 'Dates changed and the renter told. The original price is kept; settle any difference separately.'] };
@@ -433,7 +457,7 @@ export async function moveBookingAction(_prev: FormState, form: FormData): Promi
   return { ok: ['Tempahan dipindahkan. Harga asal dikekalkan.', 'Booking moved. The original price is kept.'] };
 }
 
-/** Cancel a booking and free the unit. Any refund is a separate explicit action. */
+/** Cancel a booking and free the unit. A deposit paid online comes back by itself; any other refund is a separate explicit action. */
 export async function cancelBookingAction(_prev: FormState, form: FormData): Promise<FormState> {
   const actor = await admin();
   if (!actor) return { error: FORBIDDEN };
@@ -447,6 +471,7 @@ export async function cancelBookingAction(_prev: FormState, form: FormData): Pro
   const { data: cancelled, error } = await db.rpc('cancel_booking', { p_booking_id: id, p_reason: reason, p_actor: actor.id });
   if (error) return { error: dbError(error), values };
   if (cancelled !== true) return { error: ['Tempahan ini tidak boleh dibatalkan (sudah diambil, dibatalkan atau tamat tempoh).', 'This booking cannot be cancelled (already picked up, cancelled or expired).'], values };
+  const deposit = await returnDepositAfterCancel(id, actor);
   const { data: booking } = await db.from('bookings').select('customer_email, locale').eq('id', id).single();
   if (booking) {
     await enqueueEmail({ dedupeKey: `booking_cancelled:${id}`, to: booking.customer_email, locale: booking.locale, template: 'booking_cancelled', bookingId: id, data: { reason } });
@@ -454,5 +479,6 @@ export async function cancelBookingAction(_prev: FormState, form: FormData): Pro
   refresh(id);
   revalidatePath('/admin');
   revalidatePath('/admin/calendar');
-  return { ok: ['Tempahan dibatalkan dan tarikh dilepaskan. Bayaran balik tidak dibuat secara automatik.', 'Booking cancelled and the dates released. No refund was made automatically.'] };
+  revalidatePath(`/bookings/${id}`);
+  return { ok: cancelledMessage(['Tempahan dibatalkan dan tarikh dilepaskan.', 'Booking cancelled and the dates released.'], deposit) };
 }
