@@ -80,6 +80,8 @@ The owner picked A.
 | Bookings added by hand | Removed. Every booking, including the business's, goes through the site |
 | Renters' ID photos | Deleted 180 days after the renter's last rental ends, or when the licence expires |
 | No-shows | Treated as a late cancellation under the car's preset |
+| Service fee on the business's cars | Charged on every car, the business's own included |
+| Deposit for the business's cars | Paid online with the rental, like every other car |
 
 Everything below this table that is not in it is the designer's call. The owner can change any of it.
 
@@ -150,7 +152,7 @@ The place, the distance and the fees are saved on the booking and do not change 
 Shown to the renter before payment and saved on the booking:
 
 - rental = days × the car's daily rate (long-stay discounts arrive in stage 4)
-- service fee = renter fee % × rental (5% to start)
+- service fee = renter fee % × rental (5% to start), on every car including the business's own
 - delivery and collection fees, if chosen
 - deposit
 - **total paid online = rental + service fee + delivery fees + deposit**
@@ -165,7 +167,7 @@ The platform keeps the service fee and the commission. Delivery fees go to the h
 ### Paying
 
 - At checkout the renter picks FPX (Billplz) or card (Stripe). The choice is open to everyone; it does not depend on nationality.
-- The deposit is charged in the same payment as the rental.
+- The deposit is charged in the same payment as the rental, for every car. Bookings made before stage 2 keep their deposit at pickup.
 
 ### Checking renters
 
@@ -245,7 +247,7 @@ The platform keeps the service fee and the commission. Delivery fees go to the h
 Each stage gets its own build plan and ships on its own.
 
 1. **Hosts and listings.** Removing bookings added by hand, host applications and approval, listings and their approval, car pages and search by car, the host area, handover by hosts, checking renters per account, the access rules, moving existing data. Community cars stay unbookable behind a setting until stage 2 ships.
-2. **Money.** Service fee and commission, deposit paid online, the ledger and payouts, cancellation presets and self-service cancelling, request-first booking, the refund queue.
+2. **Money.** Built as two plans. 2A: service fee and commission, deposit paid online, the ledger and payouts, the refund queue. 2B: cancellation presets and self-service cancelling, host penalties, no-shows, request-first booking, and the fixes needed before community bookings open.
 3. **KLIA, address delivery and foreign renters.** The three handover places with their fees, flight details, nationality and permit checks, the open choice of FPX or card.
 4. **Monthly rentals.** See below.
 5. **Trust.** Reviews and damage claims. See below.
