@@ -127,7 +127,7 @@ export async function saveVehicleAction(_prev: FormState, form: FormData): Promi
   if (!parsed.success || (year != null && (!Number.isInteger(year) || year < 1990 || year > 2100))) return { error: INVALID_INPUT, values };
   const active = form.get('active') === 'on';
   const db = createServiceClient();
-  const row = { ...parsed.data, model_year: year, active };
+  const row = { ...parsed.data, model_year: year, active, listing_status: active ? 'listed' : 'paused' };
 
   if (id) {
     const { data: before } = await db.from('vehicles').select('*, vehicle_models(status)').eq('id', id.data).maybeSingle();
@@ -146,7 +146,10 @@ export async function saveVehicleAction(_prev: FormState, form: FormData): Promi
     return { ok: ['Kereta disimpan.', 'Car saved.'], values: { ...values, ...(active ? { active: 'on' } : { active: '' }) } };
   }
 
-  const { data: created, error } = await db.from('vehicles').insert(row).select('id').single();
+  // Cars added by the operator belong to the business host.
+  const { data: business } = await db.from('hosts').select('id').eq('is_business', true).single();
+  if (!business) return { error: GENERIC_ERROR, values };
+  const { data: created, error } = await db.from('vehicles').insert({ ...row, host_id: business.id }).select('id').single();
   if (error || !created) return { error: GENERIC_ERROR, values };
   await audit({ actor, action: 'vehicle.created', entityType: 'vehicle', entityId: created.id, metadata: { model_id: row.model_id } });
   done();
