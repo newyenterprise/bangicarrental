@@ -25,7 +25,7 @@ const NOW = new Date('2031-03-08T04:00:00Z');
 const hoursFromNow = (h: number) => new Date(NOW.getTime() + h * 3_600_000).toISOString();
 const later = (h: number) => new Date(Date.now() + h * 3_600_000).toISOString();
 
-const instant = { status: 'pending_payment', approval_status: 'not_required', payment_status: 'needs_attention', host_respond_by: null, pay_by: null };
+const instant = { status: 'pending_payment', approval_status: 'not_required', payment_status: 'needs_attention', host_respond_by: null, pay_by: null, hold_expires_at: null as string | null };
 
 function world(booking: Record<string, unknown> | null, rpc: FakeResult = { data: true }) {
   const fake = fakeSupabase((call) => {
@@ -66,6 +66,13 @@ describe('holdReleasable', () => {
     expect(releasable({ ...instant, approval_status: 'pending', host_respond_by: hoursFromNow(-1) }, NOW)).toBe(true);
     expect(releasable({ ...instant, approval_status: 'accepted', payment_status: 'processing', pay_by: hoursFromNow(-1) }, NOW)).toBe(true);
     expect(releasable({ ...instant, approval_status: 'declined' }, NOW)).toBe(true);
+  });
+
+  it('is false while the hold’s own time has not run out, as for a fresh checkout the renter may be paying', () => {
+    expect(releasable({ ...instant, payment_status: 'unpaid', hold_expires_at: hoursFromNow(0.25) }, NOW)).toBe(false);
+    expect(releasable({ ...instant, hold_expires_at: hoursFromNow(0.25) }, NOW)).toBe(false);
+    expect(releasable({ ...instant, payment_status: 'unpaid', hold_expires_at: hoursFromNow(-0.25) }, NOW)).toBe(true);
+    expect(releasable({ ...instant, payment_status: 'unpaid', hold_expires_at: null }, NOW)).toBe(true);
   });
 
   it('is false for a booking that is not pending payment', () => {
@@ -110,6 +117,13 @@ describe('releasing a hold by hand', () => {
       expect(result.error?.[1]).toMatch(/still within its window/);
       expect(fake.calls.some((c) => c.op === 'rpc')).toBe(false);
     }
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it('refuses a fresh checkout whose hold has not run out, and releases nothing', async () => {
+    const fake = world({ ...instant, payment_status: 'unpaid', hold_expires_at: later(0.25) });
+    expect((await releaseHoldAction({}, form())).error?.[1]).toMatch(/still within its window/);
+    expect(fake.calls.some((c) => c.op === 'rpc')).toBe(false);
     expect(audit).not.toHaveBeenCalled();
   });
 

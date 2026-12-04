@@ -309,7 +309,8 @@ test.describe('cancelling under the car’s rule', () => {
     await db.from('app_settings').update({ community_bookings_enabled: settingsBefore?.community_bookings_enabled ?? false }).eq('id', 1);
     if (holdError) throw new Error(`Could not create the test hold: ${holdError.message}`);
     bookingIds.push(stuck.booking_id);
-    await db.from('bookings').update({ payment_status: 'needs_attention', attention_reason: 'amount_mismatch' }).eq('id', stuck.booking_id);
+    // Its checkout time ran out a while ago; the payment that came in did not match.
+    await db.from('bookings').update({ payment_status: 'needs_attention', attention_reason: 'amount_mismatch', hold_expires_at: new Date(Date.now() - 60 * 60_000).toISOString() }).eq('id', stuck.booking_id);
     const free = async () => (await db.rpc('vehicle_is_available', { p_vehicle_id: car!.id, p_starts_at: holdStart.toISOString(), p_ends_at: holdEnd.toISOString() })).data as boolean;
     expect(await free()).toBe(false);
     await admin.goto(`/admin/bookings/${stuck.booking_id}`);

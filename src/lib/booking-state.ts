@@ -105,15 +105,17 @@ export function requestState(
  * Whether the admin may release a booking's hold by hand ("Release hold"): a booking still pending payment that is not
  * a live request. A request is live while the host may still answer it (pending, before host_respond_by) or the renter
  * may still pay it (accepted, before pay_by, a payment on its way included): it ends by its own rules. Anything else
- * pending payment is stuck (a payment that needs attention, a payment stuck processing, a checkout that cannot be
- * closed) and would otherwise keep the car's dates for ever.
+ * pending payment whose hold's own time (hold_expires_at) has run out is stuck (a payment that needs attention, a
+ * payment stuck processing, a checkout that cannot be closed) and would otherwise keep the car's dates for ever.
  */
 export function holdReleasable(
-  booking: Pick<Booking, 'status' | 'approval_status' | 'host_respond_by' | 'pay_by'>,
+  booking: Pick<Booking, 'status' | 'approval_status' | 'host_respond_by' | 'pay_by' | 'hold_expires_at'>,
   now: Date = new Date(),
 ): boolean {
   if (booking.status !== 'pending_payment') return false;
   const before = (at: string | null) => !!at && new Date(at).getTime() > now.getTime();
+  // The hold's own time must have run out: a fresh instant checkout is one the renter may be paying right now.
+  if (before(booking.hold_expires_at)) return false;
   if (booking.approval_status === 'pending' && before(booking.host_respond_by)) return false;
   if (booking.approval_status === 'accepted' && before(booking.pay_by)) return false;
   return true;

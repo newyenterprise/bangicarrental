@@ -527,8 +527,8 @@ const NOT_HELD: Msg = ['Tempahan ini tidak lagi menunggu bayaran; tiada apa-apa 
  * payment stuck processing, a checkout that cannot be closed). release_booking_hold ends the hold, marks the booking
  * expired and its open or processing payments expired, keeps a payment that needs attention flagged, and writes its own
  * system audit entry; this adds the admin's. It moves no money: a payment already taken stays on the booking for the
- * admin to refund. Refused for a request still within its window (the host's answer, or the renter's payment), which
- * ends by its own rules.
+ * admin to refund. Refused while the hold's own time has not run out, and for a request still within its window (the
+ * host's answer, or the renter's payment): those end by their own rules.
  */
 export async function releaseHoldAction(_prev: FormState, form: FormData): Promise<FormState> {
   const actor = await admin();
@@ -539,7 +539,7 @@ export async function releaseHoldAction(_prev: FormState, form: FormData): Promi
   const db = createServiceClient();
   const { data: booking, error: readError } = await db
     .from('bookings')
-    .select('status, approval_status, payment_status, host_respond_by, pay_by')
+    .select('status, approval_status, payment_status, host_respond_by, pay_by, hold_expires_at')
     .eq('id', id)
     .maybeSingle();
   if (readError) return { error: dbError(readError) };
@@ -548,8 +548,8 @@ export async function releaseHoldAction(_prev: FormState, form: FormData): Promi
   if (!holdReleasable(booking, new Date())) {
     return {
       error: [
-        'Permintaan ini masih dalam tempohnya (jawapan hos atau bayaran penyewa). Ia tamat dengan sendirinya; tunggu sehingga tempoh itu berakhir.',
-        'This request is still within its window (the host’s answer or the renter’s payment). It ends by itself; wait until that window is over.',
+        'Tempahan ini masih dalam tempohnya (pembayaran penyewa, atau jawapan hos bagi permintaan). Ia tamat dengan sendirinya; tunggu sehingga tempoh itu berakhir.',
+        'This booking is still within its window (the renter’s payment, or the host’s answer to a request). It ends by itself; wait until that window is over.',
       ],
     };
   }
