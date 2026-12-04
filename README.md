@@ -110,6 +110,14 @@ For local development set `APP_URL=http://localhost:3000` and, if you have no Re
 
 The money migrations of stage 2A (`20261204000100` to `20261204000700`: fees, the charge total, refund purposes and bank details, deposit release, the host ledger, the agreement drafts, and the money fixes from the final review) are all additive and contain none of those statements, so the connector accepts them. They must be deployed in the order under [Deploying the money release](#deploying-the-money-release-stage-2a-in-this-order). The marketplace migrations (`20261203000100` to `20261203000900`) were applied the same way on 3 December 2026, through the Supabase connector, so add those nine versions to the `repair --status applied` list as well. The connector refuses SQL that contains `DROP FUNCTION`, `DROP CONSTRAINT`, `DROP INDEX` or `DELETE`, so those few statements are collected in `supabase/manual/marketplace_stage_1_cleanup.sql`: run that file once in the Supabase SQL editor. A safety copy of the tables as they were before the migrations is in the database schema `backup_pre_marketplace`; drop it once the release has settled.
 
+**Scripts in `supabase/manual/` are run by hand** in the Supabase SQL editor, never by `pnpm db:push` or the connector, because they hold statements the connector declines. Each says at the top when to run it and is safe to run again. The local stack and the tests never run them.
+
+| File | When |
+|---|---|
+| `release_and_cancel.sql` | Once, with the first setup (see above). |
+| `marketplace_stage_1_cleanup.sql` | Once, after the marketplace migrations (see above). |
+| `host_money_restrict.sql` | Once, after the stage 2B migrations. Host ledger entries and payouts then stop a booking or host from being removed (they were removed with it), so a paid payout always adds up. `scripts/cleanup-test-data.mjs` removes test data's ledger rows first, so it works before and after. |
+
 New tables added later get no API access by default only if you keep the pattern in `*_rls.sql`: enable RLS, revoke from `anon`/`authenticated`, grant `select` where needed.
 
 **Migrations added for the marketplace** (all in `supabase/migrations`, run in file order):
@@ -241,7 +249,7 @@ The image is a multi-stage build of the Next.js standalone output (`Dockerfile`)
      ```
    - Admin > Listings shows the business's cars with the expected status, and Admin > Today's launch checklist is complete. Then switch live payments back on.
 
-**Erasing a user** (for example on request): delete their bookings first, then the user. A booking keeps its handover notes (`handover_notes`), so delete those notes before the booking. A booking keeps its drivers linked (`booking_drivers` refuses to lose a driver), so deleting the user first fails while any of their drivers is on a booking. A host also needs their host papers, cars and host record removed before the account (see `scripts/cleanup-test-data.mjs` for the order). Remove their files in Storage too: `renter-documents/{user id}/`, and for a host `host-documents/{host id}/` and `listing-photos/{car id}/`.
+**Erasing a user** (for example on request): delete their bookings first, then the user. A booking keeps its handover notes (`handover_notes`), so delete those notes before the booking. Once `supabase/manual/host_money_restrict.sql` has run, a booking or host with host ledger entries or payouts cannot be deleted at all: keep those records. A booking keeps its drivers linked (`booking_drivers` refuses to lose a driver), so deleting the user first fails while any of their drivers is on a booking. A host also needs their host papers, cars and host record removed before the account (see `scripts/cleanup-test-data.mjs` for the order). Remove their files in Storage too: `renter-documents/{user id}/`, and for a host `host-documents/{host id}/` and `listing-photos/{car id}/`.
 
 **Rollback:** in Coolify open the application > Deployments (or Rollback) and redeploy the previous image. For releases whose migrations are additive the previous image keeps working against the newer schema, and the database should not be rolled back unless a migration itself is the fault. **That does not hold across the 20261203 migrations:** an image from before the marketplace no longer works against them. If the marketplace release has to be undone, fix forward with a new migration or restore the backup taken before `pnpm db:push`.
 

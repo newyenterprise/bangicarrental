@@ -19,12 +19,13 @@
 // drivers' document rows and review decisions), and the accounts. Bookings go before
 // cars because a car cannot be deleted while a booking uses it; drivers go before the
 // accounts because a driver remembers the (test) admin who reviewed it and the account
-// that uploaded its papers, and those references would stop the account's deletion. Money records follow
-// their owners and are counted in the summary: a test booking's refunds and host earnings go with the booking
-// (before the admin account that completed them), a test host's ledger entries and payouts go with the host
-// record (before the admin account that recorded them), and an account's bank details for refunds go with the
-// account. With --all the host ledger and every payout are also emptied, entries first because an entry
-// points at its payout, since they only ever describe the bookings that were just removed.
+// that uploaded its papers, and those references would stop the account's deletion. Money records are counted in
+// the summary: a test booking's refunds go with the booking (before the admin account that completed them); the
+// host ledger entries of test bookings and test hosts, and the test hosts' payouts, are removed before the bookings,
+// entries first because an entry points at its payout (once supabase/manual/host_money_restrict.sql has run, a
+// booking or host with ledger rows can no longer be removed before them); and an account's bank details for refunds
+// go with the account. With --all the host ledger and every payout are emptied the same way first, since they only
+// ever describe the bookings that are removed.
 // Emails still queued for a test address go too. The audit log is kept (it names no
 // one once the accounts are gone) unless --all is given.
 //
@@ -234,12 +235,12 @@ for (const booking of bookings) {
   }
 }
 removed['handover notes'] = await deleteIn('handover_notes', 'booking_id', bookingIds, 'delete the handover notes');
+// The ledger entries, then the payouts they point at: before the bookings and hosts they belong to.
+removed['host earnings entries'] = await deleteIn('host_ledger', 'id', [...ledgerIds], 'delete the host ledger entries');
+removed['host payouts'] = await deleteIn('host_payouts', 'id', [...payoutIds], 'delete the host payouts');
 removed.bookings = await deleteIn('bookings', 'id', bookingIds, 'delete bookings');
 removed['refunds (with their bookings)'] = refundRows.length;
 if (all) {
-  // What the bookings did not take with them: ledger entries without a booking, then the payouts they point at.
-  await must(db.from('host_ledger').delete().not('id', 'is', null), 'delete the host ledger');
-  await must(db.from('host_payouts').delete().not('id', 'is', null), 'delete the host payouts');
   for (const [table, step] of [
     ['payment_events', 'delete payment events'],
     ['email_outbox', 'delete queued emails'],
@@ -259,10 +260,8 @@ try {
 }
 removed.cars = await deleteIn('vehicles', 'id', testCarIds, 'delete the test hosts’ cars');
 
-// 5. Host records (their ledger entries and payouts cascade with them).
+// 5. Host records (their ledger entries and payouts were removed in step 3).
 removed['host records'] = await deleteIn('hosts', 'id', testHostIds, 'delete the test host records');
-removed['host earnings entries'] = ledgerIds.size;
-removed['host payouts'] = payoutIds.size;
 
 // 6. Identity documents stored under each test account ({owner_id}/...). Their rows go with the account.
 for (const userId of testUserIds) {

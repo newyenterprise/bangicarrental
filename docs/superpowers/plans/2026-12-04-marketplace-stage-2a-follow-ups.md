@@ -5,7 +5,7 @@ Stage 2A (money) is merged to `main`. This file lists what the reviews found and
 ## Fix before community bookings are switched on (stage 2B)
 
 - **A host's earning is not reduced when a rental is refunded.** The admin enters a ledger adjustment by hand. Decide the rule and automate it.
-- **Ledger and payout rows are deleted with their booking or host** (`on delete cascade` in `20261204000300` and `20261204000500`). Change to `restrict`, so a paid payout always reconciles.
+- ~~**Ledger and payout rows are deleted with their booking or host** (`on delete cascade` in `20261204000300` and `20261204000500`). Change to `restrict`, so a paid payout always reconciles.~~ Done in stage 2B as a hand-run script, `supabase/manual/host_money_restrict.sql` (the connector declines `DROP CONSTRAINT`). The cascade in `20261204000300` is on `renter_bank_details.user_id`, not a money row, and is left as it is.
 - **One failing booking stalls the batch** in `record_missed_host_earnings`.
 - **`/admin/payouts` lists payable entries on the app clock** while the database function uses its own clock. A payout can be refused with "amount changed" for no visible reason (it never overpays). There is no page refresh after that refusal.
 
