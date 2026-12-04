@@ -1017,6 +1017,42 @@ describe('the host ledger', () => {
     expect((await one('select count(*)::int as n from host_ledger where booking_id = $1', [failing])).n).toBe(1);
   });
 
+  it('keeps the earnings it caught up when the trace of a failing booking cannot be written', async () => {
+    await db.query('select public.record_missed_host_earnings(1000)');
+    const failing = await returned(70);
+    const fine = await returned(73);
+    // The failing booking's earning cannot be written, and neither can its trace in the audit log.
+    await db.exec(`
+      create function public.test_refuse_earning() returns trigger language plpgsql as $$
+      begin
+        if new.booking_id = '${failing}' then raise exception 'TEST_REFUSED'; end if;
+        return new;
+      end $$;
+      create trigger test_refuse_earning before insert on public.host_ledger for each row execute function public.test_refuse_earning();
+      create function public.test_refuse_trace() returns trigger language plpgsql as $$
+      begin
+        if new.action = 'host_earning.catch_up_failed' then raise exception 'TEST_TRACE_REFUSED'; end if;
+        return new;
+      end $$;
+      create trigger test_refuse_trace before insert on public.audit_log for each row execute function public.test_refuse_trace();
+    `);
+    try {
+      // The other booking comes first, so a failure that undid the batch would undo its earning too.
+      await db.query("update bookings set updated_at = now() - interval '2 days' where id = $1", [fine]);
+      await db.query("update bookings set updated_at = now() - interval '1 day' where id = $1", [failing]);
+      expect((await one('select public.record_missed_host_earnings(20) as n')).n).toBe(1);
+      expect((await one('select count(*)::int as n from host_ledger where booking_id = $1', [fine])).n).toBe(1);
+      expect((await one('select count(*)::int as n from host_ledger where booking_id = $1', [failing])).n).toBe(0);
+      expect((await one("select count(*)::int as n from audit_log where action = 'host_earning.catch_up_failed' and booking_id = $1", [failing])).n).toBe(0);
+    } finally {
+      await db.exec(`
+        drop trigger test_refuse_trace on public.audit_log; drop function public.test_refuse_trace();
+        drop trigger test_refuse_earning on public.host_ledger; drop function public.test_refuse_earning();
+      `);
+    }
+    expect((await one('select public.record_missed_host_earnings(20) as n')).n).toBe(1);
+  });
+
   it('keeps the ledger functions to the server', async () => {
     for (const fn of [
       'public.record_host_earning(uuid)',

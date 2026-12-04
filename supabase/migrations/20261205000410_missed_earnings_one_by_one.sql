@@ -11,7 +11,8 @@
 -- 2. A failure is written to the audit log as host_earning.catch_up_failed,
 --    with the booking and the error code (SQLSTATE) only, once per booking per
 --    Kuala Lumpur day, so the admin's audit page shows it without a row a
---    minute. It is also raised as a notice.
+--    minute. It is also raised as a notice. A trace that cannot be written is
+--    skipped: it never undoes the bookings already caught up.
 -- 3. Bookings that failed in the last day come after the others, so bookings
 --    that keep failing can never fill every batch.
 --
@@ -27,6 +28,7 @@ as $$
 declare
   v_id uuid;
   v_recorded int := 0;
+  v_state text;
   v_today date := (now() at time zone 'Asia/Kuala_Lumpur')::date;
 begin
   for v_id in
@@ -52,18 +54,24 @@ begin
         v_recorded := v_recorded + 1;
       end if;
     exception when others then
-      -- The block's own work is already undone here; the trace is written outside it.
-      raise notice 'record_missed_host_earnings: booking % skipped (%)', v_id, sqlstate;
-      if not exists (
-        select 1 from public.audit_log a
-        where a.booking_id = v_id
-          and a.action = 'host_earning.catch_up_failed'
-          and (a.created_at at time zone 'Asia/Kuala_Lumpur')::date = v_today
-      ) then
-        insert into public.audit_log (actor_id, actor_role, action, booking_id, entity_type, entity_id, metadata)
-        values (null, 'system', 'host_earning.catch_up_failed', v_id, 'booking', v_id::text,
-                jsonb_build_object('sqlstate', sqlstate));
-      end if;
+      -- The block's own work is already undone here; the trace is written outside it, in a block of its own, so a
+      -- trace that cannot be written is skipped and never undoes the bookings already caught up in this run.
+      v_state := sqlstate;
+      raise notice 'record_missed_host_earnings: booking % skipped (%)', v_id, v_state;
+      begin
+        if not exists (
+          select 1 from public.audit_log a
+          where a.booking_id = v_id
+            and a.action = 'host_earning.catch_up_failed'
+            and (a.created_at at time zone 'Asia/Kuala_Lumpur')::date = v_today
+        ) then
+          insert into public.audit_log (actor_id, actor_role, action, booking_id, entity_type, entity_id, metadata)
+          values (null, 'system', 'host_earning.catch_up_failed', v_id, 'booking', v_id::text,
+                  jsonb_build_object('sqlstate', v_state));
+        end if;
+      exception when others then
+        null;
+      end;
     end;
   end loop;
   return v_recorded;
