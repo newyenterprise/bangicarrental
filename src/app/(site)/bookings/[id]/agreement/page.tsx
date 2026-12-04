@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { SiteHeader } from '@/components/SiteChrome';
-import { ensureAgreementCurrent } from '@/lib/agreements';
+import { agreementsForSigning } from '@/lib/agreements';
 import { requireUser } from '@/lib/auth';
 import { driversReady } from '@/lib/booking-state';
 import { listBookingDrivers } from '@/lib/drivers';
@@ -58,20 +58,16 @@ export default async function AgreementPage({ params }: PageProps<'/bookings/[id
   if (!bookingRow || bookingRow.renter_id !== user.id) notFound();
   const booking = bookingRow as Booking;
 
-  const loadAgreements = async () =>
-    ((await supabase.from('agreements').select('*').eq('booking_id', id).order('version', { ascending: false })).data ?? []) as Agreement[];
+  const loadAgreements = async (fresh: boolean) => {
+    let query = supabase.from('agreements').select('*').eq('booking_id', id).order('version', { ascending: false });
+    // A signal keeps a second read in this render from being answered by Next's request memo with the first one's rows.
+    if (fresh) query = query.abortSignal(new AbortController().signal);
+    return ((await query).data ?? []) as Agreement[];
+  };
   // Ownership is established above; the linked drivers are read with the service role.
   const drivers = await listBookingDrivers(id);
 
-  let agreements = await loadAgreements();
-  let agreement = agreements.find((a) => a.status !== 'superseded') ?? null;
-  if ((!agreement || agreement.status === 'pending_signature') && driversReady(booking, drivers) && booking.status === 'confirmed') {
-    // Generated lazily in case it was not created at approval time (for example no template was published yet), and
-    // regenerated when the unsigned one is stale (a new template version was published since it was made).
-    await ensureAgreementCurrent(id);
-    agreements = await loadAgreements();
-    agreement = agreements.find((a) => a.status !== 'superseded') ?? null;
-  }
+  const { agreements, agreement } = await agreementsForSigning(id, driversReady(booking, drivers) && booking.status === 'confirmed', loadAgreements);
   const hadEarlier = agreements.some((a) => a.status === 'superseded' && a.signed_at);
   const primary = drivers.find((x) => x.is_primary) ?? drivers[0];
 

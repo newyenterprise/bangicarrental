@@ -17,7 +17,7 @@ vi.mock('@/lib/drivers', () => ({
   ],
 }));
 
-const { detailsHash, ensureAgreementCurrent } = await import('@/lib/agreements');
+const { agreementsForSigning, detailsHash, ensureAgreementCurrent } = await import('@/lib/agreements');
 
 const booking = {
   id: 'b1', reference: 'BCR-TEST22', locale: 'ms', status: 'confirmed', model_id: 'm1', vehicle_id: 'v1', host_id: 'h1',
@@ -70,5 +70,39 @@ describe('ensureAgreementCurrent after a new template is published', () => {
     const fake = answering({ id: 'a1', version: 1, status: 'pending_signature', template_id: 'ms-2', details_hash: hash() });
     expect(await ensureAgreementCurrent('b1')).toBe('unchanged');
     expect(fake.calls.filter((c) => c.table === 'agreements' && c.op !== 'select')).toEqual([]);
+  });
+});
+
+describe('agreementsForSigning', () => {
+  const made = { id: 'a1', version: 1, status: 'pending_signature' };
+
+  it('reads the agreement afresh after making it, not from the first read', async () => {
+    // The booking cannot be loaded here, so nothing is made; the second read is what counts.
+    const fake = fakeSupabase((call: FakeCall): FakeResult => (call.table === 'agreements' ? { data: made } : {}));
+    state.client = fake.client;
+    const reads: boolean[] = [];
+    const list = async (fresh: boolean) => {
+      reads.push(fresh);
+      return (fresh ? [made] : []) as never[];
+    };
+    const result = await agreementsForSigning('b1', true, list);
+    expect(result.agreement).toEqual(made);
+    expect(result.agreements).toEqual([made]);
+    // The list is read again with `fresh`, and the current agreement through getCurrentAgreement, which opts out of the memo.
+    expect(reads).toEqual([false, true]);
+    expect(fake.calls.some((c) => c.table === 'agreements' && c.op === 'select' && c.filters.some(([, column]) => column === 'status'))).toBe(true);
+  });
+
+  it('reads once when the agreement is signed, or when the booking cannot have one yet', async () => {
+    state.client = fakeSupabase(() => ({})).client;
+    const signed = { id: 'a1', version: 1, status: 'signed' };
+    const reads: boolean[] = [];
+    const list = async (fresh: boolean) => {
+      reads.push(fresh);
+      return [signed] as never[];
+    };
+    expect((await agreementsForSigning('b1', true, list)).agreement).toEqual(signed);
+    expect((await agreementsForSigning('b1', false, async () => [])).agreement).toBeNull();
+    expect(reads).toEqual([false]);
   });
 });

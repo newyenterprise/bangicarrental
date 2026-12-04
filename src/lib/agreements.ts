@@ -72,6 +72,28 @@ export async function getCurrentAgreement(bookingId: string): Promise<Agreement 
   return (data as Agreement) ?? null;
 }
 
+/**
+ * The booking's agreements (newest first) and the current one, for the renter's agreement page. When there is none yet,
+ * or the unsigned one may be stale, it is made current first and then read again afresh: within one page render Next
+ * answers a repeated identical read from its request memo, which would still say there is no agreement. So the current
+ * one is read with getCurrentAgreement (which opts out), as the booking page does, and the list with `fresh` set.
+ */
+export async function agreementsForSigning(
+  bookingId: string,
+  canHaveAgreement: boolean,
+  list: (fresh: boolean) => Promise<Agreement[]>,
+): Promise<{ agreements: Agreement[]; agreement: Agreement | null }> {
+  let agreements = await list(false);
+  let agreement = agreements.find((a) => a.status !== 'superseded') ?? null;
+  if ((!agreement || agreement.status === 'pending_signature') && canHaveAgreement) {
+    // Made lazily in case it was not created at approval time (for example no template was published yet), and remade
+    // when the unsigned one is stale (a new template version was published since it was made).
+    await ensureAgreementCurrent(bookingId);
+    [agreements, agreement] = await Promise.all([list(true), getCurrentAgreement(bookingId)]);
+  }
+  return { agreements, agreement };
+}
+
 export type Loaded = { booking: Booking; drivers: BookingDriver[]; host: Pick<Host, 'legal_name' | 'is_business'>; model: VehicleModel; vehicle: Vehicle };
 
 async function load(bookingId: string): Promise<Loaded | null> {

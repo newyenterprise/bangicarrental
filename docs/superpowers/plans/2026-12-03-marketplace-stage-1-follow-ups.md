@@ -26,7 +26,7 @@ The deploy steps and the pre-flight and post-deploy queries are in `README.md` (
 
 ## Small defects
 
-- **Agreement page:** when the agreement is created while the renter opens `/bookings/{id}/agreement`, the page can say there is no agreement until it is reloaded. The booking page has the fix; this page reads through a different function. `src/app/(site)/bookings/[id]/agreement/page.tsx`.
+- ~~**Agreement page:** when the agreement is created while the renter opens `/bookings/{id}/agreement`, the page can say there is no agreement until it is reloaded. The booking page has the fix; this page reads through a different function. `src/app/(site)/bookings/[id]/agreement/page.tsx`.~~ Done in stage 2B (`agreementsForSigning`).
 - **Renaming the business** in Settings changes the name in agreements. Agreements made after this release for upcoming business bookings are then regenerated the next time they are checked, and the renter must sign again. The settings page does not warn about this.
 - **Driver review:** if the rollback of a decision row fails, a decision row is left without a driver change. `src/app/admin/review/actions.ts`.
 - **Adding an approved driver to a signed booking** when no agreement template is published leaves the old signed agreement current.
