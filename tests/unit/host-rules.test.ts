@@ -6,6 +6,8 @@ import {
   canSubmitListing,
   canTogglePause,
   hasBlockers,
+  flaggedHosts,
+  hostCancellationFlag,
   hostCanEditListing,
   MAX_PICKUP_INSTRUCTIONS,
   isListingDecision,
@@ -320,5 +322,47 @@ describe('limitsComplete', () => {
     expect(limitsComplete([type('bookable', 10000, 30000), type('hidden', null, null)])).toBe(true);
     expect(limitsComplete([type('hidden', null, null)])).toBe(false);
     expect(limitsComplete([])).toBe(false);
+  });
+});
+
+describe('hostCancellationFlag', () => {
+  const now = new Date('2026-12-10T04:00:00Z');
+  const daysAgo = (days: number) => new Date(now.getTime() - days * 86_400_000);
+
+  it('flags a host once the count of cancellations in the window is reached', () => {
+    expect(hostCancellationFlag([daysAgo(1), daysAgo(30), daysAgo(89)], now, 3, 90)).toBe(true);
+    expect(hostCancellationFlag([daysAgo(1), daysAgo(30), daysAgo(89), daysAgo(2)], now, 3, 90)).toBe(true);
+  });
+
+  it('does not flag fewer cancellations than the count', () => {
+    expect(hostCancellationFlag([], now, 3, 90)).toBe(false);
+    expect(hostCancellationFlag([daysAgo(1), daysAgo(2)], now, 3, 90)).toBe(false);
+  });
+
+  it('does not count a cancellation on day 91, nor one exactly the window old', () => {
+    expect(hostCancellationFlag([daysAgo(1), daysAgo(30), daysAgo(91)], now, 3, 90)).toBe(false);
+    expect(hostCancellationFlag([daysAgo(1), daysAgo(30), daysAgo(90)], now, 3, 90)).toBe(false);
+    expect(hostCancellationFlag([daysAgo(1), daysAgo(30), new Date(daysAgo(90).getTime() + 1)], now, 3, 90)).toBe(true);
+  });
+
+  it('follows the count and the days it is given', () => {
+    expect(hostCancellationFlag([daysAgo(1), daysAgo(5)], now, 2, 30)).toBe(true);
+    expect(hostCancellationFlag([daysAgo(1), daysAgo(40)], now, 2, 30)).toBe(false);
+    expect(hostCancellationFlag([daysAgo(1)], now, 1, 7)).toBe(true);
+  });
+});
+
+describe('flaggedHosts', () => {
+  const now = new Date('2026-12-10T04:00:00Z');
+  const at = (host_id: string, days: number) => ({ host_id, cancelled_at: new Date(now.getTime() - days * 86_400_000).toISOString() });
+
+  it('lists each host with enough cancellations in the window, the busiest first, counting only those inside it', () => {
+    const rows = [at('a', 1), at('a', 2), at('a', 3), at('b', 1), at('b', 2), at('b', 91), at('c', 1), at('c', 2), at('c', 3), at('c', 4), at('c', 90)];
+    expect(flaggedHosts(rows, now, 3, 90)).toEqual([{ hostId: 'c', count: 4 }, { hostId: 'a', count: 3 }]);
+  });
+
+  it('lists nobody when no host reaches the count', () => {
+    expect(flaggedHosts([at('a', 1), at('b', 1)], now, 2, 90)).toEqual([]);
+    expect(flaggedHosts([], now, 1, 90)).toEqual([]);
   });
 });

@@ -545,6 +545,18 @@ describe('emails', () => {
     expect(email.html + email.text).not.toMatch(/\{\w+\}|undefined|BCR-/);
   });
 
+  it.each(['ms', 'en'] as const)('renders the repeat host cancellation alert in %s without a booking, with the host, the count and a link to the host', (locale) => {
+    expect(BOOKINGLESS_TEMPLATES.has('admin_host_cancellations')).toBe(true);
+    const email = renderEmail('admin_host_cancellations', {
+      booking: null, modelName: '', settings, locale, data: { name: 'Zainab', host_id: 'h1', count: 3, days: 90 }, appUrl: 'https://x.test',
+    });
+    expect(email.subject).toContain('Zainab');
+    expect(email.html).toContain('https://x.test/admin/hosts/h1');
+    expect(email.text).toContain('3');
+    expect(email.text).toContain('90');
+    expect(email.html + email.text).not.toMatch(/\{\w+\}|undefined|BCR-/);
+  });
+
   it.each(['ms', 'en'] as const)('renders the listing emails in %s with the car, its link and the reason', (locale) => {
     const args = { booking: null, modelName: '', settings, locale, data: { name: 'Aina', car: 'Perodua Myvi · WXY 1234', vehicle_id: 'v1', note: 'Gambar kabur' }, appUrl: 'https://x.test' };
     const links = {

@@ -169,3 +169,35 @@ export function pickupInstructionsFor(
   const own = (car?.[`pickup_instructions_${locale}`] || car?.[`pickup_instructions_${locale === 'ms' ? 'en' : 'ms'}`] || '').trim();
   return own || (isBusinessCar ? businessDefault.trim() : '');
 }
+
+/**
+ * Where the window of host cancellations begins: `days` before `now`. A cancellation counts only when it is
+ * later than this (one exactly `days` days old is outside).
+ */
+export const hostCancellationWindowStart = (now: Date, days: number): Date => new Date(now.getTime() - days * 86_400_000);
+
+/** Whether a host has cancelled `count` or more bookings within the last `days` days: then the admin is told. */
+export function hostCancellationFlag(cancelledAt: Date[], now: Date, count: number, days: number): boolean {
+  const from = hostCancellationWindowStart(now, days).getTime();
+  return cancelledAt.filter((at) => at.getTime() > from).length >= count;
+}
+
+/**
+ * The hosts flagged by their cancellations (hostCancellationFlag), each with how many cancellations count, most
+ * first. Rows older than the window are ignored.
+ */
+export function flaggedHosts(rows: { host_id: string; cancelled_at: string }[], now: Date, count: number, days: number): { hostId: string; count: number }[] {
+  const from = hostCancellationWindowStart(now, days).getTime();
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    if (new Date(row.cancelled_at).getTime() > from) counts.set(row.host_id, (counts.get(row.host_id) ?? 0) + 1);
+  }
+  return [...counts]
+    .filter(([, n]) => n >= count)
+    .map(([hostId, n]) => ({ hostId, count: n }))
+    .sort((a, b) => b.count - a.count);
+}
+
+/** The reason a host gives for cancelling a booking, in characters after trimming. The admin and the renter read it. */
+export const HOST_CANCEL_REASON_MIN = 10;
+export const HOST_CANCEL_REASON_MAX = 500;

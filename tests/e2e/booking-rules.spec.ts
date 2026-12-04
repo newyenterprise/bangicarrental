@@ -7,6 +7,8 @@ import { RUN, createCommunityCar, expectNoHorizontalOverflow, klIso, klLocal, se
  * they would get back right now, they confirm, and the refunds are queued (the payment is Billplz, so each refund
  * waits for the admin's bank transfer). An admin cancels with a required choice, the car's rule or a full refund,
  * and sees the amounts before confirming. The admin's Today page lists a cancellation whose money is not settled.
+ * A host cancels a booking on their own car: the renter is refunded in full, the host pays the penalty, and a third
+ * cancellation within the window flags the host on the admin's Today page and host page.
  *
  * Bookings are of a community host's car (RM200 a day, RM300 deposit, the moderate rule), paid through the
  * database function the Billplz callback calls. All records use *@example.test and are removed afterwards.
@@ -19,7 +21,7 @@ type BookingRow = {
   service_fee_sen: number;
   deposit_sen: number;
   commission_pct: number;
-  cancellation_outcome: { by: string; refundPct: number; hostEarningSen: number } | null;
+  cancellation_outcome: { by: string; refundPct: number; hostEarningSen: number; hostPenaltySen: number } | null;
   cancellation_settled_at: string | null;
   deposit_release_at: string | null;
 };
@@ -29,6 +31,7 @@ test.describe('cancelling under the car’s rule', () => {
 
   let db: SupabaseClient;
   const bookingIds: string[] = [];
+  const hostIds: string[] = [];
   const userIds: string[] = [];
   const emails: string[] = [];
   let car: Awaited<ReturnType<typeof createCommunityCar>> | null = null;
@@ -81,6 +84,7 @@ test.describe('cancelling under the car’s rule', () => {
     if (bookingIds.length) await db.from('bookings').delete().in('id', bookingIds);
     if (car) await car.remove();
     await db.from('email_outbox').delete().in('to_email', emails);
+    for (const hostId of hostIds) await db.from('email_outbox').delete().like('dedupe_key', `admin_host_cancellations:${hostId}:%`);
     for (const id of new Set(userIds)) await db.auth.admin.deleteUser(id);
   });
 
@@ -316,5 +320,142 @@ test.describe('cancelling under the car’s rule', () => {
     expect((await row(booking.id)).cancellation_outcome).toMatchObject({ by: 'admin_policy', refundPct: 50 });
     expect(await refunds(booking.id)).toEqual([{ purpose: 'rental', amount_sen: half, status: 'pending', idempotency_key: `cancel:${booking.id}:rental` }]);
     expect((await db.from('booking_requests').select('status').eq('id', request!.id).single()).data?.status).toBe('approved');
+  });
+  test('a host cancels, the renter is refunded in full, the host’s balance drops by RM50, and a third cancellation flags the host', async ({ browser }, testInfo) => {
+    test.setTimeout(300_000);
+    const tag = testInfo.project.name;
+    const renterMail = testEmail(`rules-host-renter-${tag}`);
+    const adminMail = testEmail(`rules-host-admin-${tag}`);
+    emails.push(renterMail, adminMail);
+    const { id: renterId } = await newPage(browser, renterMail);
+    const { page: admin, id: adminId } = await newPage(browser, adminMail);
+    await db.from('profiles').update({ role: 'admin' }).eq('id', adminId);
+    const { page: host } = await newPage(browser, testEmail(`host-rules${tag}`));
+    const { data: carRow } = await db.from('vehicles').select('host_id').eq('id', car!.id).single();
+    const hostId = carRow!.host_id as string;
+    hostIds.push(hostId);
+    const { data: settings } = await db.from('app_settings').select('host_cancel_penalty_sen, host_cancel_flag_count, host_cancel_flag_days').eq('id', 1).single();
+    expect(settings).toEqual({ host_cancel_penalty_sen: 5000, host_cancel_flag_count: 3, host_cancel_flag_days: 90 });
+    const balance = async () => (await db.rpc('host_balance', { p_host_id: hostId })).data as number;
+    const flagMails = async () => (await db.from('email_outbox').select('to_email, data').eq('template', 'admin_host_cancellations').like('dedupe_key', `admin_host_cancellations:${hostId}:%`)).data ?? [];
+
+    // --- Two earlier cancellations by this host: the third will reach the flag ---
+    const earlier: { id: string; reference: string }[] = [];
+    for (const [days, hour] of [[12, 10], [13, 10]]) {
+      const old = await paidBooking(klLocal(days, hour), renterMail, renterId);
+      const { rental_total_sen: rental } = await row(old.id);
+      const { data: marked, error } = await db.rpc('mark_booking_cancelled', {
+        p_booking_id: old.id, p_by: 'host', p_reason: `Kereta rosak ${days}`, p_actor: null,
+        p_outcome: { by: 'host', refundPct: 100, rentalRefundSen: rental, serviceFeeRefundSen: 0, depositRefundSen: 0, keptRentalSen: 0, commissionSen: 0, hostEarningSen: 0, hostPenaltySen: 0 },
+      });
+      expect(error).toBeNull();
+      expect(marked).toBe(true);
+      // Their money is not the point here: left unsettled they would only add noise for the scheduled task.
+      await db.from('bookings').update({ cancellation_settled_at: new Date().toISOString() }).eq('id', old.id);
+      earlier.push(old);
+    }
+    expect(await flagMails()).toHaveLength(0);
+
+    const booking = await paidBooking(klLocal(15, 10), renterMail, renterId);
+    const before = await row(booking.id);
+    const total = before.rental_total_sen + before.service_fee_sen + before.deposit_sen;
+    const balanceBefore = await balance();
+    const url = `/host/bookings/${booking.id}`;
+    const section = host.locator('#cancel');
+
+    // --- The page shows the cost first: the renter gets everything back, the host pays RM50 ---
+    await host.goto(url);
+    await expect(section).toBeVisible();
+    await expect(host.getByTestId('host-cancel-refund')).toHaveText(rm(total));
+    await expect(host.getByTestId('host-cancel-penalty')).toHaveText('RM50');
+    await expect(section).toContainText('Sepenuhnya: sewa, caj perkhidmatan dan deposit.');
+    await expectNoHorizontalOverflow(host, 'host cancel (ms)');
+    await setLanguage(host, 'en');
+    await expect(section.getByRole('heading', { name: 'Cancel booking' })).toBeVisible();
+    await expect(section).toContainText('Penalty taken from your balance');
+    await expectNoHorizontalOverflow(host, 'host cancel (en)');
+    await setLanguage(host, 'ms');
+
+    // --- A reason of ten characters is needed: a short one is refused, after the confirm step, and nothing is cancelled ---
+    await expect(section.locator('#host-cancel-reason')).toHaveAttribute('required', '');
+    await section.locator('#host-cancel-reason').fill('Rosak');
+    await section.getByRole('button', { name: 'Batalkan tempahan' }).click();
+    await expect(host.getByRole('dialog')).toContainText(`penalti RM50 ditolak daripada baki anda`);
+    await expect(host.getByRole('dialog')).toContainText(rm(total));
+    await host.getByRole('button', { name: 'Batal', exact: true }).click();
+    await expect(host.getByRole('dialog')).toBeHidden();
+    expect((await row(booking.id)).status).toBe('confirmed');
+    await section.getByRole('button', { name: 'Batalkan tempahan' }).click();
+    await host.getByRole('button', { name: 'Ya, teruskan' }).click();
+    await expect(section.getByRole('alert')).toContainText('sekurang-kurangnya 10');
+    expect((await row(booking.id)).status).toBe('confirmed');
+
+    // --- A valid reason: confirmed, cancelled, and back on the page with a notice ---
+    const reason = 'Kereta masuk bengkel secara tiba-tiba';
+    await section.locator('#host-cancel-reason').fill(reason);
+    await section.getByRole('button', { name: 'Batalkan tempahan' }).click();
+    await host.getByRole('button', { name: 'Ya, teruskan' }).click();
+    await expect(host).toHaveURL(/\?cancelled=1/);
+    await expect(host.getByTestId('host-cancelled-notice')).toBeVisible();
+    await expect(host.locator('#cancel')).toHaveCount(0);
+
+    // --- The renter is refunded in full, the host earns nothing and pays RM50 ---
+    const cancelled = await row(booking.id);
+    expect(cancelled.status).toBe('cancelled');
+    expect(cancelled.cancellation_outcome).toMatchObject({ by: 'host', refundPct: 100, hostEarningSen: 0, hostPenaltySen: 5000 });
+    expect(cancelled.cancellation_settled_at).not.toBeNull();
+    // The rental and the service fee are queued now; the deposit goes back through its release.
+    expect((await refunds(booking.id)).map((r) => [r.purpose, r.amount_sen])).toEqual([
+      ['rental', before.rental_total_sen],
+      ['service_fee', before.service_fee_sen],
+    ]);
+    expect(cancelled.deposit_release_at).not.toBeNull();
+    expect((await db.from('host_ledger').select('kind, amount_sen, idempotency_key').eq('booking_id', booking.id)).data).toEqual([
+      { kind: 'penalty', amount_sen: -5000, idempotency_key: `cancel:${booking.id}:penalty` },
+    ]);
+    expect(await balance()).toBe(balanceBefore - 5000);
+    const { data: stored } = await db.from('bookings').select('cancelled_by, cancellation_reason').eq('id', booking.id).single();
+    expect(stored).toEqual({ cancelled_by: 'host', cancellation_reason: reason });
+    const { data: audits } = await db.from('audit_log').select('metadata').eq('booking_id', booking.id).eq('action', 'host.booking_cancelled');
+    expect(audits).toHaveLength(1);
+    expect(audits![0].metadata).toMatchObject({ host_id: hostId, reason, penalty_sen: 5000, refund_sen: total });
+
+    // The renter is told it was the host and what goes back; the host is told the penalty.
+    const { data: mails } = await db.from('email_outbox').select('to_email, template, data').eq('booking_id', booking.id).in('template', ['booking_cancelled', 'host_booking_cancelled']);
+    expect(mails!.find((m) => m.template === 'booking_cancelled')).toMatchObject({
+      to_email: renterMail,
+      data: { by: 'host', refund: { rental_sen: before.rental_total_sen, service_fee_sen: before.service_fee_sen, deposit_sen: before.deposit_sen, total_sen: total } },
+    });
+    expect(mails!.find((m) => m.template === 'host_booking_cancelled')?.data).toMatchObject({ by: 'host', host_earning_sen: 0, host_penalty_sen: 5000 });
+
+    // --- The third cancellation within 90 days queued one alert for the admin ---
+    const alerts = await flagMails();
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({ to_email: 'admin', data: { host_id: hostId, count: 3, days: 90 } });
+
+    // --- The admin's Today page lists the flagged host; the host page lists the three cancellations with their reasons ---
+    await admin.goto('/admin');
+    const flagged = admin.locator('#flagged-hosts');
+    await expect(flagged.locator(`a[href^="/admin/hosts/${hostId}"]`)).toContainText('3 pembatalan dalam 90 hari');
+    await expect(flagged.getByRole('heading').first()).toContainText(/Hos yang kerap membatalkan \([1-9]\d*\)/);
+    await setLanguage(admin, 'en');
+    await expect(flagged.getByRole('heading').first()).toContainText(/Hosts cancelling often \([1-9]\d*\)/);
+    await expectNoHorizontalOverflow(admin, 'admin today with a flagged host (en)');
+    await setLanguage(admin, 'ms');
+    await admin.goto(`/admin/hosts/${hostId}`);
+    await expect(admin.getByTestId('host-flagged')).toBeVisible();
+    const listed = admin.getByTestId('host-cancellation');
+    await expect(listed).toHaveCount(3);
+    for (const b of [...earlier, booking]) await expect(listed.locator(`a[href="/admin/bookings/${b.id}"]`)).toContainText(b.reference);
+    await expect(listed.first()).toContainText(reason);
+    await expectNoHorizontalOverflow(admin, 'admin host page with cancellations (ms)');
+
+    // --- Outside the window a cancellation no longer counts: aged 91 days, the host is no longer flagged ---
+    await db.from('bookings').update({ cancelled_at: new Date(Date.now() - 91 * 86_400_000).toISOString() }).eq('id', earlier[0].id);
+    await admin.goto('/admin');
+    await expect(flagged.locator(`a[href^="/admin/hosts/${hostId}"]`)).toHaveCount(0);
+    await admin.goto(`/admin/hosts/${hostId}`);
+    await expect(admin.getByTestId('host-flagged')).toHaveCount(0);
+    await expect(admin.getByTestId('host-cancellation')).toHaveCount(2);
   });
 });

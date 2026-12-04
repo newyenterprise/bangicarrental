@@ -6,6 +6,8 @@ import { actorEmails } from '@/lib/admin/data';
 import { HOST_DOCUMENT_KIND, HOST_STATUS } from '@/lib/admin/labels';
 import { requireAdmin } from '@/lib/auth';
 import { APPLICANT_DOCUMENTS, OWN_APPLICATION_MESSAGE, activeApplicantDocuments, isSubmitted } from '@/lib/host/applications';
+import { hostCancellationFlag, hostCancellationWindowStart } from '@/lib/host/rules';
+import { getSettings } from '@/lib/settings';
 import { getLocale, pick } from '@/lib/i18n/server';
 import { UUID } from '@/lib/renter/data';
 import { createServiceClient } from '@/lib/supabase/server';
@@ -25,11 +27,23 @@ export default async function AdminHostPage({ params }: PageProps<'/admin/hosts/
   // The business has no account and nothing to decide.
   if (!data || data.is_business) notFound();
   const host = data as Host;
-  const [documents, emails, { count: carCount }] = await Promise.all([
+  const settings = await getSettings();
+  const now = new Date();
+  const [documents, emails, { count: carCount }, { data: cancelledRows }] = await Promise.all([
     activeApplicantDocuments(host.id),
     actorEmails([host.user_id, host.decided_by]),
     db.from('vehicles').select('id', { count: 'exact', head: true }).eq('host_id', host.id),
+    // The host's own cancellations within the window of the settings, newest first.
+    db
+      .from('bookings')
+      .select('id, reference, cancelled_at, cancellation_reason')
+      .eq('host_id', host.id)
+      .eq('cancelled_by', 'host')
+      .gt('cancelled_at', hostCancellationWindowStart(now, settings.host_cancel_flag_days).toISOString())
+      .order('cancelled_at', { ascending: false }),
   ]);
+  const cancellations = (cancelledRows ?? []) as { id: string; reference: string; cancelled_at: string; cancellation_reason: string | null }[];
+  const flagged = hostCancellationFlag(cancellations.map((c) => new Date(c.cancelled_at)), now, settings.host_cancel_flag_count, settings.host_cancel_flag_days);
   const complete = APPLICANT_DOCUMENTS.every((kind) => documents.has(kind));
   const submitted = isSubmitted(host);
   const own = host.user_id === actor.id;
@@ -78,6 +92,29 @@ export default async function AdminHostPage({ params }: PageProps<'/admin/hosts/
             {host.decision_note && <span className="mt-1 block whitespace-pre-line text-ink">{host.decision_note}</span>}
           </p>
         )}
+      </Section>
+
+      <Section
+        id="cancellations"
+        title={`${L('Pembatalan oleh hos', 'Cancellations by the host')} (${cancellations.length})`}
+        aside={flagged ? <span className="tag tag-warn" data-testid="host-flagged">{L('Ditandakan', 'Flagged')}</span> : undefined}
+      >
+        <p className="mb-1 text-sm text-muted">
+          {L(
+            `Dalam ${settings.host_cancel_flag_days} hari lepas. Hos ditandakan pada ${settings.host_cancel_flag_count} pembatalan.`,
+            `Within the last ${settings.host_cancel_flag_days} days. A host is flagged at ${settings.host_cancel_flag_count} cancellations.`,
+          )}
+        </p>
+        {cancellations.length === 0 && <Empty>{L('Tiada pembatalan.', 'No cancellations.')}</Empty>}
+        <ul>
+          {cancellations.map((c) => (
+            <li key={c.id} className="border-b border-line-soft py-3 text-sm last:border-b-0" data-testid="host-cancellation">
+              <Link href={`/admin/bookings/${c.id}`} className="font-bold underline">{c.reference}</Link>
+              <span className="text-muted"> · {formatDateTime(c.cancelled_at, locale)}</span>
+              <span className="mt-1 block whitespace-pre-line">{c.cancellation_reason || '-'}</span>
+            </li>
+          ))}
+        </ul>
       </Section>
 
       <Section id="decision" title={L('Keputusan', 'Decision')}>

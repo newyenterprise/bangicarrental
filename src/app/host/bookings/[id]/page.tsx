@@ -2,19 +2,22 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { HandoverPanel } from '@/components/HandoverPanel';
+import { AdminForm } from '@/components/admin/AdminForm';
 import { Row, Section, StatusTag } from '@/components/admin/ui';
 import { BOOKING_STATUS, PAYMENT_STATUS, RENTAL_STATUS } from '@/lib/admin/labels';
+import { previewCancellation } from '@/lib/cancellation';
 import { PICKUP_BLOCKER_MESSAGE, expiredPapers } from '@/lib/handover-rules';
 import { requireHost } from '@/lib/host/auth';
 import { getHostBooking } from '@/lib/host/data';
 import { getCarModels } from '@/lib/host/listings';
+import { HOST_CANCEL_REASON_MAX, HOST_CANCEL_REASON_MIN } from '@/lib/host/rules';
 import { getLocale, pick } from '@/lib/i18n/server';
 import { formatRM } from '@/lib/money';
 import { UUID } from '@/lib/renter/data';
 import { createUserClient } from '@/lib/supabase/server';
 import { formatDateTime, klDateKey } from '@/lib/time';
 import type { Handover, Vehicle } from '@/lib/types';
-import { confirmHostHandoverAction, refuseHostHandoverAction, saveHostHandoverAction } from './actions';
+import { cancelAsHostAction, confirmHostHandoverAction, refuseHostHandoverAction, saveHostHandoverAction } from './actions';
 
 export async function generateMetadata(): Promise<Metadata> {
   const L = pick(await getLocale());
@@ -26,8 +29,9 @@ export async function generateMetadata(): Promise<Metadata> {
  * host_bookings and host_booking_drivers views, the car, handovers and photos through row level security.
  * The renter's email, identity number, full licence number, address, date of birth and documents are never here.
  */
-export default async function HostBookingPage({ params }: PageProps<'/host/bookings/[id]'>) {
+export default async function HostBookingPage({ params, searchParams }: PageProps<'/host/bookings/[id]'>) {
   const { id } = await params;
+  const { cancelled: justCancelled } = await searchParams;
   await requireHost(`/host/bookings/${id}`);
   if (!UUID.test(id)) notFound();
   const locale = await getLocale();
@@ -49,6 +53,8 @@ export default async function HostBookingPage({ params }: PageProps<'/host/booki
   const papers = vehicle ? expiredPapers(vehicle, klDateKey(new Date())) : [];
   const confirmed = booking.status === 'confirmed';
   const beforePickup = confirmed && booking.rental_status === 'not_started';
+  // What cancelling now would cost: the renter is refunded in full and the host pays the penalty (nothing for the business).
+  const cancelPreview = beforePickup ? await previewCancellation(booking.id, 'host') : null;
 
   return (
     <>
@@ -59,6 +65,12 @@ export default async function HostBookingPage({ params }: PageProps<'/host/booki
         <h1 className="h-display text-3xl" data-testid="host-booking-reference">{booking.reference}</h1>
         {booking.ready_for_pickup && booking.rental_status === 'not_started' && <span className="tag tag-live">{L('Sedia untuk diambil', 'Ready for pickup')}</span>}
       </div>
+
+      {justCancelled === '1' && booking.status === 'cancelled' && (
+        <p role="status" className="notice font-semibold" data-testid="host-cancelled-notice">
+          {L('Tempahan ini telah dibatalkan. Penyewa akan dipulangkan sepenuhnya.', 'This booking has been cancelled. The renter is refunded in full.')}
+        </p>
+      )}
 
       <Section id="booking" title={L('Tempahan', 'Booking')}>
         <dl>
@@ -138,6 +150,80 @@ export default async function HostBookingPage({ params }: PageProps<'/host/booki
           locale={locale}
         />
       </Section>
+
+      {beforePickup && (
+        <Section id="cancel" title={L('Batalkan tempahan', 'Cancel booking')}>
+          {cancelPreview?.ok ? (
+            <HostCancel
+              bookingId={booking.id}
+              refundSen={cancelPreview.refunds.totalSen}
+              penaltySen={cancelPreview.outcome.hostPenaltySen}
+              L={L}
+            />
+          ) : (
+            <p className="py-2 text-sm text-muted">{L('Tempahan ini tidak dapat dibatalkan sekarang.', 'This booking cannot be cancelled right now.')}</p>
+          )}
+        </Section>
+      )}
+    </>
+  );
+}
+
+/**
+ * Cancelling as the host: what it costs is shown first (the renter is refunded in full, the host earns nothing and
+ * pays the penalty), then a reason is asked for and a confirm dialog repeats the amounts. The amounts are sent back
+ * with the form so a change in the meantime is caught.
+ */
+function HostCancel({ bookingId, refundSen, penaltySen, L }: { bookingId: string; refundSen: number; penaltySen: number; L: (ms: string, en: string) => string }) {
+  const penalty = penaltySen > 0 ? formatRM(penaltySen) : null;
+  const confirm = penalty
+    ? L(
+        `Batalkan tempahan ini? Penyewa dipulangkan ${formatRM(refundSen)} sepenuhnya, anda tidak mendapat pendapatan daripadanya dan penalti ${penalty} ditolak daripada baki anda.`,
+        `Cancel this booking? The renter is refunded ${formatRM(refundSen)} in full, you earn nothing from it and a penalty of ${penalty} is taken from your balance.`,
+      )
+    : L(
+        `Batalkan tempahan ini? Penyewa dipulangkan ${formatRM(refundSen)} sepenuhnya dan anda tidak mendapat pendapatan daripadanya.`,
+        `Cancel this booking? The renter is refunded ${formatRM(refundSen)} in full and you earn nothing from it.`,
+      );
+  return (
+    <>
+      <dl data-testid="host-cancel-cost">
+        <Row label={L('Dipulangkan kepada penyewa', 'Refunded to the renter')}>
+          <span data-testid="host-cancel-refund">{formatRM(refundSen)}</span>
+          <span className="block text-sm text-muted">{L('Sepenuhnya: sewa, caj perkhidmatan dan deposit.', 'In full: the rental, the service fee and the deposit.')}</span>
+        </Row>
+        <Row label={L('Pendapatan anda daripada tempahan ini', 'Your earnings from this booking')}>{formatRM(0)}</Row>
+        <Row label={L('Penalti ditolak daripada baki anda', 'Penalty taken from your balance')}>
+          <span data-testid="host-cancel-penalty">{formatRM(penaltySen)}</span>
+        </Row>
+      </dl>
+      <p className="my-3 text-sm text-muted">
+        {L(
+          'Pembatalan berulang dalam tempoh singkat ditandakan kepada admin. Sebab anda dilihat oleh admin dan dihantar kepada penyewa dalam emel.',
+          'Repeated cancellations within a short time are flagged to the admin. The admin sees your reason and the renter gets it in their email.',
+        )}
+      </p>
+      <AdminForm
+        action={cancelAsHostAction}
+        hidden={{ booking_id: bookingId, shown_penalty: String(penaltySen), shown_refund: String(refundSen), form_id: 'host-cancel-' }}
+        compact
+        danger
+        submitLabel={L('Batalkan tempahan', 'Cancel booking')}
+        confirm={confirm}
+        fields={[
+          {
+            name: 'reason',
+            label: L('Sebab pembatalan', 'Reason for cancelling'),
+            type: 'textarea',
+            required: true,
+            rows: 3,
+            hint: L(
+              `Sekurang-kurangnya ${HOST_CANCEL_REASON_MIN} dan paling banyak ${HOST_CANCEL_REASON_MAX} aksara.`,
+              `At least ${HOST_CANCEL_REASON_MIN} and at most ${HOST_CANCEL_REASON_MAX} characters.`,
+            ),
+          },
+        ]}
+      />
     </>
   );
 }

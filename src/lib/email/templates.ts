@@ -38,6 +38,7 @@ export type EmailTemplate =
   | 'listing_rejected'
   | 'host_document_expiring'
   | 'admin_listing_expired'
+  | 'admin_host_cancellations'
   | 'host_payout_sent';
 
 /**
@@ -58,6 +59,7 @@ export const BOOKINGLESS_TEMPLATES: ReadonlySet<EmailTemplate> = new Set([
   'listing_rejected',
   'host_document_expiring',
   'admin_listing_expired',
+  'admin_host_cancellations',
   'host_payout_sent',
 ]);
 
@@ -206,6 +208,7 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
     case 'listing_rejected':
     case 'host_document_expiring':
     case 'admin_listing_expired':
+    case 'admin_host_cancellations':
     case 'host_payout_sent':
       return renderBookinglessEmail(template, ctx);
     case 'agreement_ready':
@@ -501,6 +504,18 @@ function renderBookinglessEmail(template: EmailTemplate, ctx: Context): Rendered
         },
         { rows: [['No. pendaftaran / Registration', str('registration_no') || '-'], [`${kind[0]} / ${kind[1]}`, expiryDate(str('expiry'), 'en')]] },
         { button: ['Buka kereta / Open the car', `${appUrl}/admin/listings/${str('vehicle_id')}`] },
+      ]);
+    }
+    // A host who has cancelled confirmed bookings as often as the settings say within their window: the admin looks at them.
+    case 'admin_host_cancellations': {
+      const count = typeof data.count === 'number' ? data.count : 0;
+      const days = typeof data.days === 'number' ? data.days : 0;
+      return done(`Hos kerap membatalkan / Host cancelling often · ${name}`, [
+        {
+          p: `${name} telah membatalkan ${count} tempahan yang disahkan dalam ${days} hari. Semak sebab pembatalan dan putuskan sama ada perlu bertindak. / ${name} has cancelled ${count} confirmed bookings within ${days} days. Review the reasons and decide whether to act.`,
+        },
+        { rows: [['Hos / Host', name], ['Pembatalan / Cancellations', String(count)], ['Tempoh (hari) / Window (days)', String(days)]] },
+        { button: ['Buka hos / Open the host', `${appUrl}/admin/hosts/${str('host_id')}`] },
       ]);
     }
     // A payout to a host: the amount and the transfer's reference, never the bank account.

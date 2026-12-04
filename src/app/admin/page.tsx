@@ -8,6 +8,7 @@ import { readHoldReasons } from '@/lib/deposit';
 import { listDriversForBookings } from '@/lib/drivers';
 import { bookingConcerns, type BookingConcern } from '@/lib/host/concerns';
 import { listPayable } from '@/lib/host/ledger';
+import { flaggedHosts, hostCancellationWindowStart } from '@/lib/host/rules';
 import { getLocale, pick } from '@/lib/i18n/server';
 import { formatRM } from '@/lib/money';
 import { getLaunchStatus, getSettings } from '@/lib/settings';
@@ -33,7 +34,7 @@ export default async function AdminTodayPage() {
   const dayEnd = new Date(dayStart.getTime() + 86_400_000);
   const range = { from: dayStart.toISOString(), to: dayEnd.toISOString() };
 
-  const [pickups, returns, awaiting, unsigned, attention, refundIssues, requests, failedEmails, applications, listings, upcoming, payable, income, heldDeposits, unsettled] = await Promise.all([
+  const [pickups, returns, awaiting, unsigned, attention, refundIssues, requests, failedEmails, applications, listings, upcoming, payable, income, heldDeposits, unsettled, hostCancellations] = await Promise.all([
     db.from('bookings').select('*').eq('status', 'confirmed').eq('rental_status', 'not_started').gte('starts_at', range.from).lt('starts_at', range.to).order('starts_at'),
     db.from('bookings').select('*').eq('status', 'confirmed').neq('rental_status', 'returned').gte('ends_at', range.from).lt('ends_at', range.to).order('ends_at'),
     db.from('drivers').select('id, full_name, submitted_at').eq('status', 'submitted').order('submitted_at'),
@@ -67,6 +68,12 @@ export default async function AdminTodayPage() {
       .is('cancellation_settled_at', null)
       .lt('cancelled_at', new Date(new Date().getTime() - UNSETTLED_AFTER_MS).toISOString())
       .order('cancelled_at'),
+    // Hosts' own cancellations within the window of the settings: a host with enough of them is flagged below.
+    db
+      .from('bookings')
+      .select('host_id, cancelled_at')
+      .eq('cancelled_by', 'host')
+      .gt('cancelled_at', hostCancellationWindowStart(new Date(), settings.host_cancel_flag_days).toISOString()),
   ]);
 
   // Ready-for-pickup needs drivers, documents and the current agreement for today's bookings.
@@ -124,6 +131,16 @@ export default async function AdminTodayPage() {
   // Why each is held is in its audit entry only (the renter reads the booking); a failed read only loses the tags.
   const holdReasons = held.length ? await readHoldReasons(held.map((b) => b.id)).catch(() => null) : null;
   const releaseFailed = held.filter((b) => holdReasons?.get(b.id)?.releaseFailed);
+
+  // Hosts who cancelled as often as the settings say within their window, with their names.
+  const flagged = flaggedHosts((hostCancellations.data ?? []) as { host_id: string; cancelled_at: string }[], new Date(), settings.host_cancel_flag_count, settings.host_cancel_flag_days);
+  const { data: flaggedHostRows } = flagged.length
+    ? await db.from('hosts').select('id, display_name, legal_name').in('id', flagged.map((f) => f.hostId))
+    : { data: [] };
+  const hostName = (id: string) => {
+    const row = ((flaggedHostRows ?? []) as Pick<Host, 'id' | 'display_name' | 'legal_name'>[]).find((h) => h.id === id);
+    return row?.display_name || row?.legal_name || L('(tiada nama)', '(no name)');
+  };
 
   const modeLabel = launch.paymentMode === 'live' ? 'LIVE' : launch.paymentMode === 'test' ? L('UJIAN', 'TEST') : L('Belum ditetapkan', 'Not configured');
   const failedCount = failedEmails.count ?? 0;
@@ -386,6 +403,25 @@ export default async function AdminTodayPage() {
             title={b.customer_name}
             meta={`${b.reference}${b.cancelled_at ? ` · ${L('dibatalkan', 'cancelled')} ${formatDateTime(b.cancelled_at, locale)}` : ''}`}
             tags={<span className="tag tag-danger">{L('Wang belum diselesaikan', 'Money not settled')}</span>}
+          />
+        ))}
+      </Section>
+
+      <Section id="flagged-hosts" title={`${L('Hos yang kerap membatalkan', 'Hosts cancelling often')} (${flagged.length})`}>
+        <p className="mb-1 text-sm text-muted">
+          {L(
+            `Hos yang membatalkan ${settings.host_cancel_flag_count} tempahan atau lebih dalam ${settings.host_cancel_flag_days} hari.`,
+            `Hosts who cancelled ${settings.host_cancel_flag_count} or more bookings within ${settings.host_cancel_flag_days} days.`,
+          )}
+        </p>
+        {flagged.length === 0 && <Empty>{L('Tiada hos ditandakan.', 'No host is flagged.')}</Empty>}
+        {flagged.map((f) => (
+          <BookingLink
+            key={f.hostId}
+            href={`/admin/hosts/${f.hostId}#cancellations`}
+            title={hostName(f.hostId)}
+            meta={L(`${f.count} pembatalan dalam ${settings.host_cancel_flag_days} hari`, `${f.count} cancellations within ${settings.host_cancel_flag_days} days`)}
+            tags={<span className="tag tag-warn">{L('Semak hos', 'Review host')}</span>}
           />
         ))}
       </Section>

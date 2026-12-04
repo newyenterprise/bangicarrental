@@ -1,22 +1,39 @@
 'use server';
 
-import { INVALID_INPUT, echo, str, type FormState } from '@/lib/admin/form';
+import { revalidatePath } from 'next/cache';
+import { redirect } from 'next/navigation';
+import { INVALID_INPUT, GENERIC_ERROR, echo, str, type FormState, type Msg } from '@/lib/admin/form';
+import { audit } from '@/lib/audit';
+import { cancelBooking, previewCancellation } from '@/lib/cancellation';
+import { enqueueEmail } from '@/lib/email/outbox';
 import { HANDOVER_FORBIDDEN, confirmHandover, readingsFromForm, refuseHandover, saveHandoverReadings, type HandoverActor } from '@/lib/handover';
 import { isHandoverKind } from '@/lib/handover-rules';
-import { assertHost } from '@/lib/host/auth';
+import { assertHost, type HostSession } from '@/lib/host/auth';
 import { getHostBooking } from '@/lib/host/data';
+import { HOST_CANCEL_REASON_MAX, HOST_CANCEL_REASON_MIN, hostCancellationFlag, hostCancellationWindowStart } from '@/lib/host/rules';
+import { getSettings } from '@/lib/settings';
+import { createServiceClient } from '@/lib/supabase/server';
+import { klDateKey } from '@/lib/time';
+import type { HostBooking } from '@/lib/types';
 
 /**
- * The signed-in approved host, when the booking is one of theirs (read through the host_bookings view, so a
- * booking of anyone else's car is simply not found). The shared handover functions check it again.
+ * The signed-in approved host and the booking, when it is one of theirs (read through the host_bookings view, so a
+ * booking of anyone else's car is simply not found).
  */
-async function hostFor(bookingId: string): Promise<HandoverActor | null> {
+async function ownBooking(bookingId: string): Promise<(HostSession & { booking: HostBooking }) | null> {
   try {
-    const { user } = await assertHost();
-    return (await getHostBooking(bookingId)) ? { user, role: 'host' } : null;
+    const session = await assertHost();
+    const found = await getHostBooking(bookingId);
+    return found ? { ...session, booking: found.booking } : null;
   } catch {
     return null;
   }
+}
+
+/** For the shared handover functions, which check it again. */
+async function hostFor(bookingId: string): Promise<HandoverActor | null> {
+  const own = await ownBooking(bookingId);
+  return own ? { user: own.user, role: 'host' } : null;
 }
 
 export async function saveHostHandoverAction(_prev: FormState, form: FormData): Promise<FormState> {
@@ -47,4 +64,89 @@ export async function refuseHostHandoverAction(_prev: FormState, form: FormData)
   if (!actor) return { error: HANDOVER_FORBIDDEN };
   const result = await refuseHandover({ bookingId, note: str(form, 'note') }, actor);
   return result.error ? { ...result, values } : result;
+}
+
+const CANCEL_CLOSED: Msg = ['Tempahan ini tidak lagi boleh dibatalkan.', 'This booking can no longer be cancelled.'];
+const CANCEL_REASON: Msg = [
+  `Tulis sebab pembatalan: sekurang-kurangnya ${HOST_CANCEL_REASON_MIN} dan paling banyak ${HOST_CANCEL_REASON_MAX} aksara.`,
+  `Write the reason for cancelling: at least ${HOST_CANCEL_REASON_MIN} and at most ${HOST_CANCEL_REASON_MAX} characters.`,
+];
+const CANCEL_CHANGED: Msg = [
+  'Jumlah telah berubah sejak halaman ini dipaparkan. Muat semula halaman, semak jumlah baharu dan cuba lagi.',
+  'The amounts changed since this page was shown. Reload the page, check the new amounts and try again.',
+];
+
+/**
+ * A host cancelling confirmed bookings as often as the settings say within their window is flagged: the admin is
+ * emailed, once per host per day. A failure here is logged and never touches the cancellation that was made.
+ */
+async function flagRepeatCancellations(hostId: string, now: Date): Promise<void> {
+  try {
+    const settings = await getSettings();
+    const db = createServiceClient();
+    const { data, error } = await db
+      .from('bookings')
+      .select('cancelled_at')
+      .eq('host_id', hostId)
+      .eq('cancelled_by', 'host')
+      .gt('cancelled_at', hostCancellationWindowStart(now, settings.host_cancel_flag_days).toISOString());
+    if (error) throw new Error(error.code ?? error.message);
+    const cancelledAt = (data ?? []).flatMap((row) => (row.cancelled_at ? [new Date(row.cancelled_at as string)] : []));
+    if (!hostCancellationFlag(cancelledAt, now, settings.host_cancel_flag_count, settings.host_cancel_flag_days)) return;
+    const { data: host } = await db.from('hosts').select('display_name, legal_name').eq('id', hostId).maybeSingle();
+    await enqueueEmail({
+      dedupeKey: `admin_host_cancellations:${hostId}:${klDateKey(now)}`,
+      to: 'admin',
+      locale: 'ms',
+      template: 'admin_host_cancellations',
+      data: { host_id: hostId, name: host?.display_name || host?.legal_name || '-', count: cancelledAt.length, days: settings.host_cancel_flag_days },
+    });
+  } catch (err) {
+    console.error('[host cancellation] flag not worked out', hostId, err instanceof Error ? err.message : 'error');
+  }
+}
+
+/**
+ * A host cancels a confirmed booking on their own car, before pickup. The renter is refunded in full and the host is
+ * charged the penalty in the settings; both are shown on the page first, and sent back with the form: when either is
+ * no longer what the cancellation would cost, nothing is cancelled and the host looks again. The reason (at least
+ * 10 characters) goes in the audit log, to the admin, and to the renter's email as the owner's note. Cancelling is
+ * left to cancelBooking: the outcome, the penalty and the refunds are worked out and settled there.
+ */
+export async function cancelAsHostAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const values = echo(form);
+  const own = await ownBooking(str(form, 'booking_id'));
+  if (!own) return { error: HANDOVER_FORBIDDEN };
+  const { user, host, booking } = own;
+  if (booking.status !== 'confirmed' || booking.rental_status !== 'not_started') return { error: CANCEL_CLOSED };
+
+  const reason = str(form, 'reason');
+  if (reason.length < HOST_CANCEL_REASON_MIN || reason.length > HOST_CANCEL_REASON_MAX) return { error: CANCEL_REASON, values };
+
+  const preview = await previewCancellation(booking.id, 'host');
+  if (!preview.ok) return { error: preview.code === 'failed' ? GENERIC_ERROR : CANCEL_CLOSED, values };
+  if (str(form, 'shown_penalty') !== String(preview.outcome.hostPenaltySen) || str(form, 'shown_refund') !== String(preview.refunds.totalSen)) {
+    revalidatePath(`/host/bookings/${booking.id}`);
+    return { error: CANCEL_CHANGED, values };
+  }
+
+  const result = await cancelBooking({ bookingId: booking.id, by: 'host', reason, actor: user });
+  if (!result.ok) return { error: result.code === 'failed' ? GENERIC_ERROR : CANCEL_CLOSED, values };
+
+  await audit({
+    actor: user,
+    action: 'host.booking_cancelled',
+    bookingId: booking.id,
+    entityType: 'booking',
+    entityId: booking.id,
+    metadata: { host_id: host.id, reason, penalty_sen: result.outcome.hostPenaltySen, refund_sen: result.refunds.totalSen },
+  });
+  await flagRepeatCancellations(host.id, new Date());
+
+  revalidatePath(`/host/bookings/${booking.id}`);
+  revalidatePath('/host/bookings');
+  revalidatePath('/host/earnings');
+  revalidatePath(`/bookings/${booking.id}`);
+  revalidatePath('/admin');
+  redirect(`/host/bookings/${booking.id}?cancelled=1`);
 }
