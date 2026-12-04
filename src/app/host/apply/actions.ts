@@ -5,7 +5,7 @@ import { GENERIC_ERROR, echo, str, type FormState, type Msg } from '@/lib/admin/
 import { audit } from '@/lib/audit';
 import { getSessionUser } from '@/lib/auth';
 import { enqueueEmail } from '@/lib/email/outbox';
-import { APPLICANT_DOCUMENTS, activeApplicantDocuments, findHostByUser, isSubmitted } from '@/lib/host/applications';
+import { APPLICANT_DOCUMENTS, acceptedTerms, activeApplicantDocuments, findHostByUser, isSubmitted } from '@/lib/host/applications';
 import { HostApplication } from '@/lib/host/details';
 import { normalisePostcode, postcodeAllowed } from '@/lib/host/rules';
 import { getSettings } from '@/lib/settings';
@@ -62,8 +62,8 @@ export async function applyAsHostAction(_prev: FormState, form: FormData): Promi
       decision_note: '',
       decided_at: null,
       decided_by: null,
-      terms_version: settings.host_terms_version,
-      terms_accepted_at: now,
+      // A waiting application keeps its place in the queue.
+      ...acceptedTerms(host, settings.host_terms_version, now),
       updated_at: now,
     })
     .eq('id', host.id)

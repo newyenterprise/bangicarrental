@@ -9,6 +9,23 @@ export const APPLICANT_DOCUMENTS = ['mykad', 'address_proof'] as const;
 /** An application is "submitted" once the applicant has accepted the terms. Until then the row only holds uploads. */
 export const isSubmitted = (host: Pick<Host, 'terms_accepted_at'>): boolean => host.terms_accepted_at !== null;
 
+/**
+ * When and which host terms an application records as accepted. An application still waiting for a decision keeps
+ * the time it was first sent, so editing it does not move it to the back of the admin's queue; it records the new
+ * time only when the terms changed since (the applicant has just accepted the new ones). A new or rejected application
+ * is sent now.
+ */
+export function acceptedTerms(
+  host: Pick<Host, 'status' | 'terms_accepted_at' | 'terms_version'>,
+  currentVersion: number,
+  now: string,
+): { terms_version: number; terms_accepted_at: string } {
+  if (host.status === 'applied' && host.terms_accepted_at !== null && host.terms_version === currentVersion) {
+    return { terms_version: currentVersion, terms_accepted_at: host.terms_accepted_at };
+  }
+  return { terms_version: currentVersion, terms_accepted_at: now };
+}
+
 /** The user's host row in any status, read fresh (not cached for the request). Null when they never applied. */
 export async function findHostByUser(userId: string): Promise<Host | null> {
   const { data } = await createServiceClient().from('hosts').select('*').eq('user_id', userId).maybeSingle();

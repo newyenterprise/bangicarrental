@@ -8,6 +8,10 @@ import { HostContact } from '@/lib/host/details';
 import { createServiceClient } from '@/lib/supabase/server';
 
 const FORBIDDEN: Msg = ['Anda tidak dibenarkan melakukan tindakan ini.', 'You are not allowed to do this.'];
+const NOT_SAVED: Msg = [
+  'Butiran tidak disimpan kerana akaun hos anda berubah. Muat semula halaman dan cuba lagi.',
+  'Your details were not saved because your host account changed. Reload the page and try again.',
+];
 
 /**
  * An approved host changes how they appear and how they are paid. Their legal name, MyKad number,
@@ -32,13 +36,16 @@ export async function saveHostDetailsAction(_prev: FormState, form: FormData): P
   const { host, user } = session;
   const changed = fields.filter((name) => host[name] !== parsed.data[name]);
   if (changed.length === 0) return { ok: ['Tiada perubahan.', 'Nothing changed.'], values };
-  const { error } = await createServiceClient()
+  const { data: updated, error } = await createServiceClient()
     .from('hosts')
     .update({ ...parsed.data, updated_at: new Date().toISOString() })
     .eq('id', host.id)
     .eq('user_id', user.id)
-    .eq('status', 'approved');
+    .eq('status', 'approved')
+    .select('id');
   if (error) return { error: GENERIC_ERROR, values };
+  // No row: the host was suspended (or the account changed) after the page was opened. Nothing was saved.
+  if (!updated?.length) return { error: NOT_SAVED, values };
   // Field names only: bank account numbers and phone numbers are not copied into the audit log.
   await audit({ actor: user, action: 'host.details_saved', entityType: 'host', entityId: host.id, metadata: { changed } });
   revalidatePath('/host/settings');

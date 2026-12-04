@@ -8,6 +8,8 @@ import { assertAdmin, type SessionUser } from '@/lib/auth';
 import { ownerContact } from '@/lib/drivers';
 import { enqueueEmail } from '@/lib/email/outbox';
 import { APPLICANT_DOCUMENTS, activeApplicantDocuments, OWN_APPLICATION_MESSAGE, canDecideHost, isHostDecision, isSubmitted } from '@/lib/host/applications';
+import { postcodeAllowed } from '@/lib/host/rules';
+import { getSettings } from '@/lib/settings';
 import { createServiceClient } from '@/lib/supabase/server';
 import type { Host } from '@/lib/types';
 
@@ -60,6 +62,16 @@ export async function decideHostAction(_prev: FormState, form: FormData): Promis
   if (decision === 'approved') {
     if (host.status === 'applied' && !isSubmitted(host)) {
       return { error: ['Pemohon belum menghantar permohonan.', 'The applicant has not sent the application yet.'], values };
+    }
+    // The allowed postcodes can change while an application waits (or a host is suspended): checked again here.
+    if (!postcodeAllowed(host.postcode, (await getSettings()).host_postcodes)) {
+      return {
+        error: [
+          'Poskod hos ini tiada lagi dalam senarai poskod yang dibenarkan (Tetapan), jadi hos tidak boleh diluluskan.',
+          'This host’s postcode is no longer on the list of allowed postcodes (Settings), so the host cannot be approved.',
+        ],
+        values,
+      };
     }
     const documents = await activeApplicantDocuments(host.id);
     if (APPLICANT_DOCUMENTS.some((kind) => !documents.has(kind))) {

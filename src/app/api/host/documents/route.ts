@@ -103,7 +103,26 @@ export async function POST(request: Request) {
 
   let previousQuery = db.from('host_documents').select('id, storage_path').eq('host_id', host.id).eq('kind', kind).eq('status', 'active');
   previousQuery = ownVehicleId ? previousQuery.eq('vehicle_id', ownVehicleId) : previousQuery.is('vehicle_id', null);
-  const { data: previous } = await previousQuery;
+  const { data: previous, error: previousError } = await previousQuery;
+  if (previousError) {
+    await removeObjects(BUCKETS.hostDocuments, [path]);
+    return fail('errUpload', 500);
+  }
+  // An application paper changes what the admin decides on. updated_at moves forward before the new row exists, so a
+  // decision page opened before this upload can no longer approve it; it moves again afterwards (below) for a page
+  // opened in between. Only while the application can still be changed: one decided meanwhile stores nothing.
+  if (!forVehicle) {
+    const { data: touched, error: touchError } = await db
+      .from('hosts')
+      .update({ updated_at: new Date().toISOString() })
+      .eq('id', host.id)
+      .in('status', ['applied', 'rejected'])
+      .select('id');
+    if (touchError || !touched?.length) {
+      await removeObjects(BUCKETS.hostDocuments, [path]);
+      return fail('errUpload', touchError ? 500 : 409);
+    }
+  }
   const { data: created, error } = await db
     .from('host_documents')
     .insert({ host_id: host.id, vehicle_id: ownVehicleId, kind, storage_path: path, mime_type: type.mime, size_bytes: bytes.length, uploaded_by: user.id })
@@ -114,7 +133,16 @@ export async function POST(request: Request) {
     return fail('errUpload', 500);
   }
   if (previous?.length) {
-    await db.from('host_documents').update({ status: 'superseded', deleted_at: new Date().toISOString() }).in('id', previous.map((p) => p.id));
+    const { error: supersedeError } = await db
+      .from('host_documents')
+      .update({ status: 'superseded', deleted_at: new Date().toISOString() })
+      .in('id', previous.map((p) => p.id));
+    if (supersedeError) {
+      // The previous paper is still the active one: take the new one back, so there is never two of a kind.
+      await db.from('host_documents').delete().eq('id', created.id);
+      await removeObjects(BUCKETS.hostDocuments, [path]);
+      return fail('errUpload', 500);
+    }
     await removeObjects(BUCKETS.hostDocuments, previous.map((p) => p.storage_path));
   }
   // New papers mean what the admin may be looking at has changed: a decision page opened earlier can no longer be applied.
