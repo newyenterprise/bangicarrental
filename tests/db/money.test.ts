@@ -1085,6 +1085,34 @@ describe('the host ledger', () => {
     expect(p).toEqual({ anon: false, authed: false, service: true });
   });
 
+  it("carries a refund adjustment made after the earning was paid out to the host's next payout", async () => {
+    const userE = await createUser(db, 'ledger-e@example.test');
+    const hostE = await createHost(db, userE);
+    const carE = (
+      await one<{ id: string }>(
+        `insert into vehicles (model_id, host_id, label, registration_no, listing_status, daily_rate_sen, deposit_sen)
+         values ($1, $2, 'E-LISTED', 'REG E-LISTED', 'listed', 12000, 20000) returning id`,
+        [serena, hostE],
+      )
+    ).id;
+    const first = await returned(80, carE);
+    await db.query('select public.record_host_earning($1)', [first]);
+    await db.query("select public.record_host_payout($1, 'TRX-40', '', $2, 21600)", [hostE, admin]);
+    // RM100 of the rental is refunded afterwards: the refund less 10% commission comes off, as an open entry.
+    expect((await one("select public.record_host_ledger_entry($1, $2, 'adjustment', -9000, 'Rental refunded', 'refund-adjust:post-payout', $3) as r", [hostE, first, admin])).r).toBe('recorded');
+    // The paid payout is untouched; the host now owes the platform until it is earned back, and nothing can be paid.
+    expect(await one("select amount_sen from host_payouts where reference = 'TRX-40'")).toEqual({ amount_sen: 21600 });
+    expect((await one('select public.host_balance($1) as b', [hostE])).b).toBe(-9000);
+    expect((await db.query('select 1 from public.payable_host_entries() where host_id = $1', [hostE])).rows).toHaveLength(1);
+    await expect(db.query("select public.record_host_payout($1, 'TRX-41', '', $2)", [hostE, admin])).rejects.toThrow(/NOTHING_TO_PAY/);
+    // The next earning pays out net of it, and the adjustment is stamped with that payout.
+    const second = await returned(83, carE);
+    await db.query('select public.record_host_earning($1)', [second]);
+    const p = (await one<{ r: { amount_sen: number; entries: number; payout_id: string } }>("select public.record_host_payout($1, 'TRX-42', '', $2, 12600) as r", [hostE, admin])).r;
+    expect(p).toMatchObject({ amount_sen: 12600, entries: 2 });
+    expect(await one("select payout_id from host_ledger where idempotency_key = 'refund-adjust:post-payout'")).toEqual({ payout_id: p.payout_id });
+  });
+
   it('leaves no four-argument payout function behind', async () => {
     const { rows } = await db.query<{ args: string }>(
       "select pg_get_function_identity_arguments(p.oid) as args from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = 'record_host_payout'",

@@ -51,7 +51,7 @@ export function waitingForTransfer<R extends Pick<Refund, 'payment_id' | 'status
 }
 
 export type RefundResult =
-  | { ok: true; duplicate: boolean; status: string; /** Returned by a bank transfer the admin still has to make. */ byTransfer?: boolean }
+  | { ok: true; duplicate: boolean; status: string; /** The refund's row. */ refundId?: string; /** Returned by a bank transfer the admin still has to make. */ byTransfer?: boolean }
   | { ok: false; code: string };
 
 type RefundRequest = { refund_id: string; duplicate: boolean; status: string; provider?: string; payment_intent_id?: string | null };
@@ -84,11 +84,11 @@ export async function issueRefund(input: {
   });
   if (error) return { ok: false, code: error.message.match(/[A-Z_]{4,}/)?.[0] ?? 'FAILED' };
   const request = data as RefundRequest;
-  if (request.duplicate) return { ok: true, duplicate: true, status: request.status };
+  if (request.duplicate) return { ok: true, duplicate: true, status: request.status, refundId: request.refund_id };
 
   if (request.provider !== 'stripe') {
     await queueTransferNotices(input, request.refund_id);
-    return { ok: true, duplicate: false, status: 'pending', byTransfer: true };
+    return { ok: true, duplicate: false, status: 'pending', refundId: request.refund_id, byTransfer: true };
   }
 
   try {
@@ -116,7 +116,7 @@ export async function issueRefund(input: {
       }
       await notifyRefund(input.bookingId, request.refund_id, input.amountSen, input.reason, { purpose: input.purpose });
     }
-    return { ok: true, duplicate: false, status };
+    return { ok: true, duplicate: false, status, refundId: request.refund_id };
   } catch (err) {
     const message = err instanceof Stripe.errors.StripeError ? (err.code ?? err.type) : 'refund_failed';
     await db.from('refunds').update({ status: 'failed', failure_reason: message, updated_at: new Date().toISOString() }).eq('id', request.refund_id);

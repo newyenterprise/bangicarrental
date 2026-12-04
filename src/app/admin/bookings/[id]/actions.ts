@@ -12,6 +12,7 @@ import { awardDeduction, releaseDeposit } from '@/lib/deposit';
 import { enqueueEmail } from '@/lib/email/outbox';
 import { confirmHandover, readingsFromForm, saveHandoverReadings, settleUnattended, type UnattendedChoice } from '@/lib/handover';
 import { isHandoverKind } from '@/lib/handover-rules';
+import { deductRefundFromEarning, type RefundDeduction } from '@/lib/host/ledger';
 import { formatRM, parseRM } from '@/lib/money';
 import { isRefundPurpose, issueRefund, refundable } from '@/lib/refunds';
 import { answerRequest } from '@/lib/requests';
@@ -38,7 +39,9 @@ const refresh = (id: string) => revalidatePath(`/admin/bookings/${id}`);
 
 /**
  * Full or partial refund of one part of the payment (rental, service fee or deposit) with an explicit amount
- * and reason, capped at what is left of that part. Idempotent per rendered form.
+ * and reason, capped at what is left of that part. Idempotent per rendered form. A rental refund on a returned
+ * community booking also takes the refund less its commission off the host's earning, unless the admin unticked
+ * "deduct from the host's earning" (see deductRefundFromEarning).
  */
 export async function refundAction(_prev: FormState, form: FormData): Promise<FormState> {
   const actor = await admin();
@@ -58,20 +61,51 @@ export async function refundAction(_prev: FormState, form: FormData): Promise<Fo
   refresh(id);
   revalidatePath('/admin');
   if (!result.ok) return { error: dbError({ message: result.code }), values };
+  // A rental refund on a returned community booking comes off the host's earning when the admin left the box ticked.
+  // A deposit or service fee refund never does. Keyed on the refund, so a resubmit (or a retry after a failure) is safe.
+  const deduction =
+    purpose === 'rental' && form.get('deduct_from_host') === 'on' && result.refundId && result.status !== 'failed'
+      ? await deductRefundFromEarning({ bookingId: id, refundId: result.refundId, refundSen: amount, actor })
+      : null;
+  if (deduction && deduction.status !== 'not_applicable') revalidatePath('/admin/payouts');
+  const deductionNote = deductionMessage(deduction);
   if (result.duplicate) {
-    return { warn: ['Bayaran balik ini sudah direkodkan. Tiada bayaran balik kedua dibuat.', 'This refund was already recorded. No second refund was made.'] };
+    const again: Msg = ['Bayaran balik ini sudah direkodkan. Tiada bayaran balik kedua dibuat.', 'This refund was already recorded. No second refund was made.'];
+    return { warn: deductionNote?.warn ? [`${again[0]} ${deductionNote.warn[0]}`, `${again[1]} ${deductionNote.warn[1]}`] : again };
   }
-  if (result.byTransfer) {
-    return {
-      ok: [
+  const done: Msg = result.byTransfer
+    ? [
         `Bayaran balik ${formatRM(amount)} direkodkan dan menunggu pindahan bank. Buat pindahan kepada penyewa, kemudian rekodkan rujukannya.`,
         `Refund of ${formatRM(amount)} recorded and waiting for a bank transfer. Make the transfer to the renter, then record its reference.`,
+      ]
+    : result.status === 'succeeded'
+      ? [`Bayaran balik ${formatRM(amount)} berjaya.`, `Refund of ${formatRM(amount)} succeeded.`]
+      : [`Bayaran balik ${formatRM(amount)} dihantar dan sedang diproses.`, `Refund of ${formatRM(amount)} submitted and processing.`];
+  if (deductionNote?.warn) return { ok: done, warn: deductionNote.warn };
+  return { ok: deductionNote?.ok ? [`${done[0]} ${deductionNote.ok[0]}`, `${done[1]} ${deductionNote.ok[1]}`] : done };
+}
+
+/** What the admin is told about the host's earning after a rental refund. Nothing when it was not asked for or does not apply. */
+function deductionMessage(deduction: RefundDeduction | null): { ok?: Msg; warn?: Msg } | null {
+  if (!deduction || deduction.status === 'not_applicable') return null;
+  if (deduction.status === 'failed') {
+    return {
+      warn: [
+        'Pendapatan hos tidak dapat dikurangkan. Rekodkan pelarasan di Bayaran kepada hos.',
+        'The host’s earning could not be reduced. Record an adjustment on Host payouts.',
       ],
     };
   }
-  return result.status === 'succeeded'
-    ? { ok: [`Bayaran balik ${formatRM(amount)} berjaya.`, `Refund of ${formatRM(amount)} succeeded.`] }
-    : { ok: [`Bayaran balik ${formatRM(amount)} dihantar dan sedang diproses.`, `Refund of ${formatRM(amount)} submitted and processing.`] };
+  const amount = formatRM(deduction.amountSen);
+  if (deduction.paidOut) {
+    return {
+      ok: [
+        `Pendapatan tempahan ini sudah dibayar kepada hos, jadi ${amount} akan ditolak daripada bayaran hos yang seterusnya.`,
+        `The earning of this booking was already paid out to the host, so ${amount} will be taken off the host’s next payout.`,
+      ],
+    };
+  }
+  return { ok: [`${amount} ditolak daripada pendapatan hos.`, `${amount} taken off the host’s earning.`] };
 }
 
 /**

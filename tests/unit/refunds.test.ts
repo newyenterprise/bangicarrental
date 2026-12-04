@@ -105,7 +105,7 @@ describe('issueRefund', () => {
   it('holds a Billplz refund as pending for a bank transfer and asks a renter with no bank details for them', async () => {
     const calls = setup({ provider: 'billplz', renterId: 'u1', hasBankDetails: false });
     const result = await issueRefund({ ...input, purpose: 'deposit' });
-    expect(result).toEqual({ ok: true, duplicate: false, status: 'pending', byTransfer: true });
+    expect(result).toEqual({ ok: true, duplicate: false, status: 'pending', refundId: 'r1', byTransfer: true });
     expect(state.stripeArgs).toBeNull();
     expect(calls.find((c) => c.op === 'rpc' && c.table === 'request_booking_refund')?.payload).toMatchObject({ p_purpose: 'deposit', p_amount_sen: 20000, p_actor: 'admin-1' });
     // Nothing is marked succeeded and the deposit ledger is untouched until the transfer is recorded.
@@ -129,7 +129,7 @@ describe('issueRefund', () => {
 
   it('refunds a Stripe deposit through the API and records it returned in the deposit ledger', async () => {
     const calls = setup({ provider: 'stripe', renterId: 'u1', hasBankDetails: false });
-    expect(await issueRefund({ ...input, purpose: 'deposit' })).toEqual({ ok: true, duplicate: false, status: 'succeeded' });
+    expect(await issueRefund({ ...input, purpose: 'deposit' })).toEqual({ ok: true, duplicate: false, status: 'succeeded', refundId: 'r1' });
     expect(state.stripeArgs).toMatchObject({ payment_intent: 'pi_1', amount: 20000, metadata: { refund_row_id: 'r1', purpose: 'deposit' } });
     expect(calls.find((c) => c.op === 'rpc' && c.table === 'record_deposit_refund')?.payload).toEqual({ p_refund_id: 'r1', p_actor: 'admin-1' });
     expect(templates()).toEqual(['refund_issued']);

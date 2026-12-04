@@ -1,6 +1,8 @@
 import 'server-only';
 import { audit } from '../audit';
-import { assertAdmin } from '../auth';
+import { assertAdmin, type SessionUser } from '../auth';
+import { formatRM } from '../money';
+import { pct } from '../pricing';
 import { createServiceClient, createUserClient } from '../supabase/server';
 import type { Host, HostPayout, LedgerEntry } from '../types';
 import { assertHost } from './auth';
@@ -89,6 +91,81 @@ export async function listPayable(): Promise<{ host: Host; balanceSen: number; e
   return ((hosts ?? []) as Host[])
     .map((host) => ({ host, ...totals.get(host.id)! }))
     .sort((a, b) => b.balanceSen - a.balanceSen);
+}
+
+/** The ledger key of the adjustment a rental refund makes to the host's earning: once per refund. */
+export const refundAdjustmentKey = (refundId: string): string => `refund-adjust:${refundId}`;
+
+/**
+ * What a rental refund takes off the host's earning: the refund less the platform's commission on it, at the
+ * booking's rate, rounded to the nearest sen (pct, half a sen up). The host earned the rental less the commission,
+ * so a refund of the whole rental takes off the whole earning.
+ */
+export function refundDeductionSen(refundSen: number, commissionPct: number): number {
+  return Math.max(0, refundSen - pct(refundSen, commissionPct));
+}
+
+export type RefundDeduction =
+  /** paidOut: the booking's earning was already in a payout, so this negative entry is carried to the next one. */
+  | { status: 'recorded' | 'duplicate'; amountSen: number; paidOut: boolean }
+  | { status: 'not_applicable'; reason: 'business_host' | 'not_returned' | 'no_earning' | 'nothing_left' }
+  | { status: 'failed' };
+
+const REFUND_ADJUST_PREFIX = 'refund-adjust:';
+
+/**
+ * Takes a rental refund off the earning of a returned community booking: one negative adjustment on the host's
+ * ledger, keyed on the refund (refund-adjust:{refundId}), so it is never written twice. Nothing for the business host,
+ * a booking not returned or one whose earning was never recorded. All the refund adjustments of a booking together
+ * never take off more than its earning. The entry is open (not in a payout): when the earning was already paid out,
+ * it is taken off the host's next payout, and the result says so. Audited without any bank details.
+ * Called for a rental refund only; a deposit or service fee refund never changes what the host earned.
+ */
+export async function deductRefundFromEarning(input: { bookingId: string; refundId: string; refundSen: number; actor: SessionUser }): Promise<RefundDeduction> {
+  const { bookingId, refundId, refundSen, actor } = input;
+  const db = createServiceClient();
+  const { data: booking, error: bookingError } = await db.from('bookings').select('id, host_id, rental_status, commission_pct').eq('id', bookingId).maybeSingle();
+  if (bookingError || !booking) return { status: 'failed' };
+  const { data: host, error: hostError } = await db.from('hosts').select('is_business').eq('id', booking.host_id).maybeSingle();
+  if (hostError || !host) return { status: 'failed' };
+  if (host.is_business) return { status: 'not_applicable', reason: 'business_host' };
+  if (booking.rental_status !== 'returned') return { status: 'not_applicable', reason: 'not_returned' };
+
+  const { data: rows, error: ledgerError } = await db.from('host_ledger').select('amount_sen, idempotency_key, payout_id').eq('booking_id', bookingId);
+  if (ledgerError) return { status: 'failed' };
+  const entries = (rows ?? []) as Pick<LedgerEntry, 'amount_sen' | 'idempotency_key' | 'payout_id'>[];
+  const earning = entries.find((e) => e.idempotency_key === `earning:${bookingId}`);
+  if (!earning) return { status: 'not_applicable', reason: 'no_earning' };
+  const paidOut = earning.payout_id !== null;
+  const key = refundAdjustmentKey(refundId);
+  const existing = entries.find((e) => e.idempotency_key === key);
+  if (existing) return { status: 'duplicate', amountSen: -existing.amount_sen, paidOut };
+
+  const alreadyTaken = -entries.filter((e) => e.idempotency_key.startsWith(REFUND_ADJUST_PREFIX)).reduce((sum, e) => sum + e.amount_sen, 0);
+  const amountSen = Math.min(refundDeductionSen(refundSen, Number(booking.commission_pct ?? 0)), earning.amount_sen - alreadyTaken);
+  if (amountSen <= 0) return { status: 'not_applicable', reason: 'nothing_left' };
+
+  const { data: recorded, error } = await db.rpc('record_host_ledger_entry', {
+    p_host_id: booking.host_id,
+    p_booking_id: bookingId,
+    p_kind: 'adjustment',
+    p_amount_sen: -amountSen,
+    p_note: `Bayaran balik sewa kepada penyewa (${formatRM(refundSen)}) / Rental refunded to the renter (${formatRM(refundSen)})`,
+    p_idempotency_key: key,
+    p_actor: actor.id,
+  });
+  if (error) return { status: 'failed' };
+  if (recorded === 'recorded') {
+    await audit({
+      actor,
+      action: 'host_ledger.refund_adjustment',
+      bookingId,
+      entityType: 'booking',
+      entityId: bookingId,
+      metadata: { host_id: booking.host_id, refund_id: refundId, refund_sen: refundSen, amount_sen: -amountSen, commission_pct: Number(booking.commission_pct ?? 0), earning_paid_out: paidOut },
+    });
+  }
+  return { status: recorded === 'recorded' ? 'recorded' : 'duplicate', amountSen, paidOut };
 }
 
 /**

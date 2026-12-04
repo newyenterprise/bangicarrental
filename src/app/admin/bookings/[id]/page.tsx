@@ -456,6 +456,21 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
                   hint: L('Tidak melebihi baki bahagian yang dipilih. Bayaran Billplz atau tunai dipulangkan melalui pindahan bank.', 'No more than what is left of the part chosen. A Billplz or cash payment is returned by bank transfer.'),
                 },
                 { name: 'reason', label: L('Sebab (dipaparkan kepada penyewa)', 'Reason (shown to the renter)'), type: 'textarea', required: true, rows: 2 },
+                // A returned community booking whose earning is recorded: a rental refund comes off what the host earned.
+                ...(community && booking.rental_status === 'returned' && earning
+                  ? [
+                      {
+                        name: 'deduct_from_host',
+                        label: L('Tolak daripada pendapatan hos', 'Deduct from the host’s earning'),
+                        type: 'checkbox' as const,
+                        defaultValue: 'on',
+                        hint: L(
+                          `Untuk bayaran balik sewa sahaja: pendapatan hos dikurangkan sebanyak bayaran balik tolak komisen (${Number(booking.commission_pct ?? 0)}%). Jika pendapatan sudah dibayar kepada hos, jumlah itu ditolak daripada bayaran seterusnya. Bayaran balik deposit atau caj perkhidmatan tidak mengubah pendapatan hos.`,
+                          `For a rental refund only: the host’s earning is reduced by the refund less the commission (${Number(booking.commission_pct ?? 0)}%). If the earning was already paid out to the host, that amount is taken off the next payout. A deposit or service fee refund never changes the host’s earning.`,
+                        ),
+                      },
+                    ]
+                  : []),
               ]}
             />
           </Disclosure>
