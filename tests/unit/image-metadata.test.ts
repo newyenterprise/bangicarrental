@@ -64,6 +64,15 @@ describe('stripImageMetadata: JPEG', () => {
     expect(stripImageMetadata(upright, 'image/jpeg')).toEqual(bytes(soi, app0, sos, scan, eoi));
   });
 
+  it('drops content credentials (C2PA in APP11 segments), which can carry a location', () => {
+    // A JUMBF box in APP11, as content-credential tools write it, split over two segments.
+    const c2pa = (part: number) => seg(0xeb, bytes('JP', [0, part, 0, 0, 0, 1], 'jumb', 'c2pa', 'C2PA-SECRET-MARKER stds.exif:GPSLatitude 3.0000N'));
+    const credited = bytes(soi, app0, c2pa(1), c2pa(2), dqt, sof, dht, sos, scan, eoi);
+    const out = stripImageMetadata(credited, 'image/jpeg');
+    expect(text(out)).not.toContain('C2PA-SECRET');
+    expect(out).toEqual(bytes(soi, app0, dqt, sof, dht, sos, scan, eoi));
+  });
+
   it('refuses a segment that runs past the end of the file', () => {
     const cut = bytes(soi, app0, [0xff, 0xe1, 0x40, 0x00], 'Exif\0\0GPS');
     expect(() => stripImageMetadata(cut, 'image/jpeg')).toThrow(/Malformed/);
@@ -97,6 +106,13 @@ describe('stripImageMetadata: PNG', () => {
     }
     expect(out).toEqual(bytes(signature, ihdr, iccp, idat, iend));
     expect(sniffFile(out, false)).toEqual({ mime: 'image/png', ext: 'png' });
+  });
+
+  it('drops the content-credential chunk (caBX)', () => {
+    const cabx = chunk('caBX', bytes('jumb', 'c2pa', 'CABX-SECRET-MARKER stds.exif:GPSLatitude'));
+    const out = stripImageMetadata(bytes(signature, ihdr, cabx, idat, iend), 'image/png');
+    expect(text(out)).not.toContain('CABX-SECRET');
+    expect(out).toEqual(bytes(signature, ihdr, idat, iend));
   });
 
   it('refuses a chunk that runs past the end and a file with no end chunk', () => {
@@ -135,6 +151,14 @@ describe('stripImageMetadata: WebP', () => {
     expect(text(out)).toContain(text(vp8));
     expect(out[4] | (out[5] << 8) | (out[6] << 16) | (out[7] << 24)).toBe(out.length - 8);
     expect(sniffFile(out, false)).toEqual({ mime: 'image/webp', ext: 'webp' });
+  });
+
+  it('drops content-credential chunks (C2PA)', () => {
+    const c2pa = riffChunk('C2PA', bytes('jumb', 'c2pa', 'C2PA-SECRET-MARKER stds.exif:GPSLatitude!')); // odd size, padded
+    const out = stripImageMetadata(riff(vp8x(ALPHA), iccp, vp8, c2pa), 'image/webp');
+    expect(text(out)).not.toContain('C2PA-SECRET');
+    expect(out).toEqual(riff(vp8x(ALPHA), iccp, vp8));
+    expect(out[4] | (out[5] << 8) | (out[6] << 16) | (out[7] << 24)).toBe(out.length - 8);
   });
 
   it('leaves a simple WebP with no metadata as it was', () => {

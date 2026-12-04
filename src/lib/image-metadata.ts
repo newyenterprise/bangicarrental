@@ -1,6 +1,7 @@
 /**
  * Removes the metadata a camera or phone writes into a photo (Exif with GPS
- * coordinates, XMP, IPTC, comments, text chunks) before it is published. The
+ * coordinates, XMP, IPTC, comments, text chunks, content credentials (C2PA),
+ * which can repeat the location) before it is published. The
  * picture itself is not decoded or re-encoded: the image data is copied byte
  * for byte. Throws on a file it cannot follow, so the caller can refuse it
  * rather than publish the original. Any other type is returned unchanged.
@@ -37,14 +38,14 @@ function concat(parts: Uint8Array[]): Uint8Array {
 const ascii = (b: Uint8Array, start: number, length: number) => String.fromCharCode(...b.subarray(start, start + length));
 
 // ---------------------------------------------------------------------------
-// JPEG: a sequence of marker segments. APP1 (Exif, XMP), APP13 (IPTC) and COM
-// are dropped; every other segment, the scan data and the end marker are kept.
+// JPEG: a sequence of marker segments. APP1 (Exif, XMP), APP11 (JUMBF boxes:
+// content credentials), APP13 (IPTC) and COM are dropped; every other segment, the scan data and the end marker are kept.
 // Anything after the end marker (for example extra pictures that phones append)
 // is not kept. The one thing kept from Exif is the orientation: a phone stores
 // a portrait photo sideways and says so there, so without it the photo would be
 // shown on its side. It is written back as a new Exif block holding nothing else.
 // ---------------------------------------------------------------------------
-const JPEG_DROP = new Set([0xe1, 0xed, 0xfe]);
+const JPEG_DROP = new Set([0xe1, 0xeb, 0xed, 0xfe]);
 const EXIF_ORIENTATION_TAG = 0x0112;
 
 /** The Exif orientation (2 to 8) in an APP1 payload, or null when there is none or it is the default (1). */
@@ -131,10 +132,10 @@ function stripJpeg(b: Uint8Array): Uint8Array {
 
 // ---------------------------------------------------------------------------
 // PNG: the signature and a list of chunks (length, type, data, CRC). The
-// ancillary text, Exif and time chunks are dropped. Nothing after IEND is kept.
+// ancillary text, Exif, time and content-credential (caBX) chunks are dropped. Nothing after IEND is kept.
 // ---------------------------------------------------------------------------
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-const PNG_DROP = new Set(['eXIf', 'tEXt', 'zTXt', 'iTXt', 'tIME']);
+const PNG_DROP = new Set(['eXIf', 'tEXt', 'zTXt', 'iTXt', 'tIME', 'caBX']);
 
 function stripPng(b: Uint8Array): Uint8Array {
   if (b.length < 8 || PNG_SIGNATURE.some((v, i) => b[i] !== v)) throw new MalformedImage('PNG signature');
@@ -154,10 +155,10 @@ function stripPng(b: Uint8Array): Uint8Array {
 
 // ---------------------------------------------------------------------------
 // WebP: a RIFF container of chunks (fourcc, little-endian size, data padded to
-// an even length). EXIF and XMP chunks are dropped, the VP8X header no longer
+// an even length). EXIF, XMP and content-credential (C2PA) chunks are dropped, the VP8X header no longer
 // claims them, and the RIFF size is rewritten.
 // ---------------------------------------------------------------------------
-const WEBP_DROP = new Set(['EXIF', 'XMP ']);
+const WEBP_DROP = new Set(['EXIF', 'XMP ', 'C2PA']);
 const VP8X_EXIF_FLAG = 0x08;
 const VP8X_XMP_FLAG = 0x04;
 
