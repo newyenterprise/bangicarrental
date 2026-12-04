@@ -5,6 +5,7 @@ import { redirect } from 'next/navigation';
 import { ensureAgreementCurrent } from '@/lib/agreements';
 import { audit } from '@/lib/audit';
 import { cancelBooking, hostLocale, previewCancellation } from '@/lib/cancellation';
+import { renterMayCancel } from '@/lib/cancellation-rules';
 import { sameRentalDays } from '@/lib/date-change-rules';
 import { getSessionUser } from '@/lib/auth';
 import { MAX_BOOKING_DRIVERS } from '@/lib/drivers';
@@ -135,14 +136,16 @@ export type CancelState = {
 
 /**
  * A renter cancels their own booking, under the car's rule. Only their own booking, only while it is confirmed and
- * not picked up. The refund the page showed is sent back with the form; when it is no longer what the rule gives
- * (a tier boundary passed, or a refund was made meanwhile) nothing is cancelled and the renter looks again.
+ * not picked up, and only one made under the cancellation rules (renterMayCancel). The refund the page showed is sent
+ * back with the form; when it is no longer what the rule gives (a tier boundary passed, or a refund was made meanwhile)
+ * nothing is cancelled and the renter looks again.
  */
 export async function cancelOwnBookingAction(_prev: CancelState, form: FormData): Promise<CancelState> {
   const owned = await getOwnedBooking(String(form.get('booking_id') ?? ''));
   if (!owned) return { error: 'errClosed' };
   const { user, booking } = owned;
-  if (booking.status !== 'confirmed' || booking.rental_status !== 'not_started') return { error: 'errClosed' };
+  // Confirmed, not picked up, and made under the cancellation rules: one made before them is the admin's to cancel.
+  if (!renterMayCancel(booking)) return { error: 'errClosed' };
 
   const preview = await previewCancellation(booking.id, 'renter');
   if (!preview.ok) return { error: preview.code === 'failed' ? 'generic' : 'errClosed' };

@@ -7,7 +7,7 @@ import { ensureAgreementCurrent, getCurrentAgreement } from '@/lib/agreements';
 import { requireUser } from '@/lib/auth';
 import { computeBookingState, licenceCovers, timeLeft, type NextAction } from '@/lib/booking-state';
 import { previewCancellation } from '@/lib/cancellation';
-import { describePolicy } from '@/lib/cancellation-rules';
+import { describePolicy, renterMayCancel } from '@/lib/cancellation-rules';
 import { deadlineAppliesToRenter, renterTurnSince, verificationDeadline } from '@/lib/deadline-rules';
 import { lastMovedAt } from '@/lib/deadlines';
 import { depositLeft } from '@/lib/deposit';
@@ -124,8 +124,9 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
     renterTurnSince(state, drivers, agreement),
   );
   const showDeadline = open && deadlineAppliesToRenter(state, drivers);
-  // What cancelling now would give back, as cancelBooking works it out; only while the booking can still be cancelled.
-  const cancelPreview = open ? await previewCancellation(id, 'renter') : null;
+  // What cancelling now would give back, as cancelBooking works it out; only while the renter may still cancel it
+  // themselves (a booking made before the cancellation rules is cancelled by the admin only, so it has no such section).
+  const cancelPreview = renterMayCancel(booking) ? await previewCancellation(id, 'renter') : null;
   const paid = booking.payment_status === 'paid' || booking.payment_status === 'partially_refunded' || booking.payment_status === 'refunded';
 
   // Car details are private; fetched with the service role only now that ownership is established. Before the

@@ -225,3 +225,13 @@ export function cancellationOutcome(input: {
     hostPenaltySen: HOST_AT_FAULT.includes(by) && !input.hostIsBusiness ? input.penaltySen : 0,
   };
 }
+
+/**
+ * Whether the renter may cancel the booking themselves: only while it is confirmed and not picked up, and only a booking
+ * made under these rules (it keeps the rule it was quoted under). A booking made before them has no rule of its own;
+ * cancelling it in one click under today's Moderate rule could promise a refund other than the terms it was sold under,
+ * so its renter keeps what they had before (contacting the business) and only the admin cancels it.
+ */
+export function renterMayCancel(booking: { status: string; rental_status: string; cancellation_policy: unknown }): boolean {
+  return booking.status === 'confirmed' && booking.rental_status === 'not_started' && booking.cancellation_policy != null;
+}
