@@ -9,6 +9,7 @@ export const BOOKING_STATUS: Record<string, Msg> = {
   // A request-first booking, until it is confirmed (see bookingStatusKey in lib/booking-state.ts).
   request_waiting: ['Permintaan: menunggu jawapan hos', 'Request: waiting for the host'],
   request_accepted: ['Diterima: menunggu bayaran', 'Accepted: awaiting payment'],
+  request_processing: ['Diterima: bayaran sedang diproses', 'Accepted: payment processing'],
   request_declined: ['Permintaan ditolak', 'Request declined'],
   request_lapsed: ['Permintaan tamat: tiada jawapan', 'Request lapsed: no answer'],
   request_unpaid: ['Diterima, tidak dibayar dalam masa', 'Accepted, not paid in time'],
@@ -150,7 +151,7 @@ export const ATTENTION_REASON: Record<string, Msg> = {
 export function tagClass(status: string): string {
   if (['paid', 'confirmed', 'approved', 'listed', 'signed', 'succeeded', 'settled', 'returned', 'collected'].includes(status)) return 'tag tag-live';
   if (['needs_attention', 'failed', 'correction_requested', 'cancelled', 'declined', 'rejected', 'suspended'].includes(status)) return 'tag tag-danger';
-  if (['processing', 'pending', 'pending_review', 'submitted', 'pending_signature', 'pending_payment', 'due', 'picked_up', 'partially_refunded', 'request_waiting', 'request_accepted'].includes(status)) return 'tag tag-warn';
+  if (['processing', 'pending', 'pending_review', 'submitted', 'pending_signature', 'pending_payment', 'due', 'picked_up', 'partially_refunded', 'request_waiting', 'request_accepted', 'request_processing'].includes(status)) return 'tag tag-warn';
   return 'tag';
 }
 

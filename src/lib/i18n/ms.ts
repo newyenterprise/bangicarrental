@@ -594,6 +594,7 @@ export const ms = {
     status: {
       waiting: 'Menunggu jawapan pemilik',
       accepted: 'Diterima: menunggu bayaran',
+      processing: 'Bayaran sedang diproses',
       declined: 'Permintaan ditolak',
       lapsed: 'Tiada jawapan dalam masa',
       unpaid: 'Tidak dibayar dalam masa',
@@ -602,6 +603,8 @@ export const ms = {
     waitingBody: 'Pemilik perlu menjawab sebelum {time}. Tiada caj dibuat. Kami akan emel anda sebaik pemilik menjawab.',
     acceptedTitle: 'Diterima: bayar untuk mengesahkan',
     acceptedBody: 'Pemilik menerima permintaan anda. Bayar {amount} sebelum {time} untuk mengesahkan tempahan; jika tidak, tarikh akan dilepaskan.',
+    processingTitle: 'Bayaran sedang diproses',
+    processingBody: 'Bayaran anda sedang menunggu pengesahan bank. Tarikh kekal ditahan untuk anda, dan kami akan emel anda sebaik tempahan disahkan. Jangan bayar sekali lagi.',
     declinedTitle: 'Permintaan ditolak',
     declinedBody: 'Pemilik tidak dapat menerima permintaan ini. Tiada caj dibuat. Cuba tarikh lain atau kereta lain.',
     lapsedTitle: 'Tiada jawapan dalam masa',

@@ -12,7 +12,7 @@ const state = vi.hoisted(() => ({
 }));
 const audit = vi.hoisted(() => vi.fn());
 const revalidatePath = vi.hoisted(() => vi.fn());
-const deleteBill = vi.hoisted(() => vi.fn(async () => true));
+const deleteBill = vi.hoisted(() => vi.fn(async (id: string) => id.length > 0));
 vi.mock('@/lib/supabase/server', () => ({ createServiceClient: () => state.client }));
 vi.mock('@/lib/auth', () => ({ getSessionUser: async () => state.user }));
 vi.mock('@/lib/audit', () => ({ audit }));
@@ -213,6 +213,7 @@ describe('paying for an accepted request', () => {
     locale: 'ms',
     status: 'pending_payment',
     approval_status: 'accepted',
+    payment_status: 'unpaid',
     pay_by: hours(6),
     model_id: 'model-1',
     rental_total_sen: 70000,
@@ -225,8 +226,10 @@ describe('paying for an accepted request', () => {
     ends_at: '2031-01-05T02:00:00Z',
     ...over,
   });
-  /** The booking as given; `open` are the payment rows still open (oldest first), before and after the new checkout. */
-  function paying(booking: Record<string, unknown>, open: { before?: { provider: string; checkout_session_id: string }[]; after?: { provider: string; checkout_session_id: string }[] } = {}) {
+  type Row = { provider: string; checkout_session_id: string; status?: string };
+  /** The booking as given; `open` are the payment rows still open or processing (oldest first), before and after the new checkout. */
+  function paying(booking: Record<string, unknown>, open: { before?: Row[]; after?: Row[] } = {}) {
+    const withStatus = (rows: Row[] = []) => rows.map((row) => ({ status: 'open', ...row }));
     let inserted = false;
     return withClient((call) => {
       if (call.table === 'bookings' && call.op === 'select') return { data: booking };
@@ -235,7 +238,7 @@ describe('paying for an accepted request', () => {
         inserted = true;
         return {};
       }
-      if (call.table === 'payments' && call.op === 'select' && hasFilter(call, 'eq', 'status', 'open')) return { data: inserted ? (open.after ?? []) : (open.before ?? []) };
+      if (call.table === 'payments' && call.op === 'select' && hasFilter(call, 'in', 'status')) return { data: inserted ? withStatus(open.after) : withStatus(open.before) };
       if (call.table === 'payments' && call.op === 'select') return { count: 1 };
       return {};
     });
@@ -334,6 +337,33 @@ describe('paying for an accepted request', () => {
     const closed = fake.calls.find((c) => c.table === 'payments' && c.op === 'update');
     expect(closed?.payload).toEqual({ status: 'expired' });
     expect(closed && hasFilter(closed, 'eq', 'checkout_session_id', 'bill_1')).toBe(true);
+  });
+
+  it('never starts a second checkout while a delayed payment is processing', async () => {
+    // The booking already says processing (the Stripe session completed with a delayed method).
+    paying(accepted({ payment_status: 'processing' }));
+    expect(await refusal(payForAcceptedRequest(BOOKING_ID, RENTER))).toBe('PAYMENT_STARTED');
+    // The checkout row says processing before the booking does.
+    const fake = paying(accepted(), { before: [{ provider: 'stripe', checkout_session_id: 'cs_slow', status: 'processing' }] });
+    expect(await refusal(payForAcceptedRequest(BOOKING_ID, RENTER))).toBe('PAYMENT_STARTED');
+    // A payment flagged for the admin is a payment too.
+    paying(accepted({ payment_status: 'needs_attention' }));
+    expect(await refusal(payForAcceptedRequest(BOOKING_ID, RENTER))).toBe('PAYMENT_STARTED');
+    expect(state.stripeArgs).toBeNull();
+    expect(state.bills).toEqual([]);
+    expect(fake.calls.some((c) => c.table === 'payments' && c.op === 'insert')).toBe(false);
+  });
+
+  it('closes only open checkouts beside the kept one, never one being processed', async () => {
+    paying(accepted(), {
+      after: [
+        { provider: 'billplz', checkout_session_id: 'bill_other_tab' },
+        { provider: 'stripe', checkout_session_id: 'cs_slow', status: 'processing' },
+        { provider: 'billplz', checkout_session_id: 'bill_1' },
+      ],
+    });
+    await payForAcceptedRequest(BOOKING_ID, RENTER);
+    expect(deleteBill.mock.calls.map(([id]) => id)).toEqual(['bill_1']);
   });
 
   it('is refused while payments cannot be taken', async () => {

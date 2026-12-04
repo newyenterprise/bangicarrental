@@ -195,8 +195,8 @@ describe('cancelBooking', () => {
   });
 
   it('settles a booking that was never paid at once, with nothing to give back or keep', async () => {
+    // A booking the admin made by hand, confirmed and not paid yet.
     paid = false;
-    booking.status = 'pending_payment';
     const result = await cancelBooking({ bookingId: 'b1', by: 'host', reason: 'x', actor: null });
     expect(result).toEqual({
       ok: true,
@@ -231,6 +231,17 @@ describe('cancelBooking', () => {
     markResult = { data: false };
     expect(await cancelBooking({ bookingId: 'b1', by: 'host', reason: 'x', actor: null })).toEqual({ ok: false, code: 'not_cancellable' });
     expect(issueRefund).not.toHaveBeenCalled();
+  });
+
+  it('refuses anything not confirmed: an unpaid hold or request, an expired one, before the database is asked', async () => {
+    for (const status of ['pending_payment', 'expired', 'cancelled']) {
+      booking.status = status;
+      expect(await cancelBooking({ bookingId: 'b1', by: 'admin_full', reason: 'x', actor: null }), status).toEqual({ ok: false, code: 'not_cancellable' });
+      expect(await previewCancellation('b1', 'admin_full'), status).toEqual({ ok: false, code: 'not_cancellable' });
+    }
+    expect(rpcs('mark_booking_cancelled')).toHaveLength(0);
+    expect(issueRefund).not.toHaveBeenCalled();
+    expect(enqueueEmail).not.toHaveBeenCalled();
   });
 
   it('fails without settling anything when the cancellation itself is refused (a payment landed meanwhile)', async () => {

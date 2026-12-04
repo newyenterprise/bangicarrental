@@ -946,6 +946,9 @@ describe('where a request stands', () => {
     expect(requestState(req({ approval_status: 'accepted', pay_by: earlier }), now)).toBe('unpaid');
     expect(requestState(req({ approval_status: 'accepted', pay_by: later, status: 'expired' }), now)).toBe('unpaid');
     expect(requestState(req({ approval_status: 'declined', status: 'expired' }), now)).toBe('declined');
+    // A delayed payment waiting for the bank: neither a payment to make nor one not made in time, whatever the clock says.
+    expect(requestState(req({ approval_status: 'accepted', pay_by: later, payment_status: 'processing' }), now)).toBe('processing');
+    expect(requestState(req({ approval_status: 'accepted', pay_by: earlier, payment_status: 'processing' }), now)).toBe('processing');
     // Once confirmed or cancelled, or for an instant booking, it is a booking like any other.
     expect(requestState(req({ approval_status: 'accepted', status: 'confirmed', payment_status: 'paid' }), now)).toBeNull();
     expect(requestState(req({ approval_status: 'accepted', status: 'cancelled' }), now)).toBeNull();
@@ -962,6 +965,7 @@ describe('where a request stands', () => {
     const next = (over: Partial<Booking>) => computeBookingState({ booking: req(over), drivers: [], documents: [], agreement: null, now }).next;
     expect(next({})).toBe('request_waiting');
     expect(next({ approval_status: 'accepted', pay_by: later })).toBe('request_accepted');
+    expect(next({ approval_status: 'accepted', pay_by: later, payment_status: 'processing' })).toBe('request_processing');
     expect(next({ approval_status: 'declined', status: 'expired' })).toBe('request_declined');
     expect(next({ approval_status: 'lapsed', status: 'expired' })).toBe('request_lapsed');
     expect(next({ approval_status: 'accepted', pay_by: earlier, status: 'expired' })).toBe('request_unpaid');

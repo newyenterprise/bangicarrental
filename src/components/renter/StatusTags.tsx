@@ -13,10 +13,10 @@ export function StatusTags({ booking, d, ready = false }: { booking: Booking; d:
   if (request) {
     return (
       <span className="flex flex-wrap gap-1.5">
-        <span className={`tag ${request === 'waiting' || request === 'accepted' ? 'tag-warn' : ''}`} data-testid="request-status">
+        <span className={`tag ${request === 'waiting' || request === 'accepted' || request === 'processing' ? 'tag-warn' : ''}`} data-testid="request-status">
           {d.bookingRequest.status[request]}
         </span>
-        {booking.payment_status !== 'unpaid' && <span className={`tag ${paymentClass}`}>{d.statuses.payment[booking.payment_status]}</span>}
+        {booking.payment_status !== 'unpaid' && request !== 'processing' && <span className={`tag ${paymentClass}`}>{d.statuses.payment[booking.payment_status]}</span>}
       </span>
     );
   }

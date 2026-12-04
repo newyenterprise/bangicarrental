@@ -7,6 +7,7 @@ export type NextAction =
   | 'payment_attention'
   | 'request_waiting'
   | 'request_accepted'
+  | 'request_processing'
   | 'request_declined'
   | 'request_lapsed'
   | 'request_unpaid'
@@ -71,14 +72,15 @@ export function missingDocuments(driverId: string, documents: DocumentRow[]): Do
  * marked it, so no page offers an answer or a payment that can no longer be made.
  * - waiting: the host has not answered and still can;
  * - accepted: the host accepted and the renter can still pay;
+ * - processing: the host accepted and the renter's delayed payment waits for the bank (the dates stay held);
  * - declined: the host declined;
  * - lapsed: the host did not answer in time;
  * - unpaid: the host accepted but the renter did not pay in time.
  */
-export type RequestState = 'waiting' | 'accepted' | 'declined' | 'lapsed' | 'unpaid';
+export type RequestState = 'waiting' | 'accepted' | 'processing' | 'declined' | 'lapsed' | 'unpaid';
 
 export function requestState(
-  booking: Pick<Booking, 'status' | 'approval_status' | 'host_respond_by' | 'pay_by'>,
+  booking: Pick<Booking, 'status' | 'approval_status' | 'payment_status' | 'host_respond_by' | 'pay_by'>,
   now: Date = new Date(),
 ): RequestState | null {
   if (booking.approval_status === 'not_required' || booking.status === 'confirmed' || booking.status === 'cancelled') return null;
@@ -88,6 +90,7 @@ export function requestState(
     case 'pending':
       return open && before(booking.host_respond_by) ? 'waiting' : 'lapsed';
     case 'accepted':
+      if (open && booking.payment_status === 'processing') return 'processing';
       return open && before(booking.pay_by) ? 'accepted' : 'unpaid';
     case 'declined':
       return 'declined';
@@ -100,7 +103,7 @@ export function requestState(
 
 /** The key a booking's status is labelled by: its request's state while it is a request, else its status. */
 export function bookingStatusKey(
-  booking: Pick<Booking, 'status' | 'approval_status' | 'host_respond_by' | 'pay_by'>,
+  booking: Pick<Booking, 'status' | 'approval_status' | 'payment_status' | 'host_respond_by' | 'pay_by'>,
   now: Date = new Date(),
 ): string {
   const request = requestState(booking, now);

@@ -592,6 +592,7 @@ export const en: Dict = {
     status: {
       waiting: 'Waiting for the owner',
       accepted: 'Accepted: awaiting payment',
+      processing: 'Payment processing',
       declined: 'Request declined',
       lapsed: 'No answer in time',
       unpaid: 'Not paid in time',
@@ -600,6 +601,8 @@ export const en: Dict = {
     waitingBody: 'The owner must answer by {time}. Nothing has been charged. We’ll email you as soon as they answer.',
     acceptedTitle: 'Accepted: pay to confirm',
     acceptedBody: 'The owner accepted your request. Pay {amount} by {time} to confirm the booking; otherwise the dates are released.',
+    processingTitle: 'Payment processing',
+    processingBody: 'Your payment is waiting for the bank to confirm it. The dates stay held for you, and we’ll email you as soon as the booking is confirmed. Don’t pay again.',
     declinedTitle: 'Request declined',
     declinedBody: 'The owner could not take this request. Nothing was charged. Try other dates or another car.',
     lapsedTitle: 'No answer in time',

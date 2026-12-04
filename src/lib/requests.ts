@@ -133,6 +133,7 @@ type PayableBooking = Pick<
   | 'locale'
   | 'status'
   | 'approval_status'
+  | 'payment_status'
   | 'pay_by'
   | 'model_id'
   | 'rental_total_sen'
@@ -145,9 +146,12 @@ type PayableBooking = Pick<
   | 'ends_at'
 >;
 const PAYABLE_COLUMNS =
-  'id, reference, renter_id, customer_email, customer_name, locale, status, approval_status, pay_by, model_id, rental_total_sen, service_fee_sen, deposit_sen, deposit_online, total_sen, days, starts_at, ends_at';
+  'id, reference, renter_id, customer_email, customer_name, locale, status, approval_status, payment_status, pay_by, model_id, rental_total_sen, service_fee_sen, deposit_sen, deposit_online, total_sen, days, starts_at, ends_at';
 
-/** The renter's own accepted request, still held, with enough of its payment window left to start a payment. */
+/**
+ * The renter's own accepted request, still held and not paid in any way (a payment processing or flagged is a payment
+ * started: the status page shows where it stands), with enough of its payment window left to start a payment.
+ */
 async function payableBooking(bookingId: string, user: SessionUser): Promise<PayableBooking & { pay_by: string }> {
   if (!UUID.test(bookingId)) throw new PayRefused('NOT_FOUND');
   const { data, error } = await createServiceClient().from('bookings').select(PAYABLE_COLUMNS).eq('id', bookingId).maybeSingle();
@@ -155,20 +159,22 @@ async function payableBooking(bookingId: string, user: SessionUser): Promise<Pay
   const booking = data as PayableBooking | null;
   if (!booking || booking.renter_id !== user.id) throw new PayRefused('NOT_FOUND');
   if (booking.status !== 'pending_payment' || booking.approval_status !== 'accepted' || !booking.pay_by) throw new PayRefused('NOT_PAYABLE');
+  if (booking.payment_status !== 'unpaid') throw new PayRefused('PAYMENT_STARTED');
   if (new Date(booking.pay_by).getTime() - Date.now() < MIN_TIME_TO_PAY_MS) throw new PayRefused('PAY_WINDOW_CLOSED');
   return booking as PayableBooking & { pay_by: string };
 }
 
-/** Checkouts of the booking that may still be paid, oldest first. */
-async function openCheckouts(bookingId: string): Promise<PaymentRef[]> {
-  const { data } = await createServiceClient()
+/** Checkouts of the booking that may still be paid or are being paid (a delayed payment processing), oldest first. */
+async function liveCheckouts(bookingId: string): Promise<(PaymentRef & { status: string })[]> {
+  const { data, error } = await createServiceClient()
     .from('payments')
-    .select('provider, checkout_session_id')
+    .select('provider, checkout_session_id, status')
     .eq('booking_id', bookingId)
-    .eq('status', 'open')
+    .in('status', ['open', 'processing'])
     .not('checkout_session_id', 'is', null)
     .order('created_at', { ascending: true });
-  return ((data ?? []) as PaymentRef[]).filter((p) => !!p.checkout_session_id);
+  if (error) throw new PayRefused('PAYMENT_UNAVAILABLE');
+  return ((data ?? []) as (PaymentRef & { status: string })[]).filter((p) => !!p.checkout_session_id);
 }
 
 /**
@@ -184,7 +190,10 @@ async function openCheckouts(bookingId: string): Promise<PaymentRef[]> {
 export async function payForAcceptedRequest(bookingId: string, user: SessionUser): Promise<string> {
   let booking = await payableBooking(bookingId, user);
 
-  const [existing] = await openCheckouts(booking.id);
+  const live = await liveCheckouts(booking.id);
+  // A delayed payment waiting for the bank is a payment started: never a second checkout beside it.
+  if (live.some((checkout) => checkout.status === 'processing')) throw new PayRefused('PAYMENT_STARTED');
+  const [existing] = live;
   if (existing) {
     const url = await resumeUrl(existing);
     if (url) return url;
@@ -243,7 +252,7 @@ export async function payForAcceptedRequest(bookingId: string, user: SessionUser
   if (!checkoutUrl || !usedProvider) throw new PayRefused(tooLittleTime ? 'PAY_WINDOW_CLOSED' : 'PAYMENT_UNAVAILABLE');
 
   // Two "Pay now" at the same moment (two tabs) could each have started one: the first stays, any other is closed.
-  const open = await openCheckouts(booking.id);
+  const open = (await liveCheckouts(booking.id)).filter((checkout) => checkout.status === 'open');
   if (open.length > 1) {
     for (const extra of open.slice(1)) {
       await closeCheckout(extra);

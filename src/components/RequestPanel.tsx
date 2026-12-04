@@ -21,7 +21,7 @@ export function RequestPanel({
   locale,
   testId,
 }: {
-  booking: Pick<Booking, 'id' | 'status' | 'approval_status' | 'host_respond_by' | 'pay_by'>;
+  booking: Pick<Booking, 'id' | 'status' | 'approval_status' | 'payment_status' | 'host_respond_by' | 'pay_by'>;
   action: (prev: FormState, form: FormData) => Promise<FormState>;
   L: L;
   locale: Locale;

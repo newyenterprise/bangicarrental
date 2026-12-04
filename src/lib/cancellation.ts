@@ -56,8 +56,12 @@ type CancelRow = Pick<
   | 'locale'
 >;
 
-/** As cancel_booking decides: not cancelled or expired already, and not picked up. */
-const cancellable = (b: Pick<Booking, 'status' | 'rental_status'>) => b.status !== 'cancelled' && b.status !== 'expired' && b.rental_status === 'not_started';
+/**
+ * Only a confirmed booking not picked up yet. mark_booking_cancelled also takes a booking still pending payment, but
+ * that is a hold or a request (which ends by its own rules: a decline, a lapse, or the hold expiry), never a cancellation.
+ * The one guard for every caller: previewCancellation, and so cancelBooking.
+ */
+const cancellable = (b: Pick<Booking, 'status' | 'rental_status'>) => b.status === 'confirmed' && b.rental_status === 'not_started';
 
 /**
  * What goes back of each part of the payment: what the outcome gives back of it, less what was already refunded of it
@@ -90,7 +94,7 @@ export type CancellationPreview = {
  * What cancelling this booking now, by this party, would cost each side: the same inputs cancelBooking uses, so the
  * renter's page, the admin's page and the cancellation itself cannot differ. Each refund line is the outcome's amount
  * less what was already refunded of that part, capped by what is still refundable. A booking never paid costs nothing.
- * Reads only; not_cancellable when the booking is cancelled, expired or picked up.
+ * Reads only; not_cancellable unless the booking is confirmed and not picked up.
  */
 export async function previewCancellation(bookingId: string, by: CancelBy, now: Date = new Date()): Promise<CancellationPreview | { ok: false; code: 'not_cancellable' | 'failed' }> {
   const db = createServiceClient();

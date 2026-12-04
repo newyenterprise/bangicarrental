@@ -38,21 +38,38 @@ export const STRIPE_MIN_SESSION_SECONDS = 30 * 60 + 10;
 export const STRIPE_MAX_SESSION_SECONDS = 24 * 3600 - 60;
 
 /**
- * A payment session that can no longer be paid (expired, or a bill deleted) releases the booking's hold. An accepted
- * request is the exception: its session may end before its payment window does (it ends a few minutes before, and a
- * Stripe session lasts 24 hours at most), and the renter may start another. Its dates stay held until the window closes,
- * when the hold expiry releases them; the ended session is marked so it is not offered again.
+ * A payment session that can no longer be paid (expired, a bill deleted, or a delayed payment that failed) releases the
+ * booking's hold. An accepted request is the exception: its session may end before its payment window does (it ends a
+ * few minutes before, a Stripe session lasts 24 hours at most, and a delayed payment can fail), and the renter may start
+ * another. Its dates stay held until the window closes, when the hold expiry releases them; the ended session is marked
+ * (expired or failed) so it is not offered again, and after a failed payment the booking is unpaid again, so "Pay now"
+ * can start a new checkout. Returns whether the hold was released. A booking that cannot be read is never released.
  */
-async function releaseAfterClosedCheckout(bookingId: string, checkoutSessionId: string): Promise<void> {
+async function releaseAfterClosedCheckout(bookingId: string, checkoutSessionId: string, paymentStatus: 'expired' | 'failed' = 'expired'): Promise<boolean> {
   const db = createServiceClient();
-  const { data: booking } = await db.from('bookings').select('approval_status').eq('id', bookingId).maybeSingle();
+  const { data: booking, error } = await db.from('bookings').select('approval_status').eq('id', bookingId).maybeSingle();
+  if (error) throw new Error('booking not read');
   if (booking?.approval_status !== 'accepted') {
-    await db.rpc('release_booking_hold', { p_booking_id: bookingId, p_payment_status: 'expired' });
-    return;
+    const { data } = await db.rpc('release_booking_hold', { p_booking_id: bookingId, p_payment_status: paymentStatus });
+    return data === true;
   }
-  const { data: released } = await db.rpc('release_hold_if_due', { p_booking_id: bookingId, p_payment_status: 'expired' });
-  if (released !== true) await db.from('payments').update({ status: 'expired' }).eq('checkout_session_id', checkoutSessionId).eq('status', 'open');
+  const { data: released, error: releaseError } = await db.rpc('release_hold_if_due', { p_booking_id: bookingId, p_payment_status: paymentStatus });
+  if (releaseError) throw new Error('release_hold_if_due failed');
+  if (released === true) return true;
+  await db.from('payments').update({ status: paymentStatus }).eq('checkout_session_id', checkoutSessionId).in('status', ['open', 'processing']);
+  if (paymentStatus === 'failed') {
+    await db
+      .from('bookings')
+      .update({ payment_status: 'unpaid', updated_at: new Date().toISOString() })
+      .eq('id', bookingId)
+      .eq('status', 'pending_payment')
+      .eq('payment_status', 'processing');
+  }
+  return false;
 }
+
+/** Whether a sync that finds a checkout ended also releases the hold (the hold expiry releases it itself, once every checkout is closed). */
+type SyncOptions = { release?: boolean };
 
 /**
  * Creates the hosted Stripe Checkout session for a booking that already
@@ -180,7 +197,7 @@ export async function createCheckout(provider: PaymentProvider, input: CheckoutI
 export type PaymentRef = { provider: string; checkout_session_id: string };
 
 /** Applies the state of a Billplz bill (from a verified callback or fetched with our API key). */
-export async function applyBillplzBill(bill: BillplzBill): Promise<CheckoutOutcome> {
+export async function applyBillplzBill(bill: BillplzBill, options: SyncOptions = {}): Promise<CheckoutOutcome> {
   const db = createServiceClient();
   const { data: payment } = await db.from('payments').select('booking_id').eq('provider', 'billplz').eq('checkout_session_id', bill.id).maybeSingle();
   if (!payment) return 'not_found';
@@ -200,19 +217,19 @@ export async function applyBillplzBill(bill: BillplzBill): Promise<CheckoutOutco
     return data === 'not_found' ? 'not_found' : 'paid';
   }
   if (bill.state === 'deleted') {
-    await releaseAfterClosedCheckout(payment.booking_id, bill.id);
+    if (options.release !== false) await releaseAfterClosedCheckout(payment.booking_id, bill.id);
     return 'expired';
   }
   return 'open';
 }
 
 /** Authenticated reconciliation for either provider: reads the live state and applies it. */
-export async function syncPayment(ref: PaymentRef): Promise<CheckoutOutcome> {
+export async function syncPayment(ref: PaymentRef, options: SyncOptions = {}): Promise<CheckoutOutcome> {
   if (ref.provider === 'billplz') {
     const bill = await getBill(ref.checkout_session_id);
-    return bill ? applyBillplzBill(bill) : 'not_found';
+    return bill ? applyBillplzBill(bill, options) : 'not_found';
   }
-  return syncCheckoutSession(ref.checkout_session_id);
+  return syncCheckoutSession(ref.checkout_session_id, options);
 }
 
 /** Closes an unpaid checkout so it can no longer be paid. Errors are left to the re-check that follows. */
@@ -245,7 +262,7 @@ export async function resumeUrl(ref: PaymentRef): Promise<string | null> {
  * events that call it, are the only ways a booking becomes paid. Reading the
  * live state each time also makes duplicate and out-of-order events harmless.
  */
-export async function syncCheckoutSession(sessionId: string): Promise<CheckoutOutcome> {
+export async function syncCheckoutSession(sessionId: string, options: SyncOptions = {}): Promise<CheckoutOutcome> {
   const db = createServiceClient();
   const session = await getStripe().checkout.sessions.retrieve(sessionId, { expand: ['payment_intent.latest_charge'] });
   const bookingId = session.client_reference_id ?? session.metadata?.booking_id;
@@ -270,6 +287,9 @@ export async function syncCheckoutSession(sessionId: string): Promise<CheckoutOu
   }
 
   if (session.status === 'complete') {
+    // A delayed payment that failed leaves its session complete and unpaid: the checkout has ended, it is not processing.
+    const { data: row } = await db.from('payments').select('status').eq('checkout_session_id', session.id).maybeSingle();
+    if (row?.status === 'failed') return 'expired';
     // Paid with a delayed method: the bank has not confirmed yet. Keep the hold.
     await db.from('payments').update({ status: 'processing' }).eq('checkout_session_id', session.id).eq('status', 'open');
     await db.from('bookings').update({ payment_status: 'processing' }).eq('id', bookingId).eq('status', 'pending_payment').eq('payment_status', 'unpaid');
@@ -277,16 +297,21 @@ export async function syncCheckoutSession(sessionId: string): Promise<CheckoutOu
   }
 
   if (session.status === 'expired') {
-    await releaseAfterClosedCheckout(bookingId, session.id);
+    if (options.release !== false) await releaseAfterClosedCheckout(bookingId, session.id);
     return 'expired';
   }
   return 'open';
 }
 
 /**
- * Releases holds whose time is up, but only after the payment session has
- * been closed and checked. Runs from the scheduler and before each new hold,
- * so it keeps working across restarts and deployments.
+ * Releases holds whose time is up, but only after every payment session of the booking has been closed and checked.
+ * Runs from the scheduler and before each new hold, so it keeps working across restarts and deployments.
+ *
+ * Every checkout that may still be paid (open, processing, or paid but not applied) is checked; every one still open is
+ * closed at its provider and checked again. The hold is released only when all of them have ended: one that is paid
+ * confirms the booking, one that is processing keeps the hold until the bank answers (a delayed payment), and one that
+ * could not be closed keeps the hold until a later run. A booking whose checkouts all ended earlier has its latest one
+ * checked, as before.
  */
 export async function reconcileExpiredHolds(): Promise<{ checked: number; released: number; paid: number; processing: number }> {
   const db = createServiceClient();
@@ -302,35 +327,42 @@ export async function reconcileExpiredHolds(): Promise<{ checked: number; releas
     if (!hold.booking_id) continue;
     result.checked += 1;
     try {
-      const { data: payment } = await db
+      const { data: rows, error } = await db
         .from('payments')
-        .select('provider, checkout_session_id')
+        .select('provider, checkout_session_id, status')
         .eq('booking_id', hold.booking_id)
         .not('checkout_session_id', 'is', null)
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
+        .order('created_at', { ascending: false });
+      if (error) throw new Error('payments not read');
+      const checkouts = ((rows ?? []) as (PaymentRef & { status: string })[]).filter((row) => !!row.checkout_session_id);
 
-      if (!payment?.checkout_session_id) {
+      if (checkouts.length === 0) {
         // Checkout was never created (for example the visitor left first, or a request was never answered).
         // Released only if the hold is still due under the booking's lock: a host who accepted the request
         // since it was listed above has extended the hold, and that stands.
-        const { data: released, error } = await db.rpc('release_hold_if_due', { p_booking_id: hold.booking_id, p_payment_status: 'expired' });
-        if (error) throw new Error('release_hold_if_due failed');
+        const { data: released, error: releaseError } = await db.rpc('release_hold_if_due', { p_booking_id: hold.booking_id, p_payment_status: 'expired' });
+        if (releaseError) throw new Error('release_hold_if_due failed');
         if (released === true) result.released += 1;
         continue;
       }
 
-      const ref = { provider: payment.provider, checkout_session_id: payment.checkout_session_id };
-      let outcome = await syncPayment(ref);
-      if (outcome === 'open') {
-        // Close the checkout first so it can no longer be paid, then check it once more.
+      const live = checkouts.filter((row) => ['open', 'processing', 'succeeded'].includes(row.status));
+      const refs: PaymentRef[] = (live.length > 0 ? live : checkouts.slice(0, 1)).map((row) => ({ provider: row.provider, checkout_session_id: row.checkout_session_id }));
+      const outcomes: CheckoutOutcome[] = [];
+      for (const ref of refs) outcomes.push(await syncPayment(ref, { release: false }));
+      // Close every checkout still open first so none can be paid, then check each once more.
+      for (const [i, ref] of refs.entries()) {
+        if (outcomes[i] !== 'open') continue;
         await closeCheckout(ref);
-        outcome = await syncPayment(ref);
+        outcomes[i] = await syncPayment(ref, { release: false });
       }
-      if (outcome === 'expired') result.released += 1;
-      else if (outcome === 'paid') result.paid += 1;
-      else if (outcome === 'processing') result.processing += 1;
+
+      if (outcomes.includes('paid')) result.paid += 1;
+      else if (outcomes.includes('processing')) result.processing += 1;
+      else if (outcomes.includes('open')) console.error('[reconcile] a checkout could not be closed; the hold is kept', hold.booking_id);
+      else if (outcomes.every((outcome) => outcome === 'expired')) {
+        if (await releaseAfterClosedCheckout(hold.booking_id, refs[0].checkout_session_id)) result.released += 1;
+      }
     } catch (err) {
       console.error('[reconcile] hold check failed', hold.booking_id, err instanceof Error ? err.message : 'error');
     }
@@ -360,7 +392,8 @@ export async function handleStripeEvent(event: Stripe.Event): Promise<string> {
       const session = event.data.object;
       bookingId = session.client_reference_id ?? session.metadata?.booking_id ?? null;
       if (bookingId) {
-        await db.rpc('release_booking_hold', { p_booking_id: bookingId, p_payment_status: 'failed' });
+        // As any ended checkout: an accepted request keeps its dates until its payment window closes, and may be paid again.
+        await releaseAfterClosedCheckout(bookingId, session.id, 'failed');
         outcome = 'failed';
       }
       break;

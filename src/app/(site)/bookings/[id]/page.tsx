@@ -40,6 +40,7 @@ function nextCopy(d: Dict, next: NextAction): { title: string; body: string; cta
     case 'payment_attention': return { title: n.paymentAttentionTitle, body: n.paymentAttentionBody, tone: 'alert' };
     case 'request_waiting': return { title: d.bookingRequest.waitingTitle, body: d.bookingRequest.waitingBody, tone: 'wait' };
     case 'request_accepted': return { title: d.bookingRequest.acceptedTitle, body: d.bookingRequest.acceptedBody, tone: 'action' };
+    case 'request_processing': return { title: d.bookingRequest.processingTitle, body: d.bookingRequest.processingBody, tone: 'wait' };
     case 'request_declined': return { title: d.bookingRequest.declinedTitle, body: d.bookingRequest.declinedBody, tone: 'wait' };
     case 'request_lapsed': return { title: d.bookingRequest.lapsedTitle, body: d.bookingRequest.lapsedBody, tone: 'wait' };
     case 'request_unpaid': return { title: d.bookingRequest.unpaidTitle, body: d.bookingRequest.unpaidBody, tone: 'wait' };
@@ -194,7 +195,7 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
               })}
             </p>
           )}
-          {state.next === 'request_accepted' && <PayRequest bookingId={id} amount={formatRM(booking.total_sen)} />}
+          {state.next === 'request_accepted' && booking.payment_status === 'unpaid' && <PayRequest bookingId={id} amount={formatRM(booking.total_sen)} />}
           {requestEnded && (
             <Link href="/#fleet" className="btn btn-secondary mt-4 w-full sm:w-auto">{d.bookingRequest.findCar}</Link>
           )}
