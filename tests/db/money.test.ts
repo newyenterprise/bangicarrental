@@ -979,7 +979,7 @@ describe('the host ledger', () => {
     expect((await one('select public.record_missed_host_earnings(20) as n')).n).toBe(0);
   });
 
-  it('catches up on the other bookings when one of them fails, and that one again on the next run', async () => {
+  it('catches up on the other bookings when one of them fails, leaves a trace of it once a day, and tries it again', async () => {
     // Earlier bookings are caught up first, so the counts below are this test's own.
     await db.query('select public.record_missed_host_earnings(1000)');
     const failing = await returned(64);
@@ -993,12 +993,23 @@ describe('the host ledger', () => {
       end $$;
       create trigger test_refuse_earning before insert on public.host_ledger for each row execute function public.test_refuse_earning();
     `);
+    const traces = async () =>
+      (await db.query<{ actor_role: string; entity_id: string; metadata: unknown }>(
+        "select actor_role, entity_id, metadata from audit_log where action = 'host_earning.catch_up_failed' and booking_id = $1",
+        [failing],
+      )).rows;
     try {
-      // The failing booking comes first (oldest change) and is skipped; the other is recorded.
+      // The failing booking comes first (oldest change) and is skipped, leaving a trace; the other is not held up.
       await db.query("update bookings set updated_at = now() - interval '1 day' where id = $1", [failing]);
-      expect((await one('select public.record_missed_host_earnings(20) as n')).n).toBe(1);
+      expect((await one('select public.record_missed_host_earnings(1) as n')).n).toBe(0);
+      expect(await traces()).toEqual([{ actor_role: 'system', entity_id: failing, metadata: { sqlstate: 'P0001' } }]);
+      // Having failed today, it now comes last: a batch of one takes the other booking instead.
+      expect((await one('select public.record_missed_host_earnings(1) as n')).n).toBe(1);
       expect((await one('select count(*)::int as n from host_ledger where booking_id = $1', [fine])).n).toBe(1);
       expect((await one('select count(*)::int as n from host_ledger where booking_id = $1', [failing])).n).toBe(0);
+      // Failing again the same day leaves no second trace.
+      expect((await one('select public.record_missed_host_earnings(20) as n')).n).toBe(0);
+      expect(await traces()).toHaveLength(1);
     } finally {
       await db.exec('drop trigger test_refuse_earning on public.host_ledger; drop function public.test_refuse_earning();');
     }
