@@ -10,7 +10,7 @@ vi.mock('@/lib/cancellation', () => ({ cancelBooking }));
 vi.mock('@/lib/email/outbox', () => ({ enqueueEmail }));
 vi.mock('@/lib/settings', () => ({ getSettings: async () => ({ verification_deadline_hours: 24 }) }));
 
-const { canMarkNoShow, cancelForExpiredPapers, enforceVerificationDeadlines, noShowFrom, renterOwes, verificationDeadline } = await import('@/lib/deadlines');
+const { canMarkNoShow, cancelForExpiredPapers, deadlineAppliesToRenter, enforceVerificationDeadlines, noShowFrom, renterOwes, verificationDeadline } = await import('@/lib/deadlines');
 
 const startsAt = new Date('2031-03-10T02:00:00Z');
 const minutesAfter = (m: number) => new Date(startsAt.getTime() + m * 60_000);
@@ -72,6 +72,24 @@ describe('verificationDeadline', () => {
   });
 });
 
+describe('deadlineAppliesToRenter', () => {
+  it('is true when the renter owes something and the payment is in order', () => {
+    expect(deadlineAppliesToRenter({ next: 'details' }, [{ status: 'draft' }])).toBe(true);
+    expect(deadlineAppliesToRenter({ next: 'sign' }, [{ status: 'approved' }])).toBe(true);
+    expect(deadlineAppliesToRenter({ next: 'correct' }, [{ status: 'correction_requested' }])).toBe(true);
+  });
+
+  it('is false when the payment needs attention, even with a draft driver', () => {
+    expect(renterOwes({ next: 'payment_attention' }, [{ status: 'draft' }])).toBe(true);
+    expect(deadlineAppliesToRenter({ next: 'payment_attention' }, [{ status: 'draft' }])).toBe(false);
+  });
+
+  it('is false when nothing is the renter’s to do', () => {
+    expect(deadlineAppliesToRenter({ next: 'review' }, [{ status: 'submitted' }])).toBe(false);
+    expect(deadlineAppliesToRenter({ next: 'ready' }, [{ status: 'approved' }])).toBe(false);
+  });
+});
+
 describe('renterOwes', () => {
   const at = (next: BookingState['next']) => ({ next });
 
@@ -106,16 +124,23 @@ const driverRow = (over: Record<string, unknown> = {}) => ({
 
 /** A confirmed, paid booking whose pickup is `pickupInHours` from now, paid a week before. */
 const bookingRow = (id: string, pickupInHours: number) => ({
-  id, status: 'confirmed', payment_status: 'paid', rental_status: 'not_started',
+  id, status: 'confirmed', payment_status: 'paid', rental_status: 'not_started', source: 'online',
   starts_at: hoursFromNow(pickupInHours), ends_at: hoursFromNow(pickupInHours + 48), paid_at: hoursFromNow(-24 * 7), created_at: hoursFromNow(-24 * 7),
   customer_email: `${id}@example.test`, locale: 'en',
 });
 
 type World = { bookings: ReturnType<typeof bookingRow>[]; drivers: Record<string, ReturnType<typeof driverRow>>; signed?: string[]; pending?: string[]; queued?: string[] };
 
-function deadlineWorld(world: World) {
+/**
+ * With `filtered` the fake answers the bookings query as the database would for the equals and in filters, so a test can see
+ * which bookings the function asks for; without it every booking comes back, to test what the function does with one.
+ */
+function deadlineWorld(world: World, filtered = false) {
   const fake = fakeSupabase((call) => {
-    if (call.table === 'bookings') return { data: world.bookings };
+    if (call.table === 'bookings') {
+      const wanted = world.bookings.filter((b) => !filtered || call.filters.every(([kind, column, value]) => (kind === 'eq' ? (b as Record<string, unknown>)[column] === value : kind === 'in' ? (value as unknown[]).includes((b as Record<string, unknown>)[column]) : true)));
+      return { data: wanted };
+    }
     if (call.table === 'booking_drivers') {
       return { data: world.bookings.filter((b) => world.drivers[b.id]).map((b, i) => ({ booking_id: b.id, is_primary: true, created_at: `2031-01-01T00:00:0${i}Z`, drivers: world.drivers[b.id] })) };
     }
@@ -179,6 +204,45 @@ describe('enforceVerificationDeadlines', () => {
     expect(hasFilter(read, 'order', 'starts_at', 'asc')).toBe(true);
   });
 
+  it('asks only for bookings paid online: made online, and paid or partly refunded, before the limit of 50', async () => {
+    const fake = deadlineWorld(world());
+    await enforceVerificationDeadlines(NOW);
+    const read = fake.calls.find((c) => c.table === 'bookings')!;
+    expect(hasFilter(read, 'eq', 'source', 'online')).toBe(true);
+    expect(read.filters.some(([kind, column, value]) => kind === 'in' && column === 'payment_status' && JSON.stringify(value) === '["paid","partially_refunded"]')).toBe(true);
+  });
+
+  it('leaves a booking the admin made by hand, and one that was not paid, alone, even with a draft driver past the deadline', async () => {
+    const draft = (id: string) => driverRow({ id: 'd-' + id, status: 'draft', licence_number: '' });
+    const bookings = [
+      { ...bookingRow('manual', 24), source: 'manual', payment_status: 'unpaid' },
+      { ...bookingRow('manual-paid', 24), source: 'manual' },
+      { ...bookingRow('unpaid', 24), payment_status: 'unpaid' },
+      { ...bookingRow('refunded', 24), payment_status: 'refunded' },
+    ];
+    deadlineWorld({ bookings, drivers: Object.fromEntries(bookings.map((b) => [b.id, draft(b.id)])) }, true);
+    expect(await enforceVerificationDeadlines(NOW)).toEqual({ cancelled: 0, alerted: 0, reminded: 0 });
+    expect(cancelBooking).not.toHaveBeenCalled();
+    expect(enqueueEmail).not.toHaveBeenCalled();
+  });
+
+  it('still acts on an online booking that was partly refunded', async () => {
+    deadlineWorld({ bookings: [{ ...bookingRow('partly', 24), payment_status: 'partially_refunded' }], drivers: { partly: driverRow({ id: 'd-partly', status: 'draft', licence_number: '' }) } }, true);
+    expect((await enforceVerificationDeadlines(NOW)).cancelled).toBe(1);
+  });
+
+  it('flags a booking with a payment problem to the admin at the deadline, never cancels or reminds it, even with a draft driver', async () => {
+    const problem = (id: string, pickupInHours: number) => ({ ...bookingRow(id, pickupInHours), payment_status: 'needs_attention' });
+    deadlineWorld({
+      bookings: [problem('past', 24), problem('soon', 34)],
+      drivers: { past: driverRow({ id: 'd-past', status: 'draft', licence_number: '' }), soon: driverRow({ id: 'd-soon', status: 'draft', licence_number: '' }) },
+    });
+    expect(await enforceVerificationDeadlines(NOW)).toEqual({ cancelled: 0, alerted: 1, reminded: 0 });
+    expect(cancelBooking).not.toHaveBeenCalled();
+    expect(enqueueEmail).toHaveBeenCalledTimes(1);
+    expect(enqueueEmail).toHaveBeenCalledWith(expect.objectContaining({ dedupeKey: 'admin_verification_overdue:past', to: 'admin', template: 'admin_verification_overdue' }));
+  });
+
   it('queues the alert and the reminder once: a booking already alerted or reminded gets nothing more', async () => {
     deadlineWorld({ ...world(), queued: ['admin_verification_overdue:waiting', 'verification_reminder:remind'] });
     const result = await enforceVerificationDeadlines(NOW);
@@ -186,14 +250,22 @@ describe('enforceVerificationDeadlines', () => {
     expect(enqueueEmail).not.toHaveBeenCalled();
   });
 
-  it('sends no reminder once the deadline has passed, and none to a renter who owes nothing', async () => {
-    // 'waiting' is past its deadline and 'remind' is only reminded while time is left: with the clock a day later the first is flagged, the second cancelled.
+  it('sends no reminder once the deadline has passed: the booking that was to be reminded is cancelled instead', async () => {
+    // With the clock 11 hours later 'remind' is past its deadline: it is cancelled, not reminded, and nothing else is.
     deadlineWorld(world());
     const later = new Date(NOW.getTime() + 11 * 3_600_000);
     const result = await enforceVerificationDeadlines(later);
     expect(result.reminded).toBe(0);
     expect(cancelBooking).toHaveBeenCalledWith(expect.objectContaining({ bookingId: 'remind', by: 'deadline' }));
     expect(enqueueEmail.mock.calls.every(([e]) => e.template !== 'verification_reminder')).toBe(true);
+  });
+
+  it('does not remind a renter who owes nothing, even within a day of the deadline', async () => {
+    // The driver was submitted and waits for the admin's review; the deadline is 10 hours away.
+    deadlineWorld({ bookings: [bookingRow('quiet', 34)], drivers: { quiet: driverRow({ id: 'd-quiet', status: 'submitted' }) } });
+    expect(await enforceVerificationDeadlines(NOW)).toEqual({ cancelled: 0, alerted: 0, reminded: 0 });
+    expect(enqueueEmail).not.toHaveBeenCalled();
+    expect(cancelBooking).not.toHaveBeenCalled();
   });
 
   it('gives a booking paid late 3 hours from the payment before cancelling it', async () => {

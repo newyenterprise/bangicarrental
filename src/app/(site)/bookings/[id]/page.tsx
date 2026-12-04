@@ -8,7 +8,7 @@ import { requireUser } from '@/lib/auth';
 import { computeBookingState, licenceCovers, type NextAction } from '@/lib/booking-state';
 import { previewCancellation } from '@/lib/cancellation';
 import { describePolicy } from '@/lib/cancellation-rules';
-import { renterOwes, verificationDeadline } from '@/lib/deadline-rules';
+import { deadlineAppliesToRenter, verificationDeadline } from '@/lib/deadline-rules';
 import { depositLeft } from '@/lib/deposit';
 import { MAX_BOOKING_DRIVERS, listAccountDrivers, listBookingDrivers } from '@/lib/drivers';
 import { fmt } from '@/lib/i18n/config';
@@ -102,7 +102,7 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
   const open = booking.status === 'confirmed' && booking.rental_status === 'not_started';
   // The deadline the scheduled task enforces, and shown only while the renter still owes something (driver details, a correction or a signature).
   const deadline = verificationDeadline(new Date(booking.starts_at), new Date(booking.paid_at ?? booking.created_at), settings.verification_deadline_hours);
-  const showDeadline = open && renterOwes(state, drivers);
+  const showDeadline = open && deadlineAppliesToRenter(state, drivers);
   // What cancelling now would give back, as cancelBooking works it out; only while the booking can still be cancelled.
   const cancelPreview = open ? await previewCancellation(id, 'renter') : null;
   const paid = booking.payment_status === 'paid' || booking.payment_status === 'partially_refunded' || booking.payment_status === 'refunded';

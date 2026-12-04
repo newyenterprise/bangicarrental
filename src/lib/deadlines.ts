@@ -1,7 +1,7 @@
 import 'server-only';
 import { computeBookingState } from './booking-state';
 import { cancelBooking } from './cancellation';
-import { renterOwes, verificationDeadline } from './deadline-rules';
+import { deadlineAppliesToRenter, verificationDeadline } from './deadline-rules';
 import { listDriversForBookings } from './drivers';
 import { enqueueEmail } from './email/outbox';
 import { expiredPapers } from './handover-rules';
@@ -22,7 +22,7 @@ const DEADLINE_REASON = 'Pengesahan tidak dilengkapkan sebelum tarikh akhir / Ve
 const EXPIRED_PAPERS_REASON = 'Cukai jalan atau insurans kereta telah tamat / The car’s road tax or insurance has expired';
 
 // The rules that need no database live in deadline-rules.ts (the email templates use them too); they are exported from here as well.
-export { canMarkNoShow, noShowFrom, renterOwes, verificationDeadline } from './deadline-rules';
+export { canMarkNoShow, deadlineAppliesToRenter, noShowFrom, renterOwes, verificationDeadline } from './deadline-rules';
 
 type Candidate = Pick<Booking, 'id' | 'status' | 'payment_status' | 'rental_status' | 'starts_at' | 'ends_at' | 'paid_at' | 'created_at' | 'customer_email' | 'locale'>;
 const CANDIDATE_COLUMNS = 'id, status, payment_status, rental_status, starts_at, ends_at, paid_at, created_at, customer_email, locale';
@@ -32,10 +32,11 @@ const failure = (step: string, bookingId: string, err: unknown) =>
   console.error(`[deadlines] ${step} failed`, bookingId, err instanceof Error ? err.message : 'error');
 
 /**
- * Enforces the verification deadline on bookings that are paid but not ready for pickup. Past the deadline, a booking
+ * Enforces the verification deadline on bookings paid online (not made by hand, not unpaid) that are not ready for pickup. Past the deadline, a booking
  * the renter still owes something on is cancelled (cancelBooking, as 'deadline': the renter's late cancellation under
  * the car's rule), and one waiting on the admin is flagged to the admin once instead. Within a day of the deadline, a
- * renter who owes something is reminded once. Up to 50 bookings per run, oldest pickup first, each on its own: one
+ * renter who owes something is reminded once. A booking with a payment problem is never cancelled or reminded; at the
+ * deadline the admin is flagged instead. Up to 50 bookings per run, oldest pickup first, each on its own: one
  * that fails is logged and the rest go on. Run before settlePendingCancellations so a cancellation made here is settled
  * in the same run. Returns how many were cancelled, alerted and reminded this run.
  */
@@ -50,6 +51,9 @@ export async function enforceVerificationDeadlines(now: Date = new Date()): Prom
     .select(CANDIDATE_COLUMNS)
     .eq('status', 'confirmed')
     .eq('rental_status', 'not_started')
+    // Only what the renter paid online: a booking the admin made by hand, or one not paid, is the admin's to handle.
+    .eq('source', 'online')
+    .in('payment_status', ['paid', 'partially_refunded'])
     .lte('starts_at', new Date(now.getTime() + (hours + REMINDER_HOURS) * HOUR_MS).toISOString())
     .order('starts_at', { ascending: true })
     .limit(BATCH);
@@ -80,7 +84,8 @@ export async function enforceVerificationDeadlines(now: Date = new Date()): Prom
       });
       if (state.readyForPickup) continue;
       const deadline = verificationDeadline(new Date(booking.starts_at), new Date(booking.paid_at ?? booking.created_at), hours);
-      const owes = renterOwes(state, drivers);
+      // A payment problem is the admin's, not the renter's: that booking is never cancelled or reminded, only flagged to the admin.
+      const owes = deadlineAppliesToRenter(state, drivers);
 
       if (deadline.getTime() <= now.getTime()) {
         if (owes) {

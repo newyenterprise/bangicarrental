@@ -235,8 +235,8 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
     // What goes back, line by line, and how: to the card, or by a bank transfer that needs the renter's bank details.
     case 'booking_cancelled': {
       const blocks: Block[] = [greeting, { p: e.cancelledBody }, summary];
-      // The renter's own reason is not a note from the owner.
-      if (str('reason') && str('by') !== 'renter' && str('by') !== 'deadline') blocks.push({ p: e.ownerNote }, { quote: str('reason') });
+      // The renter's own reason, and the reason the system writes for a missed deadline or expired papers, are not a note from the owner.
+      if (str('reason') && str('by') !== 'renter' && str('by') !== 'deadline' && str('by') !== 'expired_papers') blocks.push({ p: e.ownerNote }, { quote: str('reason') });
       // A deadline the renter missed and papers that ran out are not the renter's own cancellation: say which it was.
       if (str('by') === 'deadline') blocks.push({ p: e.cancelledByDeadline });
       if (str('by') === 'expired_papers') blocks.push({ p: e.cancelledByPapers });

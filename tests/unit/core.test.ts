@@ -641,8 +641,18 @@ describe('emails', () => {
       ['ms', 'expired_papers', 'dipulangkan sepenuhnya'],
       ['en', 'expired_papers', 'refunded in full'],
     ] as const)('says in the renter’s cancellation email why a booking cancelled for %2$s was cancelled (%1$s)', (locale, by, sentence) => {
-      const email = renderEmail('booking_cancelled', { ...args(), locale, data: { by, reason: 'x', outcome: { refundPct: 100 }, refund: { rental_sen: 70000, service_fee_sen: 3500, deposit_sen: 50000, total_sen: 123500 }, method: 'card' } });
+      const reason = 'Sebab ditulis oleh sistem / Reason written by the system';
+      const email = renderEmail('booking_cancelled', { ...args(), locale, data: { by, reason, outcome: { refundPct: 100 }, refund: { rental_sen: 70000, service_fee_sen: 3500, deposit_sen: 50000, total_sen: 123500 }, method: 'card' } });
       expect(email.text).toContain(sentence);
+      // The system's own reason is not a note from the owner: neither the label nor the reason is shown.
+      expect(email.text).not.toContain(locale === 'ms' ? 'Nota daripada pemilik' : 'Note from the owner');
+      expect(email.text).not.toContain(reason);
+    });
+
+    it('still shows a real owner’s reason as the owner’s note', () => {
+      const email = renderEmail('booking_cancelled', { ...args(), locale: 'en', data: { by: 'host', reason: 'Kereta rosak', outcome: { refundPct: 100 }, refund: { rental_sen: 70000, service_fee_sen: 3500, deposit_sen: 50000, total_sen: 123500 }, method: 'card' } });
+      expect(email.text).toContain('Note from the owner');
+      expect(email.text).toContain('Kereta rosak');
     });
   });
 

@@ -33,6 +33,15 @@ export function verificationDeadline(startsAt: Date, paidAt: Date, deadlineHours
 }
 
 /**
+ * Whether the verification deadline is the renter's to meet: they owe driver details, a correction or a signature, and
+ * the booking has no payment problem. A payment that needs attention is the admin's to sort out first, so the renter
+ * is neither cancelled nor reminded for it, and the page does not show them a deadline.
+ */
+export function deadlineAppliesToRenter(state: Pick<BookingState, 'next'>, drivers: Pick<Driver, 'status'>[]): boolean {
+  return state.next !== 'payment_attention' && renterOwes(state, drivers);
+}
+
+/**
  * True when the next step is the renter's: a driver is still a draft or was sent back for a correction, or the
  * agreement waits for their signature. When it is the admin's turn (a review, a missing agreement, a payment to
  * check) the renter owes nothing and is not cancelled for the wait.
