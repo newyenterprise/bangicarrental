@@ -12,15 +12,16 @@
 --
 -- The two old columns stay but are no longer written; what they hold is copied
 -- over first and then blanked. A note keeps its booking: a booking with notes
--- can only be removed after its notes (as with handovers.recorded_by, a note
--- also keeps the account that wrote it).
+-- can only be removed after its notes. A note outlives the account that wrote
+-- it: removing that account leaves the note in place with no author, so a note
+-- never stops an account from being removed.
 
 create table public.handover_notes (
   id uuid primary key default gen_random_uuid(),
   booking_id uuid not null references public.bookings (id),
   kind text not null check (kind in ('refused', 'problem')),
   note text not null,
-  created_by uuid references auth.users (id),
+  created_by uuid references auth.users (id) on delete set null,
   created_at timestamptz not null default now()
 );
 

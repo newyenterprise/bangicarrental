@@ -79,6 +79,13 @@ describe('handover notes', () => {
     }
   });
 
+  it('stay when the account that wrote them is removed, with no author, and never stop that removal', async () => {
+    const writer = await createUser(db, 'notes-writer@example.test');
+    const { id } = (await db.query<{ id: string }>("insert into handover_notes (booking_id, kind, note, created_by) values ($1, 'problem', 'Tayar pancit', $2) returning id", [s.booking, writer])).rows[0];
+    await db.query('delete from auth.users where id = $1', [writer]);
+    expect(await s.one('select note, created_by from handover_notes where id = $1', [id])).toEqual({ note: 'Tayar pancit', created_by: null });
+  });
+
   it('are refused or problem notes only', async () => {
     await expect(db.query("insert into handover_notes (booking_id, kind, note) values ($1, 'other', 'x')", [s.booking])).rejects.toThrow(/check constraint/);
     await expect(db.query("insert into handover_notes (booking_id, kind, note) values ($1, 'refused', null)", [s.booking])).rejects.toThrow(/null value/);
