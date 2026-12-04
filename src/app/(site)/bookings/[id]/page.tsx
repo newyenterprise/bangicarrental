@@ -8,7 +8,7 @@ import { requireUser } from '@/lib/auth';
 import { computeBookingState, licenceCovers, timeLeft, type NextAction } from '@/lib/booking-state';
 import { previewCancellation } from '@/lib/cancellation';
 import { describePolicy, renterMayCancel } from '@/lib/cancellation-rules';
-import { deadlineAppliesToRenter, renterTurnSince, verificationDeadline } from '@/lib/deadline-rules';
+import { cancelAllowedFrom, deadlineAppliesToRenter, renterTurnSince, verificationDeadline, type QueuedReminder } from '@/lib/deadline-rules';
 import { lastMoveOf } from '@/lib/deadlines';
 import { depositLeft } from '@/lib/deposit';
 import { MAX_BOOKING_DRIVERS, listAccountDrivers, listBookingDrivers } from '@/lib/drivers';
@@ -125,6 +125,12 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
     renterTurnSince(state, drivers, agreement),
   );
   const showDeadline = open && deadlineAppliesToRenter(state, drivers);
+  // The booking is cancelled only 3 hours after the renter was reminded of that deadline (cancelAllowedFrom, as the
+  // scheduled task reads it): past a deadline reminded of late, the page shows that later time.
+  const remindersRead = showDeadline
+    ? await createServiceClient().from('email_outbox').select('dedupe_key, created_at').eq('booking_id', id).eq('template', 'verification_reminder')
+    : null;
+  const shownDeadline = remindersRead && !remindersRead.error ? (cancelAllowedFrom(id, deadline, (remindersRead.data ?? []) as QueuedReminder[]) ?? deadline) : deadline;
   // What cancelling now would give back, as cancelBooking works it out; only while the renter may still cancel it
   // themselves (a booking made before the cancellation rules is cancelled by the admin only, so it has no such section).
   const cancelPreview = renterMayCancel(booking) ? await previewCancellation(id, 'renter') : null;
@@ -211,7 +217,7 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
           )}
           {showDeadline && (
             <div className="mt-2 text-sm" data-testid="verification-deadline">
-              <p className="font-semibold">{fmt(d.bookings.deadline, { deadline: formatDateTime(deadline, locale) })}</p>
+              <p className="font-semibold">{fmt(d.bookings.deadline, { deadline: formatDateTime(shownDeadline, locale) })}</p>
               <p className="mt-1">{d.bookings.deadlineMissed}</p>
             </div>
           )}

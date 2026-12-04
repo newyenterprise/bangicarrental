@@ -1,7 +1,7 @@
 import 'server-only';
 import { computeBookingState, type BookingState } from './booking-state';
 import { cancelBooking } from './cancellation';
-import { deadlineAppliesToRenter, renterTurnSince, verificationDeadline } from './deadline-rules';
+import { REMINDER_NOTICE_HOURS, cancelAllowedFrom, deadlineAppliesToRenter, reminderKey, renterTurnSince, verificationDeadline, type QueuedReminder } from './deadline-rules';
 import { listDriversForBookings } from './drivers';
 import { enqueueEmail } from './email/outbox';
 import { expiredPapers } from './handover-rules';
@@ -22,7 +22,7 @@ const DEADLINE_REASON = 'Pengesahan tidak dilengkapkan sebelum tarikh akhir / Ve
 const EXPIRED_PAPERS_REASON = 'Cukai jalan atau insurans kereta telah tamat / The car’s road tax or insurance has expired';
 
 // The rules that need no database live in deadline-rules.ts (the email templates use them too); they are exported from here as well.
-export { canMarkNoShow, deadlineAppliesToRenter, noShowFrom, renterOwes, renterTurnSince, verificationDeadline } from './deadline-rules';
+export { canMarkNoShow, cancelAllowedFrom, deadlineAppliesToRenter, noShowFrom, renterOwes, renterTurnSince, verificationDeadline } from './deadline-rules';
 
 type Candidate = Pick<Booking, 'id' | 'status' | 'payment_status' | 'rental_status' | 'starts_at' | 'ends_at' | 'paid_at' | 'created_at' | 'customer_email' | 'locale'>;
 const CANDIDATE_COLUMNS = 'id, status, payment_status, rental_status, starts_at, ends_at, paid_at, created_at, customer_email, locale';
@@ -39,8 +39,9 @@ const failure = (step: string, bookingId: string, err: unknown) =>
  * step the renter owes became theirs. Past the deadline, a booking
  * the renter still owes something on is cancelled (cancelBooking, as 'deadline': the renter's late cancellation under
  * the car's rule), and one waiting on the admin is flagged to the admin once instead. Within a day of the deadline, a
- * renter who owes something is reminded once for that deadline, so nobody is cancelled at a deadline they were not
- * reminded of. A booking with a payment problem is never cancelled or reminded; at the
+ * renter who owes something is reminded once for that deadline. Nobody is cancelled unless a reminder of the deadline
+ * was queued at least 3 hours before (cancelAllowedFrom); past the deadline without one, the renter is reminded then
+ * and cancelled 3 hours later if they still owe. A booking with a payment problem is never cancelled or reminded; at the
  * deadline the admin is flagged instead. Up to 50 bookings per run, oldest pickup first, each on its own: one
  * that fails is logged and the rest go on. Run before settlePendingCancellations so a cancellation made here is settled
  * in the same run. Returns how many were cancelled, alerted and reminded this run.
@@ -101,11 +102,21 @@ export async function enforceVerificationDeadlines(now: Date = new Date()): Prom
       failure('verification deadline', booking.id, err);
     }
   }
+  // The alerts and reminders already queued for these bookings, with when they were queued: one read for all of them.
   const queued = checked.length
-    ? await db.from('email_outbox').select('dedupe_key').in('dedupe_key', checked.flatMap(({ booking, deadline }) => [alertKey(booking.id, deadline), reminderKey(booking.id, deadline)]))
+    ? await db
+        .from('email_outbox')
+        .select('dedupe_key, booking_id, created_at')
+        .in('booking_id', checked.map(({ booking }) => booking.id))
+        .in('template', ['admin_verification_overdue', 'verification_reminder'])
     : { data: [], error: null };
   if (queued.error) throw new Error('queued emails not loaded');
-  const alreadyQueued = new Set(((queued.data ?? []) as { dedupe_key: string }[]).map((row) => row.dedupe_key));
+  const queuedRows = (queued.data ?? []) as (QueuedReminder & { booking_id: string })[];
+  const alreadyQueued = new Set(queuedRows.map((row) => row.dedupe_key));
+  const remindRenter = async (booking: Candidate, deadline: Date) => {
+    await enqueueEmail({ dedupeKey: reminderKey(booking.id, deadline), to: booking.customer_email, locale: booking.locale, template: 'verification_reminder', bookingId: booking.id, data: { deadline: deadline.toISOString() } });
+    result.reminded += 1;
+  };
 
   for (const { booking, drivers, state, deadline } of checked) {
     try {
@@ -115,8 +126,16 @@ export async function enforceVerificationDeadlines(now: Date = new Date()): Prom
 
       if (deadline.getTime() <= now.getTime()) {
         if (owes) {
-          const cancelled = await cancelBooking({ bookingId: booking.id, by: 'deadline', reason: DEADLINE_REASON, actor: null });
-          if (cancelled.ok) result.cancelled += 1;
+          // Never cancelled without a reminder of this deadline queued at least 3 hours before. Without one (the step
+          // became the renter's in a way not counted above, or the task did not run), the renter is reminded now, with
+          // 3 hours from now as the time stated, and cancelled on a later run.
+          const allowed = cancelAllowedFrom(booking.id, deadline, queuedRows.filter((row) => row.booking_id === booking.id));
+          if (allowed === null) {
+            await remindRenter(booking, new Date(now.getTime() + REMINDER_NOTICE_HOURS * HOUR_MS));
+          } else if (allowed.getTime() <= now.getTime()) {
+            const cancelled = await cancelBooking({ bookingId: booking.id, by: 'deadline', reason: DEADLINE_REASON, actor: null });
+            if (cancelled.ok) result.cancelled += 1;
+          }
         } else if (!alreadyQueued.has(alertKey(booking.id, deadline))) {
           await enqueueEmail({ dedupeKey: alertKey(booking.id, deadline), to: 'admin', locale: 'ms', template: 'admin_verification_overdue', bookingId: booking.id, data: { deadline: deadline.toISOString() } });
           result.alerted += 1;
@@ -124,8 +143,7 @@ export async function enforceVerificationDeadlines(now: Date = new Date()): Prom
       } else if (owes && deadline.getTime() - now.getTime() <= REMINDER_HOURS * HOUR_MS && !alreadyQueued.has(reminderKey(booking.id, deadline))) {
         // The reminder is for the deadline that is enforced: a deadline pushed back by a late step gets its own,
         // even when the ordinary deadline has passed (it is then at most 3 hours away, so always within the day).
-        await enqueueEmail({ dedupeKey: reminderKey(booking.id, deadline), to: booking.customer_email, locale: booking.locale, template: 'verification_reminder', bookingId: booking.id, data: { deadline: deadline.toISOString() } });
-        result.reminded += 1;
+        await remindRenter(booking, deadline);
       }
     } catch (err) {
       failure('verification deadline', booking.id, err);
@@ -135,11 +153,10 @@ export async function enforceVerificationDeadlines(now: Date = new Date()): Prom
 }
 
 /**
- * The alert and the reminder are queued once per deadline: a booking that never moves gets exactly one of each, and a
- * booking moved to other dates has a new deadline and so gets its own.
+ * The alert is queued once per deadline, and so is the reminder (reminderKey): a booking that never moves gets exactly
+ * one of each, and a booking moved to other dates has a new deadline and so gets its own.
  */
 const alertKey = (bookingId: string, deadline: Date) => `admin_verification_overdue:${bookingId}:${deadline.toISOString()}`;
-const reminderKey = (bookingId: string, deadline: Date) => `verification_reminder:${bookingId}:${deadline.toISOString()}`;
 
 /**
  * When each booking's dates were last moved: the latest `booking.moved` entry, which move_booking writes for every
