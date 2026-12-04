@@ -165,6 +165,11 @@ export default async function AdminSettingsPage() {
       </Section>
 
       <Section id="hosting" title={L('Hos komuniti', 'Community hosting')}>
+        {!settings.fees_confirmed && (
+          <p className="notice mb-3 text-sm" data-testid="fees-unconfirmed">
+            {L('Yuran perkhidmatan dan komisen hos belum disahkan. Semak nilainya, kemudian simpan tetapan hos sekali (walaupun tiada yang diubah).', 'The service fee and host commission are not confirmed yet. Check the values, then save the host settings once (even if nothing changes).')}
+          </p>
+        )}
         <AdminForm
           action={saveHostSettingsAction}
           hidden={{ form_id: 'hosting-' }}

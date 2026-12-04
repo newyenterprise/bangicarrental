@@ -43,7 +43,7 @@ Key rules, all enforced in the database:
 
 The business's own car is a host row with `is_business = true`. It is added and edited by the admin in Admin > Listings ("Car for the business") and does not wait for the community switch.
 
-**`community_bookings_enabled` (Admin > Settings):** while off (the default), community cars are shown as "opening soon" and the database refuses to book them (`COMMUNITY_CLOSED`); the business's cars are always bookable. Keep it off until stage 2B is released (see [Money](#money)).
+**`community_bookings_enabled` (Admin > Settings):** while off (the default), community cars are shown as "opening soon" and the database refuses to book them (`COMMUNITY_CLOSED`); the business's cars are always bookable. Keep it off until the checklist is complete and the owner has confirmed the permit and insurance position (see [Opening community bookings](#membuka-tempahan-komuniti--opening-community-bookings)); the switch refuses to turn on while a checklist item is open.
 
 **Routes:** `/host` (my cars), `/host/apply`, `/host/cars/new`, `/host/cars/[id]`, `/host/bookings`, `/host/bookings/[id]`, `/host/calendar`, `/host/settings`; uploads at `/api/host/documents`, `/api/host/vehicle-photos` and `/api/handover-photos`. The host area is `noindex`; every page checks that the signed-in user is an approved host and sees only their own rows (RLS).
 
@@ -63,7 +63,7 @@ The business's own car is a host row with `is_business = true`. It is added and 
 
 **When the deposit comes back:** once the host or admin confirms the return with no problem flagged, the scheduled task returns the deposit after `deposit_release_hours`. A cancelled booking's deposit is due back at once (the rental and service fee are still refunded by hand). A return with a problem holds the deposit until the admin releases it, less any deduction (which can be passed on to the host); why it is held is kept in the audit log, which only admins read. A deposit refund that fails for good is held, the admin is emailed and Admin > Today lists it. Each scheduled run also gives a release time to any returned or cancelled booking's deposit that nobody is returning (no release time, not held, no deposit refund pending or paid).
 
-**Keep `community_bookings_enabled` off until stage 2B is released.** A host's earning is not reduced automatically when a rental is refunded, and ledger rows are still deleted with their booking or host (`on delete cascade`); both are settled in 2B.
+**Keep `community_bookings_enabled` off until the checklist is complete and the owner has confirmed the permit and insurance position** (see [Opening community bookings](#membuka-tempahan-komuniti--opening-community-bookings)). A rental refund on a returned community booking can be deducted from the host's earning (a box on the admin's refund form, ticked unless the admin unticks it) and is given back to the host if the refund is cancelled or fails. Ledger rows are removed with their booking or host (`on delete cascade`) until `supabase/manual/host_money_restrict.sql` has been run, which makes the database refuse instead.
 
 **Refunds and payouts are paid by hand.** A refund of a Billplz or cash payment is a bank transfer: it waits in the refund queue at `/admin/refunds` (the renter is asked for bank details at `/account/bank`), and the admin records the transfer's reference once it is made, or cancels it with a reason (it is kept as cancelled and no longer counts; a deposit that is not held is then scheduled to be returned again, so hold it first to keep it). Stripe refunds go back to the card by themselves. A host's earning is recorded when the car is returned; `/admin/payouts` lists the hosts owed money, and the admin records each bank transfer with its reference, which marks what it paid. Admin > Today counts the refunds and hosts waiting.
 
@@ -116,7 +116,12 @@ The money migrations of stage 2A (`20261204000100` to `20261204000700`: fees, th
 |---|---|
 | `release_and_cancel.sql` | Once, with the first setup (see above). |
 | `marketplace_stage_1_cleanup.sql` | Once, after the marketplace migrations (see above). |
-| `host_money_restrict.sql` | Once, after the stage 2B migrations. Host ledger entries and payouts then stop a booking or host from being removed (they were removed with it), so a paid payout always adds up. `scripts/cleanup-test-data.mjs` removes test data's ledger rows first, so it works before and after. |
+| `host_money_restrict.sql` | Once, after the stage 2B migrations and before community bookings are opened. Host ledger entries and payouts then stop a booking or host from being removed (they were removed with it), so a paid payout always adds up. `scripts/cleanup-test-data.mjs` removes test data's ledger rows first, so it works before and after. **Check the foreign keys on production before and after running it:** `select conname, confdeltype from pg_constraint where conrelid in ('host_ledger'::regclass,'host_payouts'::regclass) and contype='f'`. Before, the keys to `hosts` and `bookings` show `c` (cascade); after, they show `r` (restrict), and no other key has changed. |
+
+**To run at the stage 2B release,** in the Supabase SQL editor, after the stage 2B migrations (`20261205000100` to `20261205000500`) are applied and verified:
+
+1. `host_money_restrict.sql`, with the check above before and after. This is the only hand-run file of the release.
+2. `release_and_cancel.sql` and `marketplace_stage_1_cleanup.sql` were run at the first setup and the marketplace release. Run them only if they are not yet run on that project (they are safe to run again).
 
 New tables added later get no API access by default only if you keep the pattern in `*_rls.sql`: enable RLS, revoke from `anon`/`authenticated`, grant `select` where needed.
 
@@ -209,7 +214,7 @@ The image is a multi-stage build of the Next.js standalone output (`Dockerfile`)
 | Domains | `https://bangicarrental.my,https://www.bangicarrental.my` (the app redirects `www` to the bare domain) |
 | Health check | `GET /api/health`, host `127.0.0.1` (not `localhost`, which resolves to IPv6 inside the container), port 3000, expect 200 |
 
-**Scheduled task** (Coolify > Application > Scheduled Tasks): name `tick`, frequency `* * * * *`, command `node cron-tick.mjs`. It runs inside the app container and calls `/api/cron/tick` with `Authorization: Bearer $CRON_SECRET`. Each run releases expired checkout holds (after closing and re-checking the payment with the provider), cancels the paid bookings whose renter has not finished verification by the deadline (the verification deadline setting, but at least 3 hours after payment; the renter gets one reminder email in the last day, and a booking that is waiting on the admin is flagged to the admin once instead of cancelled), cancels the paid bookings whose car's road tax or insurance had run out before the pickup date once the pickup time has come, finishes cancellations whose refunds stopped half way, gives a release time to online deposits nobody is returning, returns online deposits that are due back, records the earning of any returned community booking that does not have one yet, queues the road tax and insurance expiry emails for hosts and the admin, retries queued emails and, once an hour, applies document retention. Runs are idempotent and safe across restarts and deployments.
+**Scheduled task** (Coolify > Application > Scheduled Tasks): name `tick`, frequency `* * * * *`, command `node cron-tick.mjs`. It runs inside the app container and calls `/api/cron/tick` with `Authorization: Bearer $CRON_SECRET`. Each run marks requests the host did not answer in time as lapsed, releases expired checkout holds (after closing and re-checking the payment with the provider; this also ends an accepted request whose renter did not pay within the payment window), cancels the paid bookings whose renter has not finished verification by the deadline (the verification deadline setting, but at least 3 hours after payment; the renter gets one reminder email in the last day, and a booking that is waiting on the admin is flagged to the admin once instead of cancelled), cancels the paid bookings whose car's road tax or insurance had run out before the pickup date once the pickup time has come, finishes cancellations whose refunds stopped half way, gives a release time to online deposits nobody is returning, returns online deposits that are due back, records the earning of any returned community booking that does not have one yet (one it cannot record leaves an audit entry `host_earning.catch_up_failed`, at most one a day), queues the road tax and insurance expiry emails for hosts and the admin, retries queued emails and, once an hour, applies document retention. Runs are idempotent and safe across restarts and deployments.
 
 **DNS (Cloudflare):** `A bangicarrental.my -> <server IP>` and `CNAME www -> bangicarrental.my`, both proxied, SSL mode Full (strict).
 
@@ -269,6 +274,11 @@ Admin > Today shows a checklist until every item is done. Live payments cannot b
 
 - Price limits (lowest and highest daily price) for every car type that is shown, Preview or Bookable (Fleet)
 - Host terms in BM and English (Settings)
+- An agreement published in BM and English that names the host (`{{host_name}}`) and the total paid (`{{total_paid}}`) (Agreement)
+- The service fee and the host commission confirmed: Settings > Community hosting, check the two percentages and save the host settings once, even if nothing changes
+- Valid cancellation rules (Settings > Community hosting)
+
+How to work through them is under [Opening community bookings](#membuka-tempahan-komuniti--opening-community-bookings).
 
 Other settings: operating hours, minimum notice (lead time), verification deadline, checkout hold length, maximum rental length, document retention period, email identity, the Bangi postcode list, the maximum car age.
 
@@ -278,7 +288,7 @@ Other settings: operating hours, minimum notice (lead time), verification deadli
 2. **Price limits** (same: needed before community bookings can be switched on). Admin > Fleet: for each car type set the lowest and highest daily price (and the highest deposit) a host may use.
 3. **The business's Serena.** Admin > Listings > the Serena: enter the road tax and insurance expiry dates and upload both papers, and check the registration number and pickup instructions. Until the dates are entered no expiry reminder is sent for it.
 4. **Agreement.** Admin > Agreement: the migration added a new **draft** in each language (the highest version number). It names the host (`{{host_name}}`) as the Owner, says the platform (`{{platform_name}}`) is only the service the booking was made through, and rewords the documents clause to "used to manage your rentals on this platform", with documents reused for later rentals until deleted under the retention rule. Review it (ideally with a lawyer) and publish it in **both** languages. Until you do, renters keep signing the published older text, which still names the company. Publishing does not change agreements already signed.
-5. Keep `community_bookings_enabled` **off** until stage 2B is released. The switch refuses to turn on until the host terms and price limits are in place; the business's own bookings keep working in the meantime.
+5. Keep `community_bookings_enabled` **off** until the checklist under [Opening community bookings](#membuka-tempahan-komuniti--opening-community-bookings) is complete and you have confirmed the permit and insurance position. The switch refuses to turn on until every item is done; the business's own bookings keep working in the meantime.
 
 ### Deploying the money release (stage 2A), in this order
 
@@ -292,7 +302,57 @@ From this release every new booking pays the service fee and the deposit online.
 6. **Re-list the car** and check the three settings in Admin > Settings > Community hosting: the service fee (5%), the host commission (10%) and the deposit waiting time (48 hours).
 7. **If the new image fails,** keep the listing paused and fix forward: the old image must not take bookings on the new schema.
 
-Keep `community_bookings_enabled` **off** until stage 2B is released (see [Money](#money)).
+Keep `community_bookings_enabled` **off** until the checklist is complete and the owner has confirmed the permit and insurance position (see [Opening community bookings](#membuka-tempahan-komuniti--opening-community-bookings)).
+
+## Membuka tempahan komuniti / Opening community bookings
+
+*Ringkasan:* tempahan untuk kereta hos komuniti dibuka dengan satu suis (`community_bookings_enabled`, Tetapan > Hos komuniti). Suis itu enggan dihidupkan selagi ada satu item senarai semak di Admin > Hari ini yang belum selesai, dan tempahan syarikat sendiri tidak pernah terhenti kerananya. Sebelum menghidupkannya, pemilik perlu mengesahkan kedudukan permit sewa-dan-pandu dan insurans. Bayaran balik Billplz dan bayaran kepada hos dibuat sendiri melalui pindahan bank.
+
+*Summary:* community bookings are opened with one switch (`community_bookings_enabled`, Settings > Community hosting). The switch refuses to turn on while a checklist item on Admin > Today is open, and the business's own bookings are never held back by the list. Before switching it on, the owner must confirm the hire-and-drive permit and insurance position. Billplz refunds and host payouts are paid by hand.
+
+**1. The checklist** (Admin > Today > "Before opening community bookings", also shown in Admin > Settings; the switch is checked on the server when the settings are saved, not only in the page):
+
+| Item | Done when | Fix it in |
+|---|---|---|
+| Price limits | every car type that is shown has a lowest and a highest daily price | Admin > Fleet |
+| Host terms | written in BM and English | Admin > Settings > Community hosting |
+| Host agreement | a published agreement in BM **and** English that contains both `{{host_name}}` and `{{total_paid}}` (the newest drafts of `20261203000800` and `20261204000600` do; the older published starter text does not) | Admin > Agreement |
+| Fees confirmed | an admin has saved the host settings form at least once, even with the values unchanged (it sets `app_settings.fees_confirmed`, which nothing else sets, and the audit entry `settings.updated` records it with the two percentages). Check the renter service fee (default 5%), the host commission (default 10%) and the deposit wait (default 48 hours) first. The save that switches community bookings on counts | Admin > Settings > Community hosting |
+| Cancellation rules | the three presets pass validation (the form refuses a refund that grows as pickup gets nearer, a half-filled tier, or a number out of range) | Admin > Settings > Community hosting |
+
+**2. The owner's decision, which the list cannot check:** confirm how the hire-and-drive permit (APAD) and insurance apply to a peer-to-peer platform before inviting hosts, as listed in the spec's open questions (`docs/superpowers/specs/2026-12-03-community-marketplace-design.md`). Private car insurance usually excludes paid rental.
+
+**3. What each cancellation preset means.** Each car has one of three rules; the numbers are in Admin > Settings > Community hosting, and every booking keeps the rule it was quoted under, so a later change affects only later bookings. The defaults:
+
+| Preset | Refund of the rental | Notes |
+|---|---|---|
+| Flexible (Fleksibel) | 100% at least 24 hours before pickup, 0% after | |
+| Moderate (Sederhana) | 100% at least 72 hours before pickup, 50% after | the default for a new car |
+| Strict (Tegas) | 100% at least 7 days before pickup, 50% at least 72 hours before, 0% after | |
+
+The deposit is always returned. The service fee is returned only with a full refund. A host who cancels a confirmed booking gives the renter a full refund and pays a penalty (`host_cancel_penalty_sen`, default RM50), and a host with `host_cancel_flag_count` cancellations (default 3) within `host_cancel_flag_days` (default 90) is flagged to the admin. A renter who has not come can be marked a no-show by the host once `no_show_wait_minutes` (default 120) have passed after the pickup time; the renter is then refunded the preset's percentage for a cancellation after its last tier, and the host earns the rest. A car whose road tax or insurance has expired cannot be handed over; the booking is cancelled with a full refund and the host answers for it.
+
+**4. Refunds and payouts are paid by hand.**
+
+- A refund of a Billplz payment is a queue: it waits in Admin > Refunds, the admin pays it by bank transfer (the renter adds bank details at `/account/bank`) and marks it done with the transfer's reference. A refund of a Stripe payment goes back to the card by itself.
+- A host's earning (the rental less the commission) is recorded when the return is confirmed. Hosts are paid by hand: Admin > Payouts lists each host who is owed money with their bank details, the admin makes the transfer and records it there with its reference, which marks what it paid.
+- A rental refund on a returned community booking can be deducted from the host's earning (the box "Deduct from the host's earning" on the refund form, ticked unless the admin unticks it; if the earning was already paid out, the amount comes off the next payout). The deduction is given back if the refund is cancelled or fails.
+- A host earning that the scheduled task's catch-up cannot record leaves the audit entry `host_earning.catch_up_failed` (one a day per booking) and is tried again after the other bookings; check Admin > Audit for it.
+
+**5. What the cron enforces by itself** (`/api/cron/tick`, every minute, in this order; each step is idempotent and one failing step does not stop the others):
+
+1. **Unanswered requests lapse.** A request-first booking the host has not answered within `host_response_hours` (default 12; never later than the minimum notice before pickup) is marked lapsed, its dates are freed, and the renter and the host are emailed.
+2. **Unpaid holds expire.** A checkout hold past its time is closed and re-checked with the provider, then released; an accepted request the renter did not pay within `payment_window_hours` (default 12, with the same limit) is released the same way.
+3. **Verification deadline.** A booking paid online whose renter still owes driver details, a correction or a signature when the deadline comes (`verification_deadline_hours` before pickup, but at least 3 hours after payment or after the dates were moved) is cancelled as a late cancellation by the renter, under the car's rule. The renter is reminded once in the last 24 hours. A booking that is waiting on the admin (a review, a missing agreement, a payment problem) is never cancelled: the admin is emailed once instead.
+4. **Expired papers.** A confirmed booking not yet picked up whose car's road tax or insurance ran out before the pickup date is cancelled once the pickup time has come, with a full refund; the host answers for it.
+5. **Half-finished cancellations are finished.** The refunds a cancellation queued, each step once.
+6. **Forgotten deposits get a release time**, and **deposits that are due are returned** (a deposit held for a problem is left alone).
+7. **Missed host earnings are recorded** for returned community bookings (see the catch-up note above).
+8. Expiry reminders to hosts and the admin, listings with expired papers flagged, queued emails sent, and once an hour document retention.
+
+What the cron does **not** do, so the admin or the host does it: it never marks a no-show, never settles a handover the host refused (the admin chooses the no-show rule or a full refund), never pays a refund or a payout, and never answers a host's date-change request.
+
+**6. Before switching on, in order:** run the stage 2B migrations and `supabase/manual/host_money_restrict.sql` (see [Supabase](#supabase)), complete the checklist, confirm the permit and insurance position, then tick "Allow bookings on community cars" in Admin > Settings > Community hosting and save.
 
 ## Adding another car type or car
 

@@ -2,7 +2,7 @@ import 'server-only';
 import { cache } from 'react';
 import { otherProvider, providerMode, type PaymentMode, type PaymentProvider } from './env';
 import { limitsComplete } from './host/limits';
-import { splitLaunchItems, type LaunchItem } from './launch';
+import { communityLaunchItems, splitLaunchItems, type LaunchItem } from './launch';
 import { createServiceClient } from './supabase/server';
 import type { Locale } from './i18n/config';
 import type { Settings } from './types';
@@ -44,7 +44,7 @@ export const getLaunchStatus = cache(async (): Promise<LaunchStatus> => {
   const db = createServiceClient();
   const settings = await getSettings();
   const [{ data: templates }, { data: units }, { data: models }] = await Promise.all([
-    db.from('agreement_templates').select('locale').eq('status', 'published'),
+    db.from('agreement_templates').select('locale, body').eq('status', 'published'),
     // The business's own cars: the ones the owner fills in. A host's cars are checked when they are approved.
     db
       .from('vehicles')
@@ -53,7 +53,8 @@ export const getLaunchStatus = cache(async (): Promise<LaunchStatus> => {
       .eq('hosts.is_business', true),
     db.from('vehicle_models').select('status, min_daily_rate_sen, max_daily_rate_sen'),
   ]);
-  const published = new Set((templates ?? []).map((t) => t.locale));
+  const publishedTemplates = templates ?? [];
+  const published = new Set(publishedTemplates.map((t) => t.locale));
   const businessCars = units ?? [];
   const primary: PaymentProvider = settings.payment_provider === 'stripe' ? 'stripe' : 'billplz';
   const secondary = otherProvider(primary);
@@ -67,12 +68,17 @@ export const getLaunchStatus = cache(async (): Promise<LaunchStatus> => {
     { key: 'company', done: !!settings.company_name.trim() && !!settings.contact_phone.trim(), ms: 'Nama syarikat dan nombor telefon', en: 'Company name and contact phone', href: '/admin/settings' },
     { key: 'pickup', done: businessCars.length > 0 && businessCars.every((c) => !!c.pickup_instructions_ms.trim() && !!c.pickup_instructions_en.trim()), ms: 'Arahan ambil untuk kereta syarikat (BM dan English)', en: "Pickup instructions on the business's cars (BM and English)", href: '/admin/listings' },
     { key: 'cancellation', done: !!settings.cancellation_terms_ms.trim() && !!settings.cancellation_terms_en.trim(), ms: 'Terma pembatalan (BM dan English)', en: 'Cancellation terms (BM and English)', href: '/admin/settings' },
-    { key: 'limits', scope: 'community', done: limitsComplete(models ?? []), ms: 'Had harga untuk setiap jenis kereta', en: 'Price limits for every car type', href: '/admin/fleet' },
     { key: 'units', done: businessCars.length > 0 && businessCars.every((c) => c.registration_no.trim() !== ''), ms: 'No. pendaftaran untuk setiap kereta syarikat yang disenaraikan', en: 'Registration number for every listed car of the business', href: '/admin/listings' },
-    { key: 'host_terms', scope: 'community', done: !!settings.host_terms_ms.trim() && !!settings.host_terms_en.trim(), ms: 'Terma hos (BM dan English)', en: 'Host terms (BM and English)', href: '/admin/settings' },
     { key: 'agreement', done: published.has('ms') && published.has('en'), ms: 'Perjanjian diterbitkan (BM dan English)', en: 'Agreement published (BM and English)', href: '/admin/agreement' },
     { key: 'email', done: !!(settings.email_from.trim() || process.env.EMAIL_FROM) && !!process.env.RESEND_API_KEY, ms: 'Emel penghantar dan kunci Resend', en: 'Sender email and Resend key', href: '/admin/settings' },
     { key: 'payments', done: mode !== 'unconfigured' && webhookReady, ms: 'Kunci penyedia bayaran (Billplz atau Stripe)', en: 'Payment provider keys (Billplz or Stripe)', href: '/admin/settings' },
+    ...communityLaunchItems({
+      limitsDone: limitsComplete(models ?? []),
+      hostTerms: { ms: settings.host_terms_ms, en: settings.host_terms_en },
+      published: publishedTemplates,
+      feesConfirmed: settings.fees_confirmed,
+      presets: settings.cancellation_presets,
+    }),
   ];
   const { items: gating, communityItems, complete, communityReady } = splitLaunchItems(items);
   const bookingsOpen = mode === 'test' || (mode === 'live' && complete && settings.live_payments_enabled);

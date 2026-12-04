@@ -1016,3 +1016,276 @@ test.describe('booking by request', () => {
     await expect(host.locator('main')).toContainText(pending.reference);
   });
 });
+
+/**
+ * The whole journey of a community booking, from the admin opening community bookings to the host being paid.
+ *
+ * The admin switches community bookings on with the settings form, which refuses while an item of the opening
+ * checklist is open (here the host terms) and confirms the fees when it is saved. A renter asks for a car that takes
+ * requests, the host accepts, the renter pays (the database function the Billplz callback calls), the renter's
+ * driver is verified and the agreement signed, the car is picked up and returned without a problem, the deposit goes
+ * back, the host's earning is recorded and the admin records the payout. Every money step is checked in sen.
+ *
+ * Settings, price limits and agreement templates are arranged for the test and put back afterwards.
+ */
+const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xd9]);
+const photo = (name: string) => ({ name, mimeType: 'image/jpeg', buffer: JPEG });
+
+type TemplateRow = { id: string; locale: string; version: number; status: string; body: string; published_at: string | null; published_by: string | null };
+type ModelRow = { id: string; status: string; min_daily_rate_sen: number | null; max_daily_rate_sen: number | null };
+
+test.describe('a community booking from request to payout', () => {
+  test.describe.configure({ mode: 'serial' });
+
+  let db: SupabaseClient;
+  let car: Awaited<ReturnType<typeof createCommunityCar>> | null = null;
+  let hostId = '';
+  let settingsBefore: Record<string, unknown> | null = null;
+  let modelsBefore: ModelRow[] = [];
+  let templatesBefore: TemplateRow[] = [];
+  const bookingIds: string[] = [];
+  const userIds: string[] = [];
+  const emails: string[] = [];
+
+  async function newPage(browser: Browser, email: string): Promise<{ page: Page; id: string }> {
+    const page = await (await browser.newContext()).newPage();
+    const id = await signIn(page, email);
+    userIds.push(id);
+    return { page, id };
+  }
+
+  const namesBothInBoth = (body: string) => body.includes('{{host_name}}') && body.includes('{{total_paid}}');
+
+  /** What an admin would have done to make the checklist's other items complete: price limits, a published host agreement. */
+  async function arrangeChecklist(): Promise<void> {
+    await db.from('app_settings').update({ renter_fee_pct: 5, host_commission_pct: 10, deposit_release_hours: 0, fees_confirmed: false, community_bookings_enabled: false, host_terms_ms: '', host_terms_en: '' }).eq('id', 1);
+    modelsBefore = ((await db.from('vehicle_models').select('id, status, min_daily_rate_sen, max_daily_rate_sen')).data ?? []) as ModelRow[];
+    for (const model of modelsBefore.filter((m) => m.min_daily_rate_sen === null || m.max_daily_rate_sen === null)) {
+      await db.from('vehicle_models').update({ min_daily_rate_sen: model.min_daily_rate_sen ?? 5000, max_daily_rate_sen: model.max_daily_rate_sen ?? 100_000 }).eq('id', model.id);
+    }
+    templatesBefore = ((await db.from('agreement_templates').select('id, locale, version, status, body, published_at, published_by')).data ?? []) as TemplateRow[];
+    for (const locale of ['ms', 'en']) {
+      if (templatesBefore.some((t) => t.locale === locale && t.status === 'published' && namesBothInBoth(t.body))) continue;
+      const pick = templatesBefore.filter((t) => t.locale === locale && t.status !== 'published' && namesBothInBoth(t.body)).sort((a, b) => b.version - a.version)[0];
+      if (!pick) throw new Error(`No ${locale} agreement template names the host and the total paid.`);
+      await db.from('agreement_templates').update({ status: 'archived' }).eq('locale', locale).eq('status', 'published');
+      await db.from('agreement_templates').update({ status: 'published', published_at: new Date().toISOString() }).eq('id', pick.id);
+    }
+  }
+
+  test.beforeAll(async ({}, testInfo) => {
+    db = serviceClient();
+    const { data: settings } = await db
+      .from('app_settings')
+      .select('community_bookings_enabled, fees_confirmed, host_terms_ms, host_terms_en, renter_fee_pct, host_commission_pct, deposit_release_hours')
+      .eq('id', 1)
+      .single();
+    settingsBefore = settings;
+    car = await createCommunityCar(`flow${testInfo.project.name}`);
+    const { data: row } = await db.from('vehicles').select('host_id').eq('id', car.id).single();
+    hostId = row!.host_id as string;
+    await db.from('vehicles').update({ booking_mode: 'request', cancellation_preset: 'moderate' }).eq('id', car.id);
+    await db.from('hosts').update({ bank_name: 'Maybank', bank_account_name: 'Zainab Binti Ahmad', bank_account_no: '5566778899' }).eq('id', hostId);
+  });
+
+  test.afterAll(async () => {
+    if (!db) return;
+    if (settingsBefore) await db.from('app_settings').update(settingsBefore).eq('id', 1);
+    for (const model of modelsBefore) await db.from('vehicle_models').update({ min_daily_rate_sen: model.min_daily_rate_sen, max_daily_rate_sen: model.max_daily_rate_sen }).eq('id', model.id);
+    // The published template of a language goes back last: only one may be published at a time.
+    for (const wasPublished of [false, true]) {
+      for (const t of templatesBefore.filter((x) => (x.status === 'published') === wasPublished)) {
+        await db.from('agreement_templates').update({ status: t.status, published_at: t.published_at, published_by: t.published_by }).eq('id', t.id);
+      }
+    }
+    const walk = async (bucket: string, prefix: string) => {
+      const { data } = await db.storage.from(bucket).list(prefix, { limit: 100 });
+      for (const entry of data ?? []) {
+        if (entry.id === null) await walk(bucket, `${prefix}/${entry.name}`);
+        else await db.storage.from(bucket).remove([`${prefix}/${entry.name}`]);
+      }
+    };
+    for (const id of bookingIds) for (const bucket of ['agreements', 'handover-photos']) await walk(bucket, id);
+    for (const id of new Set(userIds)) await walk('renter-documents', id);
+    if (bookingIds.length) await db.from('email_outbox').delete().in('booking_id', bookingIds);
+    // A booking keeps its handover notes, so they go first.
+    if (bookingIds.length) await db.from('handover_notes').delete().in('booking_id', bookingIds);
+    if (bookingIds.length) await db.from('bookings').delete().in('id', bookingIds);
+    // The host's payouts go with the host, before the admin who recorded them.
+    if (car) await car.remove();
+    await db.from('email_outbox').delete().in('to_email', emails);
+    for (const id of new Set(userIds)) await db.auth.admin.deleteUser(id);
+  });
+
+  test('the admin opens community bookings, and a booking goes from request to payout', async ({ browser, request: api }, testInfo) => {
+    test.setTimeout(480_000);
+    const tag = testInfo.project.name;
+    const renterMail = testEmail(`flow-renter-${tag}`);
+    const adminMail = testEmail(`flow-admin-${tag}`);
+    emails.push(renterMail, adminMail);
+    const { page: admin, id: adminUser } = await newPage(browser, adminMail);
+    await db.from('profiles').update({ role: 'admin' }).eq('id', adminUser);
+    const { page: renter } = await newPage(browser, renterMail);
+    const { page: host } = await newPage(browser, testEmail(`host-flow${tag}`));
+    await arrangeChecklist();
+
+    // --- Opening: Today lists what is open; the form refuses until the host terms are written, and saving it confirms the fees ---
+    await admin.goto('/admin');
+    const community = admin.locator('#community');
+    await expect(community).toContainText('Sebelum membuka tempahan komuniti');
+    for (const [item, state] of [['Had harga', 'selesai'], ['Terma hos', 'belum'], ['Perjanjian yang menamakan hos', 'selesai'], ['Yuran perkhidmatan dan komisen', 'belum'], ['Peraturan pembatalan', 'selesai']]) {
+      await expect(community.locator('li', { hasText: item }), item).toContainText(state);
+    }
+    await admin.goto('/admin/settings');
+    const hosting = admin.locator('#hosting');
+    await expect(hosting.getByTestId('fees-unconfirmed')).toBeVisible();
+    await hosting.getByLabel('Benarkan tempahan untuk kereta komuniti').setChecked(true);
+    await hosting.getByRole('button', { name: 'Simpan tetapan hos' }).click();
+    await expect(hosting.getByRole('alert')).toContainText('Tempahan komuniti belum boleh dibuka');
+    await expect(hosting.getByRole('alert')).toContainText('Terma hos (BM dan English)');
+    // This save would confirm the fees, so only the terms hold it back; and a refusal changes nothing.
+    await expect(hosting.getByRole('alert')).not.toContainText('Yuran perkhidmatan');
+    expect((await db.from('app_settings').select('community_bookings_enabled, fees_confirmed').eq('id', 1).single()).data).toEqual({ community_bookings_enabled: false, fees_confirmed: false });
+    await expectNoHorizontalOverflow(admin, 'refused opening (ms)');
+
+    await hosting.locator('#hosting-host_terms_ms').fill('Terma hos ujian.');
+    await hosting.locator('#hosting-host_terms_en').fill('Test host terms.');
+    await hosting.getByLabel('Benarkan tempahan untuk kereta komuniti').setChecked(true);
+    await hosting.getByRole('button', { name: 'Simpan tetapan hos' }).click();
+    await expect(hosting.getByRole('status')).toContainText('Tetapan hos disimpan');
+    expect((await db.from('app_settings').select('community_bookings_enabled, fees_confirmed, renter_fee_pct, host_commission_pct').eq('id', 1).single()).data).toEqual({
+      community_bookings_enabled: true, fees_confirmed: true, renter_fee_pct: 5, host_commission_pct: 10,
+    });
+    const { data: opened } = await db.from('audit_log').select('metadata').eq('action', 'settings.updated').eq('actor_id', adminUser).order('created_at', { ascending: false }).limit(1);
+    expect(opened?.[0]?.metadata).toMatchObject({ community_bookings_enabled: true, fees_confirmed: { renter_fee_pct: 5, host_commission_pct: 10 } });
+    expect((opened?.[0]?.metadata as { changed: string[] }).changed).toEqual(expect.arrayContaining(['community_bookings_enabled', 'fees_confirmed', 'host_terms_ms', 'host_terms_en']));
+    await admin.goto('/admin');
+    await expect(admin.locator('#community')).toHaveCount(0);
+
+    // --- The renter asks for the car; the host accepts ---
+    const from = klLocal(20, 10);
+    const to = klLocal(21, 10);
+    await renter.goto(`/book?car=${car!.id}&from=${from}&to=${to}`);
+    await renter.locator('#name').fill('Aina Binti Ali');
+    await renter.locator('#phone').fill('012-345 6789');
+    await renter.locator('input[name="agree"]').check();
+    await renter.getByTestId('send-request').click();
+    await expect(renter).toHaveURL(/\/bookings\/[0-9a-f-]{36}\?requested=1/);
+    const bookingId = /\/bookings\/([0-9a-f-]{36})/.exec(renter.url())![1];
+    bookingIds.push(bookingId);
+    const bookingUrl = `/bookings/${bookingId}`;
+    const row = async () =>
+      (await db.from('bookings').select('status, approval_status, payment_status, rental_status, deposit_status, rental_total_sen, service_fee_sen, commission_sen, host_earnings_sen, deposit_sen, total_sen, reference').eq('id', bookingId).single()).data!;
+    expect(await row()).toMatchObject({ status: 'pending_payment', approval_status: 'pending', payment_status: 'unpaid' });
+    expect((await db.from('payments').select('id').eq('booking_id', bookingId)).data).toEqual([]);
+
+    await host.goto(`/host/bookings/${bookingId}`);
+    await host.getByTestId('host-request').getByRole('button', { name: 'Terima permintaan' }).click();
+    await host.getByRole('button', { name: 'Ya, teruskan' }).click();
+    await expect(host.getByTestId('host-request')).toContainText('Diterima: menunggu bayaran');
+    expect(await row()).toMatchObject({ status: 'pending_payment', approval_status: 'accepted', payment_status: 'unpaid' });
+
+    // --- The renter pays: RM200 rental, RM10 service fee (5%), RM300 deposit; the host will earn RM180 after the RM20 commission (10%) ---
+    const quoted = await row();
+    expect(quoted).toMatchObject({ rental_total_sen: 20000, service_fee_sen: 1000, commission_sen: 2000, host_earnings_sen: 18000, deposit_sen: 30000, total_sen: 51000 });
+    const bill = `bill_e2e_${RUN}_${bookingId}`;
+    await db.from('payments').insert({ booking_id: bookingId, provider: 'billplz', checkout_session_id: bill, amount_sen: quoted.total_sen, status: 'open' });
+    const paid = await db.rpc('record_payment_success', { p_booking_id: bookingId, p_checkout_session_id: bill, p_payment_intent_id: bill, p_amount_sen: quoted.total_sen });
+    expect(paid.data).toBe('paid');
+    expect(await row()).toMatchObject({ status: 'confirmed', approval_status: 'accepted', payment_status: 'paid', deposit_status: 'collected' });
+    expect((await db.from('payments').select('amount_sen, status').eq('booking_id', bookingId)).data).toEqual([{ amount_sen: 51000, status: 'succeeded' }]);
+
+    // --- The renter's driver: details and documents, then the admin approves ---
+    await renter.goto(bookingUrl);
+    await expect(renter.getByTestId('next-details')).toBeVisible();
+    const { data: link } = await db.from('booking_drivers').select('driver_id').eq('booking_id', bookingId).eq('is_primary', true).single();
+    const driverId = link!.driver_id as string;
+    await renter.goto(`/account/drivers/${driverId}?booking=${bookingId}`);
+    await renter.locator('#id_number').fill('900101-10-1234');
+    await renter.locator('#date_of_birth').fill('1990-01-01');
+    await renter.locator('#address').fill('1 Jalan Contoh, 43650 Bandar Baru Bangi');
+    await renter.locator('#licence_number').fill('L1234567');
+    await renter.locator('#licence_expiry').fill('2035-01-01');
+    await renter.getByRole('button', { name: 'Simpan butiran' }).click();
+    await expect(renter.getByText('Butiran disimpan.')).toBeVisible();
+    for (const kind of ['identity', 'licence'] as const) {
+      const box = renter.getByTestId(`doc-${kind}`);
+      await box.locator('input[type="file"]').setInputFiles(photo(`${kind}.jpg`));
+      await expect(box.getByText('Dimuat naik').first()).toBeVisible({ timeout: 30_000 });
+    }
+    await renter.reload();
+    await renter.getByRole('button', { name: 'Hantar untuk semakan' }).click();
+    await expect.poll(async () => (await db.from('drivers').select('status').eq('id', driverId).single()).data?.status).toBe('submitted');
+
+    await admin.goto(`/admin/review/${driverId}`);
+    await admin.locator('#verification').getByRole('button', { name: 'Luluskan pemandu' }).click();
+    await admin.getByRole('button', { name: 'Ya, teruskan' }).click();
+    await expect.poll(async () => (await db.from('drivers').select('status').eq('id', driverId).single()).data?.status).toBe('approved');
+    await expect.poll(async () => (await db.from('agreements').select('status').eq('booking_id', bookingId).maybeSingle()).data?.status).toBe('pending_signature');
+
+    // --- The renter signs the agreement, which names the host and the total paid ---
+    await renter.goto(`${bookingUrl}/agreement`);
+    await expect(renter.getByTestId('agreement-body')).toContainText('E2E Host');
+    await expect(renter.getByTestId('agreement-body')).toContainText('RM510');
+    await renter.locator('input[name="accept"]').check();
+    const pad = renter.getByTestId('signature-pad');
+    await pad.scrollIntoViewIfNeeded();
+    const rect = (await pad.boundingBox())!;
+    await renter.mouse.move(rect.x + 20, rect.y + rect.height / 2);
+    await renter.mouse.down();
+    for (let i = 1; i <= 12; i += 1) await renter.mouse.move(rect.x + 20 + i * 12, rect.y + rect.height / 2 + (i % 2 ? -18 : 18), { steps: 3 });
+    await renter.mouse.up();
+    await renter.getByRole('button', { name: 'Tandatangan perjanjian' }).click();
+    await expect(renter.getByTestId('agreement-signed')).toBeVisible({ timeout: 45_000 });
+    expect((await db.from('agreements').select('status, signer_email').eq('booking_id', bookingId).single()).data).toEqual({ status: 'signed', signer_email: renterMail });
+
+    // --- Pickup, then the return with no problem: the host's earning is recorded (RM200 less RM20) and the deposit is due back at once (0 hours) ---
+    const adminUrl = `/admin/bookings/${bookingId}`;
+    const handOver = async (kind: 'pickup' | 'return', mileage: string, save: string, confirm: string) => {
+      await admin.goto(adminUrl);
+      const section = admin.locator(`#handover-${kind}`);
+      await section.getByLabel('Odometer (km)').fill(mileage);
+      await section.getByRole('button', { name: save }).click();
+      await expect(admin.getByTestId(`handover-${kind}-status`)).toContainText('Belum disahkan');
+      await section.locator('input[type="file"]').setInputFiles([1, 2, 3, 4].map((n) => photo(`${kind}-${n}.jpg`)));
+      await expect(admin.getByTestId(`handover-${kind}-photo`)).toHaveCount(4);
+      await section.getByRole('button', { name: confirm }).click();
+      await admin.getByRole('button', { name: 'Ya, teruskan' }).click();
+    };
+    await handOver('pickup', '45210', 'Simpan bacaan ambil', 'Sahkan ambil kereta');
+    await expect.poll(async () => (await row()).rental_status).toBe('picked_up');
+    await handOver('return', '45630', 'Simpan bacaan pulang', 'Sahkan pemulangan');
+    await expect.poll(async () => (await row()).rental_status).toBe('returned');
+    const earnings = async () => (await db.from('host_ledger').select('kind, amount_sen, payout_id').eq('booking_id', bookingId)).data ?? [];
+    await expect.poll(earnings).toEqual([{ kind: 'earning', amount_sen: 18000, payout_id: null }]);
+    await expect.poll(async () => (await db.from('bookings').select('deposit_release_at').eq('id', bookingId).single()).data?.deposit_release_at ?? null).not.toBeNull();
+
+    // --- The scheduled task returns the deposit: RM300 waits in the refund queue for a bank transfer ---
+    const tick = await api.post('/api/cron/tick', { headers: { authorization: `Bearer ${process.env.CRON_SECRET}` } });
+    expect(tick.status()).toBe(200);
+    expect((await db.from('refunds').select('purpose, amount_sen, status, idempotency_key').eq('booking_id', bookingId)).data).toEqual([
+      { purpose: 'deposit', amount_sen: 30000, status: 'pending', idempotency_key: `deposit-release:${bookingId}` },
+    ]);
+    // The earning was recorded once and the scheduled task did not add another.
+    expect(await earnings()).toEqual([{ kind: 'earning', amount_sen: 18000, payout_id: null }]);
+
+    // --- The admin records the payout: the host was owed RM180, and is owed nothing afterwards ---
+    await admin.goto('/admin/payouts');
+    const owed = admin.getByTestId(`payable-${hostId}`);
+    await expect(owed.getByTestId('payable-balance')).toHaveText('RM180');
+    const transfer = `FLOW-${RUN.toUpperCase()}-${tag.toUpperCase()}`;
+    await owed.getByLabel('Rujukan pindahan bank').fill(transfer);
+    await owed.getByRole('button', { name: 'Rekod bayaran' }).click();
+    await expect(admin.getByRole('dialog')).toContainText('RM180');
+    await admin.getByRole('button', { name: 'Ya, teruskan' }).click();
+    await expect(admin.getByTestId(`payable-${hostId}`)).toHaveCount(0);
+    const { data: payouts } = await db.from('host_payouts').select('id, amount_sen, reference, paid_by').eq('host_id', hostId);
+    expect(payouts).toEqual([{ id: expect.any(String), amount_sen: 18000, reference: transfer, paid_by: adminUser }]);
+    expect(await earnings()).toEqual([{ kind: 'earning', amount_sen: 18000, payout_id: payouts![0].id }]);
+    const { data: unpaid } = await db.from('host_ledger').select('amount_sen').eq('host_id', hostId).is('payout_id', null);
+    expect((unpaid ?? []).reduce((sum, entry) => sum + (entry.amount_sen as number), 0)).toBe(0);
+    await host.goto('/host/earnings');
+    await expect(host.getByTestId('earnings-balance')).toHaveText('RM0');
+    await expect(host.getByTestId(`host-payout-${payouts![0].id}`)).toContainText('RM180');
+  });
+});

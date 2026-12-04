@@ -39,6 +39,8 @@ export type Settings = {
   admin_alert_email: string;
   rates_confirmed: boolean;
   deposit_confirmed: boolean;
+  /** An admin has saved the renter fee and host commission at least once (a community launch item). */
+  fees_confirmed: boolean;
   live_payments_enabled: boolean;
   payment_provider: 'billplz' | 'stripe';
   community_bookings_enabled: boolean;

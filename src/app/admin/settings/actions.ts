@@ -8,6 +8,7 @@ import { audit } from '@/lib/audit';
 import { assertAdmin, type SessionUser } from '@/lib/auth';
 import { presetsFromFields, validatePresets } from '@/lib/cancellation-rules';
 import { MAX_PICKUP_INSTRUCTIONS, businessHostNames } from '@/lib/host/rules';
+import { itemsOpenAfterSave } from '@/lib/launch';
 import { parseRM } from '@/lib/money';
 import { getLaunchStatus, getSettings } from '@/lib/settings';
 import { createServiceClient } from '@/lib/supabase/server';
@@ -176,15 +177,18 @@ export async function saveHostSettingsAction(_prev: FormState, form: FormData): 
     ...parsed.data,
     cancellation_presets: cancellationPresets,
     community_bookings_enabled: form.get('community_bookings_enabled') === 'on',
+    // Saving this form is what confirms the fees, even when the numbers stay as they are. Nothing else sets it.
+    fees_confirmed: true,
   };
 
   const before = (await getSettings()) as unknown as Record<string, unknown>;
-  // Community bookings open only once the host terms and the price limits are in place. Closing them is always allowed.
+  // Community bookings open only once every community item is done (Admin > Today lists them). Closing them is always allowed.
   if (next.community_bookings_enabled && before.community_bookings_enabled !== true) {
     const launch = await getLaunchStatus();
-    // The terms may be filled in by this same save, so the submitted text counts, not the stored one.
+    // The terms may be filled in by this same save, so the submitted text counts, not the stored one. So do the fees
+    // and the cancellation rules: this save confirms the first and has already refused invalid rules.
     const termsSaved = !!next.host_terms_ms.trim() && !!next.host_terms_en.trim();
-    const missing = launch.communityItems.filter((item) => !(item.key === 'host_terms' ? termsSaved : item.done));
+    const missing = itemsOpenAfterSave(launch.communityItems, termsSaved);
     if (missing.length > 0) {
       return {
         error: [
@@ -213,6 +217,8 @@ export async function saveHostSettingsAction(_prev: FormState, form: FormData): 
     metadata: {
       changed,
       ...(changed.includes('community_bookings_enabled') ? { community_bookings_enabled: next.community_bookings_enabled } : {}),
+      // Said in words as well as in `changed`: this is the save that confirmed the fees, and at what percentages.
+      ...(changed.includes('fees_confirmed') ? { fees_confirmed: { renter_fee_pct: next.renter_fee_pct, host_commission_pct: next.host_commission_pct } } : {}),
       // The money settings are numbers, so the audit log keeps what they were and what they became.
       ...Object.fromEntries(MONEY_SETTINGS.filter((key) => changed.includes(key)).map((key) => [key, { from: before[key], to: next[key] }])),
       ...Object.fromEntries(BOOKING_RULE_SETTINGS.filter((key) => changed.includes(key)).map((key) => [key, { from: before[key], to: next[key] }])),
