@@ -6,7 +6,8 @@ import { RUN, createCommunityCar, expectNoHorizontalOverflow, klIso, klLocal, se
  * Cancelling a booking under the car's rule. A renter cancels on their own: the page shows the car's rule and what
  * they would get back right now, they confirm, and the refunds are queued (the payment is Billplz, so each refund
  * waits for the admin's bank transfer). An admin cancels with a required choice, the car's rule or a full refund,
- * and sees the amounts before confirming. The admin's Today page lists a cancellation whose money is not settled.
+ * and sees the amounts before confirming. The admin's Today page lists a cancellation whose money is not settled, and
+ * the admin releases the hold of a booking stuck pending payment.
  * A host cancels a booking on their own car: the renter is refunded in full, the host pays the penalty, and a third
  * cancellation within the window flags the host on the admin's Today page and host page. A host cannot mark a renter a
  * no-show until the wait after the pickup time has passed, then does and earns under the last tier of the rule; the
@@ -295,6 +296,33 @@ test.describe('cancelling under the car’s rule', () => {
     await db.from('bookings').update({ cancelled_at: new Date(Date.now() - 2 * 60_000).toISOString() }).eq('id', booking.id);
     await admin.goto('/admin');
     await expect(unsettled.locator(`a[href^="/admin/bookings/${booking.id}"]`)).toHaveCount(0);
+
+    // --- A booking stuck pending payment (its payment needs attention) keeps the car until the admin releases its hold ---
+    const holdStart = new Date(klIso(klLocal(60, 10)));
+    const holdEnd = new Date(holdStart.getTime() + 86_400_000);
+    const { data: settingsBefore } = await db.from('app_settings').select('community_bookings_enabled').eq('id', 1).single();
+    await db.from('app_settings').update({ community_bookings_enabled: true }).eq('id', 1);
+    const { data: stuck, error: holdError } = await db.rpc('create_vehicle_hold', {
+      p_vehicle_id: car!.id, p_starts_at: holdStart.toISOString(), p_ends_at: holdEnd.toISOString(),
+      p_name: 'Aina Binti Ali', p_email: renterMail, p_phone: '012-345 6789', p_locale: 'ms', p_renter_id: renterId,
+    });
+    await db.from('app_settings').update({ community_bookings_enabled: settingsBefore?.community_bookings_enabled ?? false }).eq('id', 1);
+    if (holdError) throw new Error(`Could not create the test hold: ${holdError.message}`);
+    bookingIds.push(stuck.booking_id);
+    await db.from('bookings').update({ payment_status: 'needs_attention', attention_reason: 'amount_mismatch' }).eq('id', stuck.booking_id);
+    const free = async () => (await db.rpc('vehicle_is_available', { p_vehicle_id: car!.id, p_starts_at: holdStart.toISOString(), p_ends_at: holdEnd.toISOString() })).data as boolean;
+    expect(await free()).toBe(false);
+    await admin.goto(`/admin/bookings/${stuck.booking_id}`);
+    await admin.locator('#rental summary', { hasText: 'Lepaskan tempahan sementara' }).click();
+    await expect(admin.getByTestId('release-hold-note')).toContainText('Tiada wang dipindahkan');
+    await admin.locator('#rental').getByRole('button', { name: 'Lepaskan tempahan sementara' }).click();
+    await admin.getByRole('button', { name: 'Ya, teruskan' }).click();
+    // The booking is expired now, so the page no longer offers the release.
+    await expect(admin.locator('#rental summary', { hasText: 'Lepaskan tempahan sementara' })).toHaveCount(0);
+    const released = (await db.from('bookings').select('status, payment_status').eq('id', stuck.booking_id).single()).data;
+    expect(released).toEqual({ status: 'expired', payment_status: 'needs_attention' });
+    expect(await free()).toBe(true);
+    expect((await db.from('audit_log').select('actor_id').eq('booking_id', stuck.booking_id).eq('action', 'booking.hold_released_by_admin')).data).toEqual([{ actor_id: adminId }]);
   });
 
   test('an old cancellation request is approved with the same choice, here the car’s rule', async ({ browser }, testInfo) => {

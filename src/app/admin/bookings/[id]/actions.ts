@@ -6,6 +6,7 @@ import { describeConflicts, loadBooking } from '@/lib/admin/data';
 import { GENERIC_ERROR, INVALID_INPUT, dbError, echo, str, type FormState, type Msg } from '@/lib/admin/form';
 import { audit } from '@/lib/audit';
 import { assertAdmin, type SessionUser } from '@/lib/auth';
+import { holdReleasable } from '@/lib/booking-state';
 import { cancelBooking, type CancelResult } from '@/lib/cancellation';
 import { moveToRequestedDates } from '@/lib/date-change';
 import { awardDeduction, releaseDeposit } from '@/lib/deposit';
@@ -516,6 +517,65 @@ export async function cancelBookingAction(_prev: FormState, form: FormData): Pro
   revalidatePath('/admin/calendar');
   revalidatePath(`/bookings/${id}`);
   return { ok: cancelledMessage(['Tempahan dibatalkan dan tarikh dilepaskan.', 'Booking cancelled and the dates released.'], result) };
+}
+
+/** A hold that is no longer there to release (paid, released or cancelled meanwhile). */
+const NOT_HELD: Msg = ['Tempahan ini tidak lagi menunggu bayaran; tiada apa-apa diubah.', 'This booking is no longer waiting for payment; nothing was changed.'];
+
+/**
+ * "Release hold": frees the car's dates held by a booking stuck in pending payment (a payment that needs attention, a
+ * payment stuck processing, a checkout that cannot be closed). release_booking_hold ends the hold, marks the booking
+ * expired and its open or processing payments expired, keeps a payment that needs attention flagged, and writes its own
+ * system audit entry; this adds the admin's. It moves no money: a payment already taken stays on the booking for the
+ * admin to refund. Refused for a request still within its window (the host's answer, or the renter's payment), which
+ * ends by its own rules.
+ */
+export async function releaseHoldAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const actor = await admin();
+  if (!actor) return { error: FORBIDDEN };
+  const id = bookingId(form);
+  if (!id) return { error: INVALID_INPUT };
+
+  const db = createServiceClient();
+  const { data: booking, error: readError } = await db
+    .from('bookings')
+    .select('status, approval_status, payment_status, host_respond_by, pay_by')
+    .eq('id', id)
+    .maybeSingle();
+  if (readError) return { error: dbError(readError) };
+  if (!booking) return { error: INVALID_INPUT };
+  if (booking.status !== 'pending_payment') return { warn: NOT_HELD };
+  if (!holdReleasable(booking, new Date())) {
+    return {
+      error: [
+        'Permintaan ini masih dalam tempohnya (jawapan hos atau bayaran penyewa). Ia tamat dengan sendirinya; tunggu sehingga tempoh itu berakhir.',
+        'This request is still within its window (the host’s answer or the renter’s payment). It ends by itself; wait until that window is over.',
+      ],
+    };
+  }
+
+  const { data: released, error } = await db.rpc('release_booking_hold', { p_booking_id: id, p_payment_status: 'expired' });
+  if (error) return { error: dbError(error) };
+  refresh(id);
+  revalidatePath('/admin');
+  revalidatePath('/admin/calendar');
+  revalidatePath(`/bookings/${id}`);
+  // Paid, released or cancelled by something else meanwhile: release_booking_hold changed nothing.
+  if (released !== true) return { warn: NOT_HELD };
+  await audit({
+    actor,
+    action: 'booking.hold_released_by_admin',
+    bookingId: id,
+    entityType: 'booking',
+    entityId: id,
+    metadata: { payment_status: booking.payment_status, approval_status: booking.approval_status },
+  });
+  return {
+    ok: [
+      'Tempahan sementara dilepaskan: tarikh kereta kini kosong. Tiada wang dipulangkan; jika bayaran telah diterima, buat bayaran balik di bahagian Bayaran.',
+      'Hold released: the car’s dates are free again. No money was returned; if a payment was received, refund it in the Payment section.',
+    ],
+  };
 }
 
 /**

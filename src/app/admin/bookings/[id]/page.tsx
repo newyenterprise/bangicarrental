@@ -22,7 +22,7 @@ import {
   REQUEST_STATUS,
 } from '@/lib/admin/labels';
 import { requireAdmin } from '@/lib/auth';
-import { bookingStatusKey, isPaid, licenceCovers, missingDocuments } from '@/lib/booking-state';
+import { bookingStatusKey, holdReleasable, isPaid, licenceCovers, missingDocuments } from '@/lib/booking-state';
 import { previewCancellation, type CancellationPreview } from '@/lib/cancellation';
 import { describePolicy, type CancelBy } from '@/lib/cancellation-rules';
 import { canMarkNoShow, noShowFrom } from '@/lib/deadlines';
@@ -50,6 +50,7 @@ import {
   refundAction,
   refundRefusedHandoverAction,
   releaseDepositAction,
+  releaseHoldAction,
   saveHandoverAction,
 } from './actions';
 
@@ -136,6 +137,8 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
   for (const paper of vehicle ? expiredPapers(vehicle, klDateKey(new Date())) : []) missing.push(L(...PICKUP_BLOCKER_MESSAGE[paper]));
 
   const canChange = booking.status === 'confirmed' && booking.rental_status === 'not_started';
+  // A booking stuck pending payment (not a request still within its window) can have its hold released by hand.
+  const releasable = holdReleasable(booking);
 
   // What cancelling now would give back under each choice, as cancelBooking works it out; shown before the admin confirms.
   const [byRule, byFull] = canChange
@@ -333,6 +336,27 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
               />
             </Disclosure>
           </>
+        )}
+        {releasable && (
+          <Disclosure summary={L('Lepaskan tempahan sementara', 'Release hold')}>
+            <p className="field-hint mb-3" data-testid="release-hold-note">
+              {L(
+                'Tempahan ini masih menunggu bayaran dan memegang tarikh kereta. Lepaskannya untuk mengosongkan tarikh itu: tempahan menjadi tamat tempoh dan bayaran yang masih terbuka ditutup. Tiada wang dipindahkan; bayaran yang telah diterima kekal di bawah Bayaran untuk dipulangkan. Pastikan tiada bayaran yang masih dalam perjalanan.',
+                'This booking is still waiting for payment and holds the car’s dates. Release it to free them: the booking becomes expired and any payment still open is closed. No money moves; a payment already received stays under Payment to be refunded. Make sure no payment is still on its way.',
+              )}
+            </p>
+            <AdminForm
+              action={releaseHoldAction}
+              hidden={hidden('release-hold')}
+              fields={[]}
+              danger
+              submitLabel={L('Lepaskan tempahan sementara', 'Release hold')}
+              confirm={L(
+                'Lepaskan tempahan sementara ini dan kosongkan tarikh kereta? Tempahan akan tamat tempoh. Tiada wang dipulangkan.',
+                'Release this hold and free the car’s dates? The booking will expire. No money is returned.',
+              )}
+            />
+          </Disclosure>
         )}
         {booking.status === 'cancelled' && (
           <p className="notice mt-3 text-sm">
