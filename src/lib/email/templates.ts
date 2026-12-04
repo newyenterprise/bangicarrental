@@ -248,7 +248,7 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
           blocks.push({ p: e.cancelledRefundNone });
         }
         const outcome = typeof data.outcome === 'object' && data.outcome !== null ? (data.outcome as Record<string, unknown>) : null;
-        if (outcome && typeof outcome.refundPct === 'number' && outcome.refundPct < 100 && sen('rental_sen') > 0 && (str('by') === 'renter' || str('by') === 'admin_policy' || str('by') === 'deadline')) {
+        if (outcome && typeof outcome.refundPct === 'number' && outcome.refundPct < 100 && sen('rental_sen') > 0 && (str('by') === 'renter' || str('by') === 'admin_policy' || str('by') === 'deadline' || str('by') === 'no_show')) {
           blocks.push({ p: fmt(e.cancelledPartial, { pct: outcome.refundPct }) });
         }
         if (rows.length > 0) {

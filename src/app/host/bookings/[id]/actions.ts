@@ -6,7 +6,7 @@ import { INVALID_INPUT, GENERIC_ERROR, echo, str, type FormState, type Msg } fro
 import { audit } from '@/lib/audit';
 import { cancelBooking, previewCancellation } from '@/lib/cancellation';
 import { enqueueEmail } from '@/lib/email/outbox';
-import { HANDOVER_FORBIDDEN, confirmHandover, readingsFromForm, refuseHandover, saveHandoverReadings, type HandoverActor } from '@/lib/handover';
+import { HANDOVER_FORBIDDEN, confirmHandover, readingsFromForm, refuseHandover, saveHandoverReadings, settleUnattended, type HandoverActor } from '@/lib/handover';
 import { isHandoverKind } from '@/lib/handover-rules';
 import { assertHost, type HostSession } from '@/lib/host/auth';
 import { getHostBooking } from '@/lib/host/data';
@@ -149,4 +149,23 @@ export async function cancelAsHostAction(_prev: FormState, form: FormData): Prom
   revalidatePath(`/bookings/${booking.id}`);
   revalidatePath('/admin');
   redirect(`/host/bookings/${booking.id}?cancelled=1`);
+}
+
+/**
+ * A host marks the renter a no-show: allowed only once the wait after the pickup time has passed and only if the host has
+ * not refused the handover (that waits for the admin). The amounts shown on the page (what the renter is refunded and what
+ * the host earns) come back with the form; when either has changed nothing is cancelled. The rule is the car's last tier,
+ * worked out and settled by cancelBooking.
+ */
+export async function markNoShowAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const bookingId = str(form, 'booking_id');
+  const own = await ownBooking(bookingId);
+  if (!own) return { error: HANDOVER_FORBIDDEN };
+  const result = await settleUnattended(
+    { bookingId: own.booking.id, by: 'no_show', shown: { refund: str(form, 'shown_refund'), earning: str(form, 'shown_earning') } },
+    { user: own.user, role: 'host' },
+  );
+  if (!result.ok) return { error: result.error };
+  revalidatePath('/host/bookings');
+  redirect(`/host/bookings/${own.booking.id}?cancelled=no_show`);
 }

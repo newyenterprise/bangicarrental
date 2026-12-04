@@ -6,6 +6,7 @@ import { AdminForm } from '@/components/admin/AdminForm';
 import { Row, Section, StatusTag } from '@/components/admin/ui';
 import { BOOKING_STATUS, PAYMENT_STATUS, RENTAL_STATUS } from '@/lib/admin/labels';
 import { previewCancellation } from '@/lib/cancellation';
+import { canMarkNoShow, noShowFrom } from '@/lib/deadlines';
 import { PICKUP_BLOCKER_MESSAGE, expiredPapers } from '@/lib/handover-rules';
 import { requireHost } from '@/lib/host/auth';
 import { getHostBooking } from '@/lib/host/data';
@@ -14,10 +15,11 @@ import { HOST_CANCEL_REASON_MAX, HOST_CANCEL_REASON_MIN } from '@/lib/host/rules
 import { getLocale, pick } from '@/lib/i18n/server';
 import { formatRM } from '@/lib/money';
 import { UUID } from '@/lib/renter/data';
+import { getSettings } from '@/lib/settings';
 import { createUserClient } from '@/lib/supabase/server';
 import { formatDateTime, klDateKey } from '@/lib/time';
 import type { Handover, Vehicle } from '@/lib/types';
-import { cancelAsHostAction, confirmHostHandoverAction, refuseHostHandoverAction, saveHostHandoverAction } from './actions';
+import { cancelAsHostAction, confirmHostHandoverAction, markNoShowAction, refuseHostHandoverAction, saveHostHandoverAction } from './actions';
 
 export async function generateMetadata(): Promise<Metadata> {
   const L = pick(await getLocale());
@@ -55,6 +57,10 @@ export default async function HostBookingPage({ params, searchParams }: PageProp
   const beforePickup = confirmed && booking.rental_status === 'not_started';
   // What cancelling now would cost: the renter is refunded in full and the host pays the penalty (nothing for the business).
   const cancelPreview = beforePickup ? await previewCancellation(booking.id, 'host') : null;
+  // A renter who has not come: markable once the wait after the pickup time has passed, unless this host refused the handover.
+  const waitMinutes = beforePickup ? (await getSettings()).no_show_wait_minutes : 0;
+  const noShowOpen = beforePickup && !booking.handover_refused_at && canMarkNoShow(booking, new Date(), waitMinutes);
+  const noShowPreview = noShowOpen ? await previewCancellation(booking.id, 'no_show') : null;
 
   return (
     <>
@@ -66,6 +72,11 @@ export default async function HostBookingPage({ params, searchParams }: PageProp
         {booking.ready_for_pickup && booking.rental_status === 'not_started' && <span className="tag tag-live">{L('Sedia untuk diambil', 'Ready for pickup')}</span>}
       </div>
 
+      {justCancelled === 'no_show' && booking.status === 'cancelled' && (
+        <p role="status" className="notice font-semibold" data-testid="host-no-show-notice">
+          {L('Tempahan ini ditutup kerana penyewa tidak hadir.', 'This booking was closed because the renter did not show up.')}
+        </p>
+      )}
       {justCancelled === '1' && booking.status === 'cancelled' && (
         <p role="status" className="notice font-semibold" data-testid="host-cancelled-notice">
           {L('Tempahan ini telah dibatalkan. Penyewa akan dipulangkan sepenuhnya.', 'This booking has been cancelled. The renter is refunded in full.')}
@@ -152,6 +163,28 @@ export default async function HostBookingPage({ params, searchParams }: PageProp
       </Section>
 
       {beforePickup && (
+        <Section id="no-show" title={L('Penyewa tidak hadir', 'Renter did not show up')}>
+          {booking.handover_refused_at ? (
+            <p className="py-2 text-sm text-muted" data-testid="host-no-show-waits">
+              {L(
+                'Anda telah merekodkan bahawa kereta tidak dapat diserahkan. Admin akan memutuskan langkah seterusnya.',
+                'You recorded that the car could not be handed over. The admin will decide what happens next.',
+              )}
+            </p>
+          ) : noShowPreview?.ok ? (
+            <HostNoShow bookingId={booking.id} refundSen={noShowPreview.refunds.totalSen} earningSen={noShowPreview.outcome.hostEarningSen} refundPct={noShowPreview.outcome.refundPct} L={L} />
+          ) : (
+            <p className="py-2 text-sm text-muted" data-testid="host-no-show-wait">
+              {L(
+                `Anda boleh menanda penyewa tidak hadir selepas ${formatDateTime(noShowFrom(new Date(booking.starts_at), waitMinutes), 'ms')}.`,
+                `You can mark the renter as not having shown up after ${formatDateTime(noShowFrom(new Date(booking.starts_at), waitMinutes), 'en')}.`,
+              )}
+            </p>
+          )}
+        </Section>
+      )}
+
+      {beforePickup && (
         <Section id="cancel" title={L('Batalkan tempahan', 'Cancel booking')}>
           {cancelPreview?.ok ? (
             <HostCancel
@@ -224,6 +257,46 @@ function HostCancel({ bookingId, refundSen, penaltySen, L }: { bookingId: string
           },
         ]}
       />
+    </>
+  );
+}
+
+/**
+ * Marking a no-show as the host: what it gives each side is shown first (under the last tier of the car's cancellation
+ * rule), a confirm dialog repeats it, and the amounts are sent back with the form so a change in the meantime is caught.
+ */
+function HostNoShow({ bookingId, refundSen, earningSen, refundPct, L }: { bookingId: string; refundSen: number; earningSen: number; refundPct: number; L: (ms: string, en: string) => string }) {
+  const confirm = L(
+    `Tandakan penyewa tidak hadir dan tutup tempahan ini? Penyewa dipulangkan ${formatRM(refundSen)} dan anda mendapat ${formatRM(earningSen)}.`,
+    `Mark the renter as not having shown up and close this booking? The renter is refunded ${formatRM(refundSen)} and you earn ${formatRM(earningSen)}.`,
+  );
+  return (
+    <>
+      <dl data-testid="host-no-show-cost">
+        <Row label={L('Dipulangkan kepada penyewa', 'Refunded to the renter')}>
+          <span data-testid="host-no-show-refund">{formatRM(refundSen)}</span>
+          <span className="block text-sm text-muted">
+            {L(
+              `Sewa dipulangkan ${refundPct}% mengikut peraturan pembatalan kereta ini selepas masa ambil. Deposit dipulangkan sepenuhnya.`,
+              `The rental is refunded at ${refundPct}% under this car’s cancellation rule for after pickup time. The deposit is returned in full.`,
+            )}
+          </span>
+        </Row>
+        <Row label={L('Pendapatan anda daripada tempahan ini', 'Your earnings from this booking')}>
+          <span data-testid="host-no-show-earning">{formatRM(earningSen)}</span>
+        </Row>
+      </dl>
+      <div className="mt-3">
+        <AdminForm
+          action={markNoShowAction}
+          hidden={{ booking_id: bookingId, shown_refund: String(refundSen), shown_earning: String(earningSen), form_id: 'host-no-show-' }}
+          fields={[]}
+          compact
+          danger
+          submitLabel={L('Tandakan tidak hadir', 'Mark as no-show')}
+          confirm={confirm}
+        />
+      </div>
     </>
   );
 }

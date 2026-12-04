@@ -4,7 +4,7 @@ import { AdminForm } from '@/components/admin/AdminForm';
 import { Disclosure, Empty, PageTitle, Row, Section, StatusTag } from '@/components/admin/ui';
 import { HandoverPanel } from '@/components/HandoverPanel';
 import { actorEmails, loadBooking } from '@/lib/admin/data';
-import type { Msg } from '@/lib/admin/form';
+import type { FormState, Msg } from '@/lib/admin/form';
 import {
   AGREEMENT_STATUS,
   ATTENTION_REASON,
@@ -24,11 +24,13 @@ import { requireAdmin } from '@/lib/auth';
 import { isPaid, licenceCovers, missingDocuments } from '@/lib/booking-state';
 import { previewCancellation, type CancellationPreview } from '@/lib/cancellation';
 import { describePolicy, type CancelBy } from '@/lib/cancellation-rules';
+import { canMarkNoShow, noShowFrom } from '@/lib/deadlines';
 import { depositLeft, readHoldReasons } from '@/lib/deposit';
 import { PICKUP_BLOCKER_MESSAGE, expiredPapers } from '@/lib/handover-rules';
 import { getLocale, pick } from '@/lib/i18n/server';
 import { formatRM } from '@/lib/money';
 import { refundable } from '@/lib/refunds';
+import { getSettings } from '@/lib/settings';
 import { createServiceClient } from '@/lib/supabase/server';
 import { formatDate, formatDateTime, klDateKey, toKlLocal } from '@/lib/time';
 import type { LedgerEntry, Vehicle } from '@/lib/types';
@@ -40,8 +42,10 @@ import {
   confirmHandoverAction,
   depositAction,
   holdDepositAction,
+  markNoShowAction,
   moveBookingAction,
   refundAction,
+  refundRefusedHandoverAction,
   releaseDepositAction,
   saveHandoverAction,
 } from './actions';
@@ -132,6 +136,12 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
   const [byRule, byFull] = canChange
     ? await Promise.all([previewCancellation(booking.id, 'admin_policy'), previewCancellation(booking.id, 'admin_full')])
     : [null, null];
+  // A renter who has not come: markable once the wait has passed; a handover the host refused may be settled at once, as a no-show or in full.
+  const waitMinutes = canChange ? (await getSettings()).no_show_wait_minutes : 0;
+  const refused = canChange && !!booking.handover_refused_at;
+  const noShowOpen = canChange && (refused || canMarkNoShow(booking, new Date(), waitMinutes));
+  const noShowPreview = noShowOpen ? await previewCancellation(booking.id, 'no_show') : null;
+  const refusedFullPreview = refused ? byFull : null;
   const refundText = (preview: CancellationPreview | { ok: false } | null) =>
     preview?.ok
       ? `${L('sewa', 'rental')} ${formatRM(preview.refunds.rentalSen)}, ${L('caj perkhidmatan', 'service fee')} ${formatRM(preview.refunds.serviceFeeSen)}, ${L('deposit', 'deposit')} ${formatRM(preview.refunds.depositSen)} = ${formatRM(preview.refunds.totalSen)}`
@@ -164,6 +174,41 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
           {L('Kereta tidak dapat diserahkan kepada penyewa.', 'The car could not be handed over to the renter.')}{' '}
           <a href="#handover" className="underline">{L('Lihat sebab dan putuskan langkah seterusnya.', 'See why and decide what happens next.')}</a>
         </p>
+      )}
+
+      {refused && (
+        <Section id="refused" title={L('Penyerahan ditolak: putuskan', 'Handover refused: decide')}>
+          <p className="mb-3 text-sm">
+            {L(
+              'Pilih bagaimana tempahan ini diselesaikan. Jumlah di bawah dipaparkan dahulu dan disemak semula sebelum apa-apa dibatalkan.',
+              'Choose how this booking is settled. The amounts below are shown first and checked again before anything is cancelled.',
+            )}
+          </p>
+          <div className="space-y-4">
+            <UnattendedChoiceForm
+              testId="refused-no-show"
+              heading={L('Kira sebagai tidak hadir', 'Treat as a no-show')}
+              intro={L('Tempahan dibatalkan di bawah peringkat terakhir peraturan kereta; hos mendapat bahagian sewa yang dikekalkan.', 'The booking is cancelled under the last tier of the car’s rule; the host earns the part of the rental that is kept.')}
+              preview={noShowPreview}
+              action={markNoShowAction}
+              bookingId={booking.id}
+              submitLabel={L('Kira sebagai tidak hadir', 'Treat as a no-show')}
+              confirmText={L('Kira penyewa sebagai tidak hadir dan batalkan tempahan?', 'Treat the renter as a no-show and cancel the booking?')}
+              L={L}
+            />
+            <UnattendedChoiceForm
+              testId="refused-full"
+              heading={L('Bayaran balik penuh', 'Full refund')}
+              intro={L('Tempahan dibatalkan dan semuanya dipulangkan kepada penyewa; hos tidak mendapat apa-apa.', 'The booking is cancelled and everything goes back to the renter; the host earns nothing.')}
+              preview={refusedFullPreview}
+              action={refundRefusedHandoverAction}
+              bookingId={booking.id}
+              submitLabel={L('Bayaran balik penuh', 'Full refund')}
+              confirmText={L('Batalkan tempahan dan pulangkan semuanya kepada penyewa?', 'Cancel the booking and refund everything to the renter?')}
+              L={L}
+            />
+          </div>
+        </Section>
       )}
 
       <Section id="status" title={L('Status', 'Status')} aside={state.readyForPickup && booking.rental_status === 'not_started' ? <span className="tag tag-live">{L('Sedia untuk diambil', 'Ready for pickup')}</span> : undefined}>
@@ -219,6 +264,30 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
                 ]}
               />
             </Disclosure>
+            {!refused && (
+              <Disclosure summary={L('Penyewa tidak hadir', 'Renter did not show up')}>
+                {noShowPreview?.ok ? (
+                  <UnattendedChoiceForm
+                    testId="no-show"
+                    heading=""
+                    intro={L('Tempahan dibatalkan di bawah peringkat terakhir peraturan kereta; hos mendapat bahagian sewa yang dikekalkan.', 'The booking is cancelled under the last tier of the car’s rule; the host earns the part of the rental that is kept.')}
+                    preview={noShowPreview}
+                    action={markNoShowAction}
+                    bookingId={booking.id}
+                    submitLabel={L('Tandakan tidak hadir', 'Mark as no-show')}
+                    confirmText={L('Tandakan penyewa tidak hadir dan batalkan tempahan?', 'Mark the renter as not having shown up and cancel the booking?')}
+                    L={L}
+                  />
+                ) : (
+                  <p className="text-sm text-muted" data-testid="no-show-wait">
+                    {L(
+                      `Penyewa boleh ditanda tidak hadir selepas ${formatDateTime(noShowFrom(new Date(booking.starts_at), waitMinutes), 'ms')}.`,
+                      `The renter can be marked a no-show after ${formatDateTime(noShowFrom(new Date(booking.starts_at), waitMinutes), 'en')}.`,
+                    )}
+                  </p>
+                )}
+              </Disclosure>
+            )}
             <Disclosure summary={L('Batalkan tempahan', 'Cancel booking')}>
               {byRule?.ok && (
                 <div className="mb-3 text-sm" data-testid="admin-cancel-rule">
@@ -686,6 +755,62 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
           ))}
         </ol>
       </Section>
+    </div>
+  );
+}
+
+/**
+ * One way of settling a booking whose car was not taken: what goes back to the renter and what the host earns (as
+ * cancelBooking would work it out now), then a button with a confirm step. The amounts are sent back with the form so a
+ * change in the meantime is caught.
+ */
+function UnattendedChoiceForm({
+  testId,
+  heading,
+  intro,
+  preview,
+  action,
+  bookingId,
+  submitLabel,
+  confirmText,
+  L,
+}: {
+  testId: string;
+  heading: string;
+  intro: string;
+  preview: CancellationPreview | { ok: false } | null;
+  action: (prev: FormState, form: FormData) => Promise<FormState>;
+  bookingId: string;
+  submitLabel: string;
+  confirmText: string;
+  L: (ms: string, en: string) => string;
+}) {
+  if (!preview?.ok) return <p className="text-sm text-muted">{L('Tidak boleh dibatalkan sekarang.', 'Cannot be cancelled right now.')}</p>;
+  const { refunds, outcome } = preview;
+  return (
+    <div data-testid={testId}>
+      {heading && <h3 className="font-bold">{heading}</h3>}
+      <p className="text-sm">{intro}</p>
+      <dl className="my-2">
+        <Row label={L('Dipulangkan kepada penyewa', 'Refunded to the renter')}>
+          <span data-testid={`${testId}-refund`}>{formatRM(refunds.totalSen)}</span>
+          <span className="block text-sm text-muted">
+            {L('sewa', 'rental')} {formatRM(refunds.rentalSen)}, {L('caj perkhidmatan', 'service fee')} {formatRM(refunds.serviceFeeSen)}, {L('deposit', 'deposit')} {formatRM(refunds.depositSen)}
+          </span>
+        </Row>
+        <Row label={L('Pendapatan hos', 'Host earns')}>
+          <span data-testid={`${testId}-earning`}>{formatRM(outcome.hostEarningSen)}</span>
+        </Row>
+      </dl>
+      <AdminForm
+        action={action}
+        hidden={{ booking_id: bookingId, shown_refund: String(refunds.totalSen), shown_earning: String(outcome.hostEarningSen), form_id: `${testId}-` }}
+        fields={[]}
+        compact
+        danger
+        submitLabel={submitLabel}
+        confirm={`${confirmText} ${L('Penyewa dipulangkan', 'The renter is refunded')} ${formatRM(refunds.totalSen)}; ${L('hos mendapat', 'the host earns')} ${formatRM(outcome.hostEarningSen)}.`}
+      />
     </div>
   );
 }

@@ -1,10 +1,12 @@
 import 'server-only';
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
-import { dbError, type FormState, type Msg } from './admin/form';
+import { GENERIC_ERROR, dbError, type FormState, type Msg } from './admin/form';
 import { audit } from './audit';
 import { getSessionUser, type SessionUser } from './auth';
 import { isPaid } from './booking-state';
+import { cancelBooking, previewCancellation, type CancelResult } from './cancellation';
+import { canMarkNoShow, noShowFrom } from './deadlines';
 import { scheduleDepositRelease } from './deposit';
 import { enqueueEmail } from './email/outbox';
 import { recordReturnEarning } from './host/ledger';
@@ -17,8 +19,9 @@ import {
   type HandoverKind,
 } from './handover-rules';
 import { UUID } from './renter/data';
+import { getSettings } from './settings';
 import { createServiceClient } from './supabase/server';
-import { klDateKey } from './time';
+import { formatDateTime, klDateKey } from './time';
 import type { Booking, Handover } from './types';
 
 export { MIN_HANDOVER_PHOTOS };
@@ -33,7 +36,7 @@ export const HANDOVER_FORBIDDEN: Msg = ['Anda tidak dibenarkan melakukan tindaka
 const READINGS_NEEDED: Msg = ['Masukkan bacaan odometer dan paras bahan api.', 'Enter the odometer reading and fuel level.'];
 const CHANGED: Msg = ['Tempahan ini berubah sejak halaman dibuka. Muat semula dan cuba lagi.', 'This booking changed since the page was opened. Reload and try again.'];
 
-type BookingRow = Pick<Booking, 'id' | 'host_id' | 'vehicle_id' | 'status' | 'payment_status' | 'rental_status' | 'handover_refused_at'>;
+type BookingRow = Pick<Booking, 'id' | 'host_id' | 'vehicle_id' | 'status' | 'payment_status' | 'rental_status' | 'handover_refused_at' | 'starts_at'>;
 type Context = { booking: BookingRow; handovers: Handover[] };
 
 /** True when this actor may record handovers for a booking of this host. Checked again on every write. */
@@ -48,7 +51,7 @@ async function loadContext(bookingId: string, actor: HandoverActor): Promise<Con
   const db = createServiceClient();
   const { data: booking } = await db
     .from('bookings')
-    .select('id, host_id, vehicle_id, status, payment_status, rental_status, handover_refused_at')
+    .select('id, host_id, vehicle_id, status, payment_status, rental_status, handover_refused_at, starts_at')
     .eq('id', bookingId)
     .maybeSingle();
   if (!booking || !(await mayHandle(booking.host_id, actor))) return null;
@@ -330,6 +333,83 @@ export async function refuseHandover(input: { bookingId: string; note: string },
       'Recorded. The admin has been told and will decide what happens next; the booking is not cancelled automatically.',
     ],
   };
+}
+
+/** How a booking the renter did not take the car for is settled: as a no-show (the rule's last tier), or refunded in full. */
+export type UnattendedChoice = 'no_show' | 'admin_full';
+
+export type UnattendedResult = { ok: true; done: Extract<CancelResult, { ok: true }> } | { ok: false; error: Msg };
+
+const UNATTENDED_CLOSED: Msg = ['Tempahan ini tidak lagi boleh dibatalkan.', 'This booking can no longer be cancelled.'];
+const UNATTENDED_CHANGED: Msg = [
+  'Jumlah telah berubah sejak halaman ini dipaparkan. Muat semula halaman, semak jumlah baharu dan cuba lagi.',
+  'The amounts changed since this page was shown. Reload the page, check the new amounts and try again.',
+];
+const UNATTENDED_REFUSED_BY_HOST: Msg = [
+  'Anda telah merekodkan bahawa kereta tidak dapat diserahkan. Admin akan memutuskan langkah seterusnya.',
+  'You recorded that the car could not be handed over. The admin will decide what happens next.',
+];
+/** What the renter reads as the owner's note in the cancellation email. */
+const NO_SHOW_REASON = 'Penyewa tidak hadir untuk mengambil kereta / The renter did not come for the car';
+const REFUSED_REASON = 'Kereta tidak dapat diserahkan kepada penyewa / The car could not be handed over to the renter';
+
+/**
+ * Closes a booking whose car was not taken: the host (or an admin) marks a no-show, or the admin settles a handover the
+ * host refused. A no-show is allowed only once the wait after the pickup time has passed (canMarkNoShow, the server's
+ * clock), except that the admin may treat a refused handover as a no-show at once. A host may not mark a no-show after
+ * refusing the handover: that waits for the admin. 'admin_full' (everything refunded) is for the admin, on a refused
+ * handover only. The amounts the actor was shown (in sen, as text) are sent back and compared with what cancelBooking would do now: when
+ * they differ nothing is cancelled. What each side gets is left to cancelBooking and cancellationOutcome.
+ */
+export async function settleUnattended(
+  input: { bookingId: string; by: UnattendedChoice; shown: { refund: string; earning: string } },
+  actor: HandoverActor,
+): Promise<UnattendedResult> {
+  const { bookingId, by } = input;
+  const ctx = await loadContext(bookingId, actor);
+  if (!ctx) return { ok: false, error: HANDOVER_FORBIDDEN };
+  const { booking } = ctx;
+  if (booking.status !== 'confirmed' || booking.rental_status !== 'not_started') return { ok: false, error: UNATTENDED_CLOSED };
+
+  const refused = !!booking.handover_refused_at;
+  if (by === 'admin_full' && (actor.role !== 'admin' || !refused)) return { ok: false, error: HANDOVER_FORBIDDEN };
+  if (by === 'no_show') {
+    if (refused && actor.role !== 'admin') return { ok: false, error: UNATTENDED_REFUSED_BY_HOST };
+    if (!refused) {
+      const waitMinutes = (await getSettings()).no_show_wait_minutes;
+      if (!canMarkNoShow(booking, new Date(), waitMinutes)) {
+        const from = noShowFrom(new Date(booking.starts_at), waitMinutes);
+        return {
+          ok: false,
+          error: [
+            `Penyewa hanya boleh ditanda tidak hadir selepas ${formatDateTime(from, 'ms')}.`,
+            `The renter can only be marked a no-show after ${formatDateTime(from, 'en')}.`,
+          ],
+        };
+      }
+    }
+  }
+
+  const preview = await previewCancellation(bookingId, by);
+  if (!preview.ok) return { ok: false, error: preview.code === 'failed' ? GENERIC_ERROR : UNATTENDED_CLOSED };
+  if (input.shown.refund !== String(preview.refunds.totalSen) || input.shown.earning !== String(preview.outcome.hostEarningSen)) {
+    return { ok: false, error: UNATTENDED_CHANGED };
+  }
+
+  const done = await cancelBooking({ bookingId, by, reason: refused ? REFUSED_REASON : NO_SHOW_REASON, actor: actor.user });
+  if (!done.ok) return { ok: false, error: done.code === 'failed' ? GENERIC_ERROR : UNATTENDED_CLOSED };
+  await audit({
+    actor: actor.user,
+    action: by === 'no_show' ? 'booking.no_show_marked' : 'booking.refused_handover_refunded',
+    bookingId,
+    entityType: 'booking',
+    entityId: bookingId,
+    metadata: { by: actor.role, handover_refused: refused, refund_sen: done.refunds.totalSen, host_earning_sen: done.outcome.hostEarningSen },
+  });
+  refresh(bookingId);
+  revalidatePath('/admin/calendar');
+  revalidatePath('/host/earnings');
+  return { ok: true, done };
 }
 
 /** Turns a submitted handover form into the readings input. Missing numbers fail validation in saveHandoverReadings. */

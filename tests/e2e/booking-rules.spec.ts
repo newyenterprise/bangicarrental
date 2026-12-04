@@ -8,7 +8,9 @@ import { RUN, createCommunityCar, expectNoHorizontalOverflow, klIso, klLocal, se
  * waits for the admin's bank transfer). An admin cancels with a required choice, the car's rule or a full refund,
  * and sees the amounts before confirming. The admin's Today page lists a cancellation whose money is not settled.
  * A host cancels a booking on their own car: the renter is refunded in full, the host pays the penalty, and a third
- * cancellation within the window flags the host on the admin's Today page and host page.
+ * cancellation within the window flags the host on the admin's Today page and host page. A host cannot mark a renter a
+ * no-show until the wait after the pickup time has passed, then does and earns under the last tier of the rule; the
+ * admin settles a handover the host refused, as a no-show at once or with a full refund.
  *
  * Bookings are of a community host's car (RM200 a day, RM300 deposit, the moderate rule), paid through the
  * database function the Billplz callback calls. All records use *@example.test and are removed afterwards.
@@ -35,6 +37,8 @@ test.describe('cancelling under the car’s rule', () => {
   const userIds: string[] = [];
   const emails: string[] = [];
   let car: Awaited<ReturnType<typeof createCommunityCar>> | null = null;
+  /** A second car, for the tests that move a booking's pickup time into the past without touching the first car's calendar. */
+  let noShowCar: Awaited<ReturnType<typeof createCommunityCar>> | null = null;
 
   async function newPage(browser: Browser, email: string): Promise<{ page: Page; id: string }> {
     const page = await (await browser.newContext()).newPage();
@@ -44,7 +48,7 @@ test.describe('cancelling under the car’s rule', () => {
   }
 
   /** A paid booking of the community car from `startLocal` for one day. */
-  async function paidBooking(startLocal: string, email: string, renter: string): Promise<{ id: string; reference: string }> {
+  async function paidBooking(startLocal: string, email: string, renter: string, vehicleId?: string): Promise<{ id: string; reference: string }> {
     const start = new Date(klIso(startLocal));
     const end = new Date(start.getTime() + 86_400_000);
     const { data: before } = await db.from('app_settings').select('community_bookings_enabled').eq('id', 1).single();
@@ -52,7 +56,7 @@ test.describe('cancelling under the car’s rule', () => {
     await db.from('app_settings').update({ community_bookings_enabled: true }).eq('id', 1);
     try {
       const { data: hold, error } = await db.rpc('create_vehicle_hold', {
-        p_vehicle_id: car!.id, p_starts_at: start.toISOString(), p_ends_at: end.toISOString(),
+        p_vehicle_id: vehicleId ?? car!.id, p_starts_at: start.toISOString(), p_ends_at: end.toISOString(),
         p_name: 'Aina Binti Ali', p_email: email, p_phone: '012-345 6789', p_locale: 'ms', p_renter_id: renter,
       });
       if (error) throw new Error(`Could not create the test booking: ${error.message}`);
@@ -77,12 +81,15 @@ test.describe('cancelling under the car’s rule', () => {
     db = serviceClient();
     car = await createCommunityCar(`rules${testInfo.project.name}`);
     await db.from('vehicles').update({ cancellation_preset: 'moderate' }).eq('id', car.id);
+    noShowCar = await createCommunityCar(`ns${testInfo.project.name}`);
+    await db.from('vehicles').update({ cancellation_preset: 'moderate' }).eq('id', noShowCar.id);
   });
 
   test.afterAll(async () => {
     if (!db) return;
     if (bookingIds.length) await db.from('bookings').delete().in('id', bookingIds);
     if (car) await car.remove();
+    if (noShowCar) await noShowCar.remove();
     await db.from('email_outbox').delete().in('to_email', emails);
     for (const hostId of hostIds) await db.from('email_outbox').delete().like('dedupe_key', `admin_host_cancellations:${hostId}:%`);
     for (const id of new Set(userIds)) await db.auth.admin.deleteUser(id);
@@ -457,5 +464,151 @@ test.describe('cancelling under the car’s rule', () => {
     await admin.goto(`/admin/hosts/${hostId}`);
     await expect(admin.getByTestId('host-flagged')).toHaveCount(0);
     await expect(admin.getByTestId('host-cancellation')).toHaveCount(2);
+  });
+  /** Puts the pickup time `minutes` from now (negative: in the past), the return a day after it. */
+  const movePickup = (id: string, minutes: number) => {
+    const start = new Date(Date.now() + minutes * 60_000);
+    return db.from('bookings').update({ starts_at: start.toISOString(), ends_at: new Date(start.getTime() + 86_400_000).toISOString() }).eq('id', id);
+  };
+
+  test('a host cannot mark a no-show early, marks it after the wait, and earns under the last tier', async ({ browser }, testInfo) => {
+    test.setTimeout(240_000);
+    const tag = testInfo.project.name;
+    const renterMail = testEmail(`rules-noshow-renter-${tag}`);
+    emails.push(renterMail);
+    const { id: renterId } = await newPage(browser, renterMail);
+    const { page: host } = await newPage(browser, testEmail(`host-ns${tag}`));
+    const booking = await paidBooking(klLocal(2, 10), renterMail, renterId, noShowCar!.id);
+    const before = await row(booking.id);
+    const url = `/host/bookings/${booking.id}`;
+    const section = host.locator('#no-show');
+    const { data: wait } = await db.from('app_settings').select('no_show_wait_minutes').eq('id', 1).single();
+    expect(wait?.no_show_wait_minutes).toBe(120);
+
+    // --- Before the pickup time and during the wait: no button, only the time from which it can be marked ---
+    for (const minutes of [60, -100]) {
+      await movePickup(booking.id, minutes);
+      await host.goto(url);
+      await expect(section.getByTestId('host-no-show-wait')).toContainText('Anda boleh menanda penyewa tidak hadir selepas');
+      await expect(section.getByRole('button', { name: 'Tandakan tidak hadir' })).toHaveCount(0);
+    }
+    await setLanguage(host, 'en');
+    await expect(section.getByTestId('host-no-show-wait')).toContainText('You can mark the renter as not having shown up after');
+    await expectNoHorizontalOverflow(host, 'host no-show waiting (en)');
+    await setLanguage(host, 'ms');
+
+    // --- The wait has passed on the page: the amounts under the last tier of the Moderate rule (50% of the rental) ---
+    await movePickup(booking.id, -121);
+    await host.goto(url);
+    const refundRental = Math.round(before.rental_total_sen / 2);
+    const kept = before.rental_total_sen - refundRental;
+    const commission = Math.round((kept * Number(before.commission_pct)) / 100);
+    await expect(section.getByTestId('host-no-show-refund')).toHaveText(rm(refundRental + before.deposit_sen));
+    await expect(section.getByTestId('host-no-show-earning')).toHaveText(rm(kept - commission));
+    await expectNoHorizontalOverflow(host, 'host no-show (ms)');
+    await setLanguage(host, 'en');
+    await expect(section.getByRole('heading', { name: 'Renter did not show up' })).toBeVisible();
+    await expect(section.getByRole('button', { name: 'Mark as no-show' })).toBeVisible();
+    await expectNoHorizontalOverflow(host, 'host no-show (en)');
+    await setLanguage(host, 'ms');
+
+    // --- The server decides with its own clock: the page was opened late enough, but the wait has not passed now ---
+    await movePickup(booking.id, -100);
+    await section.getByRole('button', { name: 'Tandakan tidak hadir' }).click();
+    await expect(host.getByRole('dialog')).toContainText(rm(refundRental + before.deposit_sen));
+    await host.getByRole('button', { name: 'Batal', exact: true }).click();
+    expect((await row(booking.id)).status).toBe('confirmed');
+    await section.getByRole('button', { name: 'Tandakan tidak hadir' }).click();
+    await host.getByRole('button', { name: 'Ya, teruskan' }).click();
+    await expect(section.getByRole('alert')).toContainText('hanya boleh ditanda tidak hadir selepas');
+    expect((await row(booking.id)).status).toBe('confirmed');
+
+    // --- The wait has passed: confirmed, the booking is closed and the host sees the notice ---
+    await movePickup(booking.id, -121);
+    await section.getByRole('button', { name: 'Tandakan tidak hadir' }).click();
+    await host.getByRole('button', { name: 'Ya, teruskan' }).click();
+    await expect(host).toHaveURL(/\?cancelled=no_show/);
+    await expect(host.getByTestId('host-no-show-notice')).toBeVisible();
+    await expect(host.locator('#no-show')).toHaveCount(0);
+    await expect(host.locator('#cancel')).toHaveCount(0);
+
+    // --- The books: half the rental and the deposit go back; the host earns the other half less commission, no penalty ---
+    const cancelled = await row(booking.id);
+    expect(cancelled.status).toBe('cancelled');
+    expect(cancelled.cancellation_outcome).toMatchObject({ by: 'no_show', refundPct: 50, hostEarningSen: kept - commission, hostPenaltySen: 0 });
+    expect(cancelled.cancellation_settled_at).not.toBeNull();
+    expect(await refunds(booking.id)).toEqual([{ purpose: 'rental', amount_sen: refundRental, status: 'pending', idempotency_key: `cancel:${booking.id}:rental` }]);
+    expect(cancelled.deposit_release_at).not.toBeNull();
+    expect((await db.from('host_ledger').select('kind, amount_sen').eq('booking_id', booking.id)).data).toEqual([{ kind: 'earning', amount_sen: kept - commission }]);
+    const { data: audits } = await db.from('audit_log').select('metadata').eq('booking_id', booking.id).eq('action', 'booking.no_show_marked');
+    expect(audits).toHaveLength(1);
+    expect(audits![0].metadata).toMatchObject({ by: 'host', handover_refused: false, refund_sen: refundRental + before.deposit_sen, host_earning_sen: kept - commission });
+    const { data: mails } = await db.from('email_outbox').select('to_email, template, data').eq('booking_id', booking.id).in('template', ['booking_cancelled', 'host_booking_cancelled']);
+    expect(mails!.find((m) => m.template === 'booking_cancelled')).toMatchObject({ to_email: renterMail, data: { by: 'no_show' } });
+    expect(mails!.find((m) => m.template === 'host_booking_cancelled')?.data).toMatchObject({ by: 'no_show', host_earning_sen: kept - commission });
+  });
+
+  test('an admin settles a handover the host refused, as a no-show at once or with a full refund, and the host cannot mark a no-show', async ({ browser }, testInfo) => {
+    test.setTimeout(300_000);
+    const tag = testInfo.project.name;
+    const renterMail = testEmail(`rules-refused-renter-${tag}`);
+    const adminMail = testEmail(`rules-refused-admin-${tag}`);
+    emails.push(renterMail, adminMail);
+    const { id: renterId } = await newPage(browser, renterMail);
+    const { page: admin, id: adminId } = await newPage(browser, adminMail);
+    await db.from('profiles').update({ role: 'admin' }).eq('id', adminId);
+    const { page: host } = await newPage(browser, testEmail(`host-ns${tag}`));
+    const first = await paidBooking(klLocal(4, 10), renterMail, renterId, noShowCar!.id);
+    const second = await paidBooking(klLocal(7, 10), renterMail, renterId, noShowCar!.id);
+    const a = await row(first.id);
+    const refuse = (id: string) => db.from('bookings').update({ handover_refused_at: new Date().toISOString(), handover_refused_note: 'Lesen tidak sepadan' }).eq('id', id);
+    await refuse(first.id);
+    await refuse(second.id);
+
+    // --- The host who refused cannot mark a no-show: the page says it waits for the admin ---
+    await movePickup(second.id, -300);
+    await host.goto(`/host/bookings/${second.id}`);
+    await expect(host.locator('#no-show').getByTestId('host-no-show-waits')).toContainText('Admin akan memutuskan langkah seterusnya');
+    await expect(host.getByRole('button', { name: 'Tandakan tidak hadir' })).toHaveCount(0);
+    await movePickup(second.id, 60 * 24 * 7);
+
+    // --- The admin sees both ways with their amounts; a full refund returns all of it and the host earns nothing ---
+    const total = a.rental_total_sen + a.service_fee_sen + a.deposit_sen;
+    const half = Math.round(a.rental_total_sen / 2);
+    const kept = a.rental_total_sen - half;
+    const commission = Math.round((kept * Number(a.commission_pct)) / 100);
+    await admin.goto(`/admin/bookings/${first.id}`);
+    const refusedSection = admin.locator('#refused');
+    await expect(refusedSection.getByTestId('refused-full-refund')).toHaveText(rm(total));
+    await expect(refusedSection.getByTestId('refused-full-earning')).toHaveText('RM0');
+    await expect(refusedSection.getByTestId('refused-no-show-refund')).toHaveText(rm(half + a.deposit_sen));
+    await expect(refusedSection.getByTestId('refused-no-show-earning')).toHaveText(rm(kept - commission));
+    await expectNoHorizontalOverflow(admin, 'admin refused handover (ms)');
+    await setLanguage(admin, 'en');
+    await expect(refusedSection.getByRole('button', { name: 'Treat as a no-show' })).toBeVisible();
+    await expect(refusedSection.getByRole('button', { name: 'Full refund' })).toBeVisible();
+    await expectNoHorizontalOverflow(admin, 'admin refused handover (en)');
+    await setLanguage(admin, 'ms');
+    await refusedSection.getByRole('button', { name: 'Bayaran balik penuh' }).click();
+    await expect(admin.getByRole('dialog')).toContainText(rm(total));
+    await admin.getByRole('button', { name: 'Ya, teruskan' }).click();
+    await expect(admin.getByTestId('cancellation-settlement')).toContainText('Admin (bayaran balik penuh)');
+    const full = await row(first.id);
+    expect(full.cancellation_outcome).toMatchObject({ by: 'admin_full', refundPct: 100, hostEarningSen: 0 });
+    expect(full.cancellation_settled_at).not.toBeNull();
+    expect((await refunds(first.id)).map((r) => [r.purpose, r.amount_sen])).toEqual([['rental', a.rental_total_sen], ['service_fee', a.service_fee_sen]]);
+    await expect(admin.locator('#refused')).toHaveCount(0);
+
+    // --- As a no-show: the pickup time is still ahead, yet it is allowed at once; the last tier gives the host its half ---
+    await admin.goto(`/admin/bookings/${second.id}`);
+    await admin.locator('#refused').getByRole('button', { name: 'Kira sebagai tidak hadir' }).click();
+    await admin.getByRole('button', { name: 'Ya, teruskan' }).click();
+    await expect(admin.getByTestId('cancellation-settlement')).toContainText('Penyewa tidak hadir · bayaran balik sewa 50%');
+    const noShow = await row(second.id);
+    expect(noShow.cancellation_outcome).toMatchObject({ by: 'no_show', refundPct: 50, hostEarningSen: kept - commission });
+    expect(noShow.cancellation_settled_at).not.toBeNull();
+    const { data: audits } = await db.from('audit_log').select('action, metadata').eq('booking_id', second.id).eq('action', 'booking.no_show_marked');
+    expect(audits).toHaveLength(1);
+    expect(audits![0].metadata).toMatchObject({ by: 'admin', handover_refused: true });
   });
 });

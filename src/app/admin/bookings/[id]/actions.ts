@@ -10,7 +10,7 @@ import { assertAdmin, type SessionUser } from '@/lib/auth';
 import { cancelBooking, type CancelResult } from '@/lib/cancellation';
 import { awardDeduction, releaseDeposit } from '@/lib/deposit';
 import { enqueueEmail } from '@/lib/email/outbox';
-import { confirmHandover, readingsFromForm, saveHandoverReadings } from '@/lib/handover';
+import { confirmHandover, readingsFromForm, saveHandoverReadings, settleUnattended, type UnattendedChoice } from '@/lib/handover';
 import { isHandoverKind } from '@/lib/handover-rules';
 import { formatRM, parseRM } from '@/lib/money';
 import { isRefundPurpose, issueRefund, refundable } from '@/lib/refunds';
@@ -500,4 +500,34 @@ export async function cancelBookingAction(_prev: FormState, form: FormData): Pro
   revalidatePath('/admin/calendar');
   revalidatePath(`/bookings/${id}`);
   return { ok: cancelledMessage(['Tempahan dibatalkan dan tarikh dilepaskan.', 'Booking cancelled and the dates released.'], result) };
+}
+
+/**
+ * Closes a booking whose car was not taken, with the amounts the admin was shown (sent back with the form): when either
+ * has changed nothing is cancelled. settleUnattended holds the rules; this only reads the form and words the result.
+ */
+async function settleUnattendedBy(form: FormData, by: UnattendedChoice, lead: Msg): Promise<FormState> {
+  const actor = await admin();
+  if (!actor) return { error: FORBIDDEN };
+  const id = bookingId(form);
+  if (!id) return { error: INVALID_INPUT };
+  const result = await settleUnattended({ bookingId: id, by, shown: { refund: str(form, 'shown_refund'), earning: str(form, 'shown_earning') } }, { user: actor, role: 'admin' });
+  refresh(id);
+  if (!result.ok) return { error: result.error };
+  revalidatePath('/admin');
+  revalidatePath(`/bookings/${id}`);
+  return { ok: cancelledMessage(lead, result.done) };
+}
+
+/**
+ * Marks the renter a no-show: the booking is cancelled and settled under the last tier of the car's rule. Allowed once the
+ * wait after the pickup time has passed; a booking whose handover the host refused may be treated as a no-show at once.
+ */
+export async function markNoShowAction(_prev: FormState, form: FormData): Promise<FormState> {
+  return settleUnattendedBy(form, 'no_show', ['Penyewa ditanda tidak hadir dan tempahan dibatalkan.', 'The renter was marked a no-show and the booking cancelled.']);
+}
+
+/** For a handover the host refused: cancels the booking and refunds everything. */
+export async function refundRefusedHandoverAction(_prev: FormState, form: FormData): Promise<FormState> {
+  return settleUnattendedBy(form, 'admin_full', ['Tempahan dibatalkan dan semuanya dipulangkan.', 'The booking was cancelled and everything refunded.']);
 }
