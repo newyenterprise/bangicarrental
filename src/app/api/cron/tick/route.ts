@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { settlePendingCancellations } from '@/lib/cancellation';
+import { cancelForExpiredPapers, enforceVerificationDeadlines } from '@/lib/deadlines';
 import { releaseDueDeposits, scheduleMissedReleases } from '@/lib/deposit';
 import { processOutbox } from '@/lib/email/outbox';
 import { env } from '@/lib/env';
@@ -38,6 +39,10 @@ export async function POST(request: Request) {
   };
 
   const holds = await run('holds', reconcileExpiredHolds);
+  // Bookings the renter did not finish verifying by the deadline, and bookings whose car's papers ran out before pickup,
+  // are cancelled here. They run before the settlement step, so a booking cancelled in this tick is settled in this tick.
+  const verification = await run('verification_deadlines', enforceVerificationDeadlines);
+  const expiredPapers = await run('expired_papers', cancelForExpiredPapers);
   // A cancellation whose settlement stopped half way is finished here (each money step once: its own key). It runs
   // before the deposit steps, so a deposit it makes due back is returned in this same tick.
   const cancellations = await run('cancellations', settlePendingCancellations);
@@ -55,5 +60,5 @@ export async function POST(request: Request) {
   // Retention only needs to run occasionally; once an hour is plenty.
   const retention = new Date().getMinutes() === 7 ? await run('retention', purgeExpiredDocuments) : 'skipped';
 
-  return NextResponse.json({ ok: true, holds, cancellations, deposit_catch_up: depositCatchUp, deposits, earnings, reminders, expired, emails, retention });
+  return NextResponse.json({ ok: true, holds, verification, expired_papers: expiredPapers, cancellations, deposit_catch_up: depositCatchUp, deposits, earnings, reminders, expired, emails, retention });
 }

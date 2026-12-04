@@ -1,3 +1,4 @@
+import { verificationDeadline } from '../deadline-rules';
 import { fmt, type Locale } from '../i18n/config';
 import { ms } from '../i18n/ms';
 import { en } from '../i18n/en';
@@ -14,6 +15,7 @@ export type EmailTemplate =
   | 'ready_for_pickup'
   | 'request_outcome'
   | 'booking_cancelled'
+  | 'verification_reminder'
   | 'refund_issued'
   | 'refund_bank_details_needed'
   | 'admin_booking_paid'
@@ -22,6 +24,7 @@ export type EmailTemplate =
   | 'admin_refund_pending'
   | 'admin_deposit_release_failed'
   | 'admin_cancellation_unsettled'
+  | 'admin_verification_overdue'
   | 'admin_request_received'
   | 'admin_agreement_signed'
   | 'host_booking_paid'
@@ -172,7 +175,7 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
 
   switch (template) {
     case 'payment_confirmed': {
-      const deadline = new Date(new Date(booking.starts_at).getTime() - settings.verification_deadline_hours * 3600_000);
+      const deadline = verificationDeadline(new Date(booking.starts_at), new Date(booking.paid_at ?? booking.created_at), settings.verification_deadline_hours);
       const blocks: Block[] = [
         greeting,
         { p: fmt(e.paymentConfirmedBody, { amount: formatRM(booking.total_sen) }) },
@@ -234,6 +237,9 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
       const blocks: Block[] = [greeting, { p: e.cancelledBody }, summary];
       // The renter's own reason is not a note from the owner.
       if (str('reason') && str('by') !== 'renter' && str('by') !== 'deadline') blocks.push({ p: e.ownerNote }, { quote: str('reason') });
+      // A deadline the renter missed and papers that ran out are not the renter's own cancellation: say which it was.
+      if (str('by') === 'deadline') blocks.push({ p: e.cancelledByDeadline });
+      if (str('by') === 'expired_papers') blocks.push({ p: e.cancelledByPapers });
       const refund = typeof data.refund === 'object' && data.refund !== null ? (data.refund as Record<string, unknown>) : null;
       if (refund) {
         const sen = (key: string) => (typeof refund[key] === 'number' ? (refund[key] as number) : 0);
@@ -259,6 +265,18 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
       }
       blocks.push({ button: [e.openDashboard, bookingUrl] });
       return done(fmt(e.cancelledSubject, { reference }), blocks);
+    }
+    // Sent once, within a day of the verification deadline, to a renter who still owes driver details or a signature.
+    case 'verification_reminder': {
+      const given = new Date(str('deadline'));
+      const deadline = formatDateTime(Number.isNaN(given.getTime()) ? verificationDeadline(new Date(booking.starts_at), new Date(booking.paid_at ?? booking.created_at), settings.verification_deadline_hours) : given, locale);
+      return done(fmt(e.verificationReminderSubject, { reference, deadline }), [
+        greeting,
+        { p: fmt(e.verificationReminderBody, { reference, deadline }) },
+        summary,
+        { button: [e.openDashboard, bookingUrl] },
+        access,
+      ]);
     }
     // A refund the admin paid by bank transfer names the transfer's reference; a card refund went back to the original payment method.
     case 'refund_issued': {
@@ -357,7 +375,7 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
     // Who cancelled, and what the host earns from it (and any penalty).
     case 'host_booking_cancelled': {
       const by = str('by');
-      const who = by === 'host' || by === 'expired_papers' || by === 'no_show' ? by : by.startsWith('admin') ? 'admin' : 'renter';
+      const who = by === 'host' || by === 'expired_papers' || by === 'no_show' || by === 'deadline' ? by : by.startsWith('admin') ? 'admin' : 'renter';
       const rows: [string, string][] = [];
       if (typeof data.host_earning_sen === 'number' && data.host_earning_sen > 0) rows.push([e.hostCancelledEarning, formatRM(data.host_earning_sen)]);
       if (typeof data.host_penalty_sen === 'number' && data.host_penalty_sen > 0) rows.push([e.hostCancelledPenalty, formatRM(data.host_penalty_sen)]);
@@ -382,6 +400,15 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
         { button: ['Buka tempahan / Open booking', adminUrl] },
       ]);
     }
+    // The deadline passed on a booking that is waiting for the admin (a review, an agreement, a payment): it is not cancelled.
+    case 'admin_verification_overdue':
+      return done(`Pengesahan tertunggak / Verification overdue · ${reference}`, [
+        {
+          p: 'Tarikh akhir pengesahan telah lalu dan tempahan ini belum sedia untuk diambil, tetapi langkah seterusnya di pihak admin (semakan pemandu, perjanjian atau bayaran). Tempahan tidak dibatalkan. / The verification deadline has passed and this booking is not ready for pickup, but the next step is the admin’s (a driver review, the agreement or a payment). The booking was not cancelled.',
+        },
+        summary,
+        { button: ['Buka tempahan / Open booking', adminUrl] },
+      ]);
     case 'admin_return_problem':
       return done(`Masalah semasa pemulangan / Problem at return · ${reference}`, [
         { p: 'Kereta telah dipulangkan dengan masalah. Semak dan selesaikan deposit. / The car was returned with a problem. Review it and settle the deposit.' },

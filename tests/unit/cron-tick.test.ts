@@ -6,12 +6,16 @@ const step = (name: string, result: unknown) => async () => {
   if (result instanceof Error) throw result;
   return result;
 };
-const steps = vi.hoisted(() => ({ catchUp: null as unknown }));
+const steps = vi.hoisted(() => ({ catchUp: null as unknown, verification: null as unknown }));
 vi.mock('@/lib/deposit', () => ({
   scheduleMissedReleases: () => (steps.catchUp instanceof Error ? step('deposit_catch_up', steps.catchUp)() : step('deposit_catch_up', 2)()),
   releaseDueDeposits: () => step('deposits', 1)(),
 }));
 vi.mock('@/lib/payments', () => ({ reconcileExpiredHolds: () => step('holds', 0)() }));
+vi.mock('@/lib/deadlines', () => ({
+  enforceVerificationDeadlines: () => (steps.verification instanceof Error ? step('verification_deadlines', steps.verification)() : step('verification_deadlines', { cancelled: 1, alerted: 0, reminded: 2 })()),
+  cancelForExpiredPapers: () => step('expired_papers', 1)(),
+}));
 vi.mock('@/lib/cancellation', () => ({ settlePendingCancellations: () => step('cancellations', 1)() }));
 vi.mock('@/lib/host/ledger', () => ({ recordMissedEarnings: () => step('earnings', 0)() }));
 vi.mock('@/lib/host/expiry', () => ({ sendExpiryReminders: () => step('reminders', 0)(), flagExpiredListings: () => step('expired', 0)() }));
@@ -25,6 +29,7 @@ const tick = () => POST(new Request('http://x.test/api/cron/tick', { method: 'PO
 beforeEach(() => {
   order.length = 0;
   steps.catchUp = null;
+  steps.verification = null;
 });
 
 describe('the scheduled task', () => {
@@ -38,6 +43,22 @@ describe('the scheduled task', () => {
     const body = await (await tick()).json();
     expect(order.indexOf('cancellations')).toBeLessThan(order.indexOf('deposit_catch_up'));
     expect(body).toMatchObject({ cancellations: 1 });
+  });
+
+  it('cancels unverified bookings and bookings with expired papers before it settles cancellations, so they are settled in the same tick', async () => {
+    const body = await (await tick()).json();
+    expect(order.indexOf('verification_deadlines')).toBeLessThan(order.indexOf('cancellations'));
+    expect(order.indexOf('expired_papers')).toBeLessThan(order.indexOf('cancellations'));
+    expect(body).toMatchObject({ verification: { cancelled: 1, alerted: 0, reminded: 2 }, expired_papers: 1 });
+  });
+
+  it('carries on with the other steps when the verification deadlines fail', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    steps.verification = new Error('bookings not loaded: 08006');
+    const body = await (await tick()).json();
+    expect(body).toMatchObject({ ok: true, verification: { error: true }, expired_papers: 1, cancellations: 1 });
+    expect(console.error).toHaveBeenCalledWith('[cron] verification_deadlines failed', 'bookings not loaded: 08006');
+    vi.restoreAllMocks();
   });
 
   it('carries on with the other steps when the catch-up fails', async () => {

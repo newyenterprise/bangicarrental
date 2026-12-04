@@ -138,7 +138,16 @@ test.describe('renter and admin journey', () => {
     await expect(renter.getByTestId('deposit-amount')).toHaveText('RM500');
     await expect(renter.getByTestId('total-amount')).toHaveText('RM1,235');
     await expect(renter.getByText('Perlu dibayar semasa ambil kereta')).toHaveCount(0);
+    // While the renter still owes driver details, the page shows the deadline and what happens if it is missed.
+    const deadlineNote = renter.getByTestId('verification-deadline');
+    await expect(deadlineNote).toContainText('Lengkapkan sebelum');
+    await expect(deadlineNote).toContainText('dibatalkan secara automatik');
     await expectNoHorizontalOverflow(renter, 'renter booking (ms)');
+    await setLanguage(renter, 'en');
+    await expect(deadlineNote).toContainText('Complete by');
+    await expect(deadlineNote).toContainText('cancelled automatically');
+    await expectNoHorizontalOverflow(renter, 'renter booking deadline (en)');
+    await setLanguage(renter, 'ms');
 
     // The booking's main driver now belongs to the renter's account and is the renter themselves.
     const { data: link } = await db.from('booking_drivers').select('driver_id').eq('booking_id', bookingId).eq('is_primary', true).single();
@@ -169,6 +178,8 @@ test.describe('renter and admin journey', () => {
     // Submitting from a booking goes back to that booking.
     await expect(renter).toHaveURL(new RegExp(`${bookingUrl}$`));
     await expect(renter.getByTestId('next-review')).toBeVisible();
+    // Waiting for the admin's review: the renter owes nothing, so no deadline is shown.
+    await expect(renter.getByTestId('verification-deadline')).toHaveCount(0);
 
     // --- Admin: finds the driver once in the review queue, asks for a correction the renter can see ---
     admin = await newPage(browser, adminEmail);

@@ -297,7 +297,7 @@ describe('emails', () => {
     'booking_cancelled', 'refund_issued', 'admin_booking_paid', 'admin_documents_review', 'admin_payment_attention',
     'admin_request_received', 'admin_agreement_signed', 'host_booking_paid', 'host_booking_cancelled', 'admin_booking_on_unlisted_car',
     'admin_return_problem', 'admin_handover_refused', 'refund_bank_details_needed', 'admin_refund_pending',
-    'admin_deposit_release_failed', 'admin_cancellation_unsettled',
+    'admin_deposit_release_failed', 'admin_cancellation_unsettled', 'verification_reminder', 'admin_verification_overdue',
   ];
   const data = { driver: 'Aina', reason: 'Gambar lesen kabur', kind: 'cancellation', status: 'approved', response: 'OK', amount_sen: 20000 };
 
@@ -374,7 +374,7 @@ describe('emails', () => {
 
     it.each([
       ['renter', 'The renter cancelled this booking.'],
-      ['deadline', 'The renter cancelled this booking.'],
+      ['deadline', 'did not finish verification by the deadline'],
       ['admin_policy', 'cancelled by the admin'],
       ['admin_full', 'cancelled by the admin'],
       ['host', 'You cancelled this booking.'],
@@ -594,6 +594,56 @@ describe('emails', () => {
       expect(admin).toContain(line);
     }
     expect(admin).toContain('RM1,235');
+  });
+
+  describe('the verification deadline in emails', () => {
+    // Pickup 3 Jan 2031 10:00 Kuala Lumpur; the setting gives 24 hours, so the normal deadline is 2 Jan 10:00.
+    const args = (over: Partial<Booking> = {}) => ({ booking: booking(over), modelName: 'Nissan Serena', settings, appUrl: 'https://x.test' });
+
+    it.each([
+      ['ms', 'Lengkapkan tempahan anda sebelum', 'dibatalkan secara automatik', 'peraturan pembatalan kereta'],
+      ['en', 'Finish your booking before', 'cancelled automatically', 'cancellation rule'],
+    ] as const)('reminds the renter of the deadline and what happens when it is missed (%s)', (locale, subject, consequence, rule) => {
+      const email = renderEmail('verification_reminder', { ...args(), locale, data: { deadline: '2031-01-02T02:00:00Z' } });
+      expect(email.subject).toContain(subject);
+      expect(email.subject).toContain('BCR-TEST22');
+      expect(email.text).toContain(consequence);
+      expect(email.text).toContain(rule);
+      // The deadline is shown in Kuala Lumpur time: 02:00 UTC is 10:00 there.
+      expect(email.text).toContain('2 Jan 2031, 10:00');
+      expect(email.html).toContain('https://x.test/bookings/b1');
+    });
+
+    it('works the deadline out from the booking when an older reminder carries none', () => {
+      const email = renderEmail('verification_reminder', { ...args(), locale: 'en', data: {} });
+      expect(email.text).toContain('Thu, 2 Jan 2031, 10:00 am');
+    });
+
+    it('tells the admin a booking waiting on them is past its deadline and was not cancelled, in both languages', () => {
+      const email = renderEmail('admin_verification_overdue', { ...args(), locale: 'ms', data: { deadline: '2031-01-02T02:00:00Z' } });
+      expect(email.subject).toBe('Pengesahan tertunggak / Verification overdue · BCR-TEST22');
+      expect(email.text).toContain('Tempahan tidak dibatalkan');
+      expect(email.text).toContain('The booking was not cancelled');
+      expect(email.html).toContain('https://x.test/admin/bookings/b1');
+    });
+
+    it('gives the payment email the deadline the scheduled task will enforce: 3 hours from a late payment', () => {
+      // Paid at 21:00 Kuala Lumpur on 2 Jan, 13 hours before pickup: the normal deadline (2 Jan 10:00) is already past.
+      const late = renderEmail('payment_confirmed', { ...args({ paid_at: '2031-01-02T13:00:00Z' }), locale: 'en', data: {} }).text;
+      expect(late).toContain('sign the rental agreement by Fri, 3 Jan 2031, 12:00 am');
+      const early = renderEmail('payment_confirmed', { ...args(), locale: 'en', data: {} }).text;
+      expect(early).toContain('sign the rental agreement by Thu, 2 Jan 2031, 10:00 am');
+    });
+
+    it.each([
+      ['ms', 'deadline', 'tarikh akhir'],
+      ['en', 'deadline', 'by the deadline'],
+      ['ms', 'expired_papers', 'dipulangkan sepenuhnya'],
+      ['en', 'expired_papers', 'refunded in full'],
+    ] as const)('says in the renter’s cancellation email why a booking cancelled for %2$s was cancelled (%1$s)', (locale, by, sentence) => {
+      const email = renderEmail('booking_cancelled', { ...args(), locale, data: { by, reason: 'x', outcome: { refundPct: 100 }, refund: { rental_sen: 70000, service_fee_sen: 3500, deposit_sen: 50000, total_sen: 123500 }, method: 'card' } });
+      expect(email.text).toContain(sentence);
+    });
   });
 
   it('keeps the old wording for a booking made before the deposit was paid online', () => {
