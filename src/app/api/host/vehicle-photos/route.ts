@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { audit } from '@/lib/audit';
 import { getSessionUser } from '@/lib/auth';
-import { getCarPhotos, resolveCarActor, revalidateCar, touchVehicle } from '@/lib/host/listings';
+import { getCarPhotos, notifyListingChanged, resolveCarActor, revalidateCar, touchVehicle } from '@/lib/host/listings';
 import { stripImageMetadata } from '@/lib/image-metadata';
 import { MAX_LISTING_PHOTOS, MAX_LISTING_PHOTO_BYTES, hostCanEditListing } from '@/lib/host/rules';
 import { BUCKETS, removeObjects, sniffFile } from '@/lib/storage';
@@ -39,7 +39,7 @@ export async function POST(request: Request) {
   // Not signed in, not their car and not a car at all look the same.
   if (!ctx) return fail('errUpload', 404);
   if (!(file instanceof File)) return fail('errUpload', 400);
-  const { vehicle, user, role } = ctx;
+  const { vehicle, host, user, role } = ctx;
   if (role === 'host' && !hostCanEditListing(vehicle.listing_status)) return fail('errUpload', 409);
 
   if (file.size === 0) return fail('errFileType', 415);
@@ -88,6 +88,8 @@ export async function POST(request: Request) {
     entityId: vehicle.id,
     metadata: { photo_id: created.id, size_bytes: clean.length, mime_type: type.mime, by: role },
   });
+  // A new photo on an approved car is shown without a review: the admin is told.
+  await notifyListingChanged({ vehicle, host, by: role, changes: ['photos'] });
   revalidateCar(vehicle.id);
   return NextResponse.json({ ok: true, photo: { id: created.id } }, { headers: { 'Cache-Control': 'no-store' } });
 }

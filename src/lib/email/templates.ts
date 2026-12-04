@@ -37,6 +37,7 @@ export type EmailTemplate =
   | 'host_rejected'
   | 'host_suspended'
   | 'admin_listing_submitted'
+  | 'admin_listing_changed'
   | 'listing_approved'
   | 'listing_rejected'
   | 'host_document_expiring'
@@ -64,6 +65,7 @@ export const BOOKINGLESS_TEMPLATES: ReadonlySet<EmailTemplate> = new Set([
   'host_rejected',
   'host_suspended',
   'admin_listing_submitted',
+  'admin_listing_changed',
   'listing_approved',
   'listing_rejected',
   'host_document_expiring',
@@ -218,6 +220,7 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
     case 'host_rejected':
     case 'host_suspended':
     case 'admin_listing_submitted':
+    case 'admin_listing_changed':
     case 'listing_approved':
     case 'listing_rejected':
     case 'host_document_expiring':
@@ -477,6 +480,13 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
   }
 }
 
+/** What a host changed on an approved car without a review, for the operator's bilingual alert. */
+const LISTING_CHANGE: Record<string, string> = {
+  photos: 'Gambar / Photos',
+  description_ms: 'Penerangan (BM) / Description (Malay)',
+  description_en: 'Penerangan (BI) / Description (English)',
+};
+
 /** A car paper's expiry date key (YYYY-MM-DD) as a readable date. */
 const expiryDate = (key: string, locale: Locale) => (/^\d{4}-\d{2}-\d{2}$/.test(key) ? formatDate(klDayStart(key), locale) : '-');
 
@@ -547,6 +557,18 @@ function renderBookinglessEmail(template: EmailTemplate, ctx: Context): Rendered
         { p: `${name} menghantar ${str('car')} untuk semakan. / ${name} sent ${str('car')} for review.` },
         { button: ['Semak sekarang / Review now', `${appUrl}/admin/listings/${str('vehicle_id')}`] },
       ]);
+    // A host changed what an approved car shows without a review: the car stays as it is, and the admin looks.
+    case 'admin_listing_changed': {
+      const changes = Array.isArray(data.changes) ? (data.changes as unknown[]).filter((c): c is string => typeof c === 'string' && c in LISTING_CHANGE) : [];
+      return done(`Kereta diubah tanpa semakan / Car changed without review · ${str('car')}`, [
+        {
+          p: `${name} mengubah ${str('car')}. Perubahan ini dipaparkan tanpa semakan dan status kereta tidak berubah; semak sama ada ia sesuai. / ${name} changed ${str('car')}. These changes are shown without a review and the car keeps its status; check that they are suitable.`,
+        },
+        { rows: changes.map((c) => [LISTING_CHANGE[c], 'Diubah / Changed'] as [string, string]) },
+        { p: 'Perubahan lain dalam jam yang sama tidak diemel; halaman kereta menunjukkan keadaan semasa. / Further changes within the same hour are not emailed; the car’s page shows it as it is now.' },
+        { button: ['Semak sekarang / Review now', `${appUrl}/admin/listings/${str('vehicle_id')}`] },
+      ]);
+    }
     case 'listing_approved':
       return done(fmt(e.listingApprovedSubject, { car: str('car') }), [
         { p: fmt(e.listingApprovedBody, { name, car: str('car') }) },

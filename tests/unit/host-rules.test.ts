@@ -5,6 +5,7 @@ import {
   canDecideListing,
   canSubmitListing,
   canTogglePause,
+  descriptionChanges,
   hasBlockers,
   flaggedHosts,
   hostCancellationFlag,
@@ -12,12 +13,14 @@ import {
   MAX_PICKUP_INSTRUCTIONS,
   isListingDecision,
   listingBlockers,
+  listingChangedKey,
   listingMissing,
   needsReview,
   normalisePostcode,
   pickupInstructionsFor,
   postcodeAllowed,
   rateIssues,
+  reportsUnreviewedChanges,
   statusAfterHostChange,
   vehicleAgeOk,
 } from '@/lib/host/rules';
@@ -366,5 +369,25 @@ describe('flaggedHosts', () => {
   it('lists nobody when no host reaches the count', () => {
     expect(flaggedHosts([at('a', 1), at('b', 1)], now, 2, 90)).toEqual([]);
     expect(flaggedHosts([], now, 1, 90)).toEqual([]);
+  });
+});
+
+describe('changes to an approved car that skip review', () => {
+  it('are reported for a listed or paused car only', () => {
+    const reported = (['draft', 'pending_review', 'listed', 'paused', 'rejected', 'suspended'] as ListingStatus[]).filter(reportsUnreviewedChanges);
+    expect(reported).toEqual(['listed', 'paused']);
+  });
+
+  it('name the description that changed, ignoring spaces the form trims', () => {
+    const before = { description_ms: 'Kereta bersih', description_en: 'Clean car' };
+    expect(descriptionChanges(before, { description_ms: ' Kereta bersih ', description_en: 'Clean car' })).toEqual([]);
+    expect(descriptionChanges(before, { description_ms: 'Kereta bersih', description_en: 'Very clean car' })).toEqual(['description_en']);
+    expect(descriptionChanges(before, { description_ms: '', description_en: '' })).toEqual(['description_ms', 'description_en']);
+  });
+
+  it('are told to the admin once per car per hour', () => {
+    expect(listingChangedKey('v1', new Date('2031-01-05T03:00:00Z'))).toBe(listingChangedKey('v1', new Date('2031-01-05T03:59:59Z')));
+    expect(listingChangedKey('v1', new Date('2031-01-05T03:59:59Z'))).not.toBe(listingChangedKey('v1', new Date('2031-01-05T04:00:00Z')));
+    expect(listingChangedKey('v1', new Date('2031-01-05T03:00:00Z'))).not.toBe(listingChangedKey('v2', new Date('2031-01-05T03:00:00Z')));
   });
 });

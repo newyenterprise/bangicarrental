@@ -15,7 +15,7 @@ The deploy steps and the pre-flight and post-deploy queries are in `README.md` (
 ## Fix before community bookings are switched on (stage 2)
 
 - ~~**Listing photos:** content-credential data (JPEG APP11, PNG `caBX`, WebP C2PA chunks) is not stripped and can carry a location. GPS, XMP and text chunks are already removed. `src/lib/image-metadata.ts`.~~ Done in stage 2B.
-- **Listed cars change without review:** a host can replace the photos or rewrite the description of a listed car with no admin review.
+- ~~**Listed cars change without review:** a host can replace the photos or rewrite the description of a listed car with no admin review.~~ Done in stage 2B: the admin is emailed (`admin_listing_changed`, once per car per hour) and the car stays listed.
 - ~~**Host notes visible to renters:** a renter can read `bookings.handover_refused_note` and `handovers.problem_note` for their own booking through the API. The pages do not show them.~~ Done in stage 2B: the notes are in `handover_notes` (`20261205000400`), which only admins and the car's host read.
 - **Host applications:** an upload can race an approval; superseding an old document ignores a query error; a settings save can report success when nothing was saved; editing a waiting application moves it to the back of the queue; the postcode is not rechecked at approval.
 - **No email when a car is suspended.** The host sees the reason on the car page only.

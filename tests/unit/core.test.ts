@@ -579,6 +579,22 @@ describe('emails', () => {
     expect(renderEmail('listing_approved', args).text).toContain('Aina');
   });
 
+  it.each(['ms', 'en'] as const)('renders the unreviewed listing change alert in %s with what changed and the car\'s link', (locale) => {
+    expect(BOOKINGLESS_TEMPLATES.has('admin_listing_changed')).toBe(true);
+    const email = renderEmail('admin_listing_changed', {
+      booking: null, modelName: '', settings, locale,
+      data: { name: 'Aina', car: 'Perodua Myvi · WXY 1234', vehicle_id: 'v1', changes: ['photos', 'description_en', 'bogus'] },
+      appUrl: 'https://x.test',
+    });
+    expect(email.subject).toContain('Perodua Myvi · WXY 1234');
+    expect(email.html).toContain('https://x.test/admin/listings/v1');
+    expect(email.text).toContain('Gambar / Photos');
+    expect(email.text).toContain('Penerangan (BI) / Description (English)');
+    expect(email.text).not.toContain('Description (Malay)');
+    expect(email.text).not.toContain('bogus');
+    expect(email.html + email.text).not.toMatch(/\{\w+\}|undefined|BCR-/);
+  });
+
   it('lists the rental, the service fee, the deposit and the total paid in the payment emails, in both languages', () => {
     const args = { booking: booking(), modelName: 'Nissan Serena', settings, data: {}, appUrl: 'https://x.test' };
     const ms = renderEmail('payment_confirmed', { ...args, locale: 'ms' }).text;

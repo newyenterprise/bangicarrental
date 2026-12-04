@@ -17,14 +17,18 @@ import { assertHostVehicle } from './auth';
 import { rateIssueMessage } from './limits';
 import {
   MAX_PICKUP_INSTRUCTIONS,
+  descriptionChanges,
   hostCanEditListing,
+  listingChangedKey,
   listingBlockers,
   needsReview,
   normalisePostcode,
   rateIssues,
+  reportsUnreviewedChanges,
   statusAfterHostChange,
   vehicleAgeOk,
   type ListingBlockers,
+  type UnreviewedChange,
 } from './rules';
 
 /** The papers a car needs, uploaded through POST /api/host/documents with a vehicle_id. */
@@ -155,6 +159,24 @@ export async function notifyListingSubmitted(vehicle: Vehicle, model: VehicleMod
     locale: 'ms',
     template: 'admin_listing_submitted',
     data: { name: host.display_name || host.legal_name || '-', car: carName(model, vehicle), vehicle_id: vehicle.id },
+  });
+}
+
+/**
+ * Tells the admin that a host changed the photos or a description of an approved car, which stays as it is (listed
+ * or paused): those changes go live without a review. Once per car per hour; an admin's own change is not reported.
+ * Never holds back the change when the email cannot be queued.
+ */
+export async function notifyListingChanged(input: { vehicle: Vehicle; host: Host; by: 'host' | 'admin'; changes: UnreviewedChange[]; at?: Date }): Promise<void> {
+  const { vehicle, host, by, changes } = input;
+  if (by !== 'host' || changes.length === 0 || !reportsUnreviewedChanges(vehicle.listing_status)) return;
+  const { data: model } = await createServiceClient().from('vehicle_models').select('name').eq('id', vehicle.model_id).maybeSingle();
+  await enqueueEmail({
+    dedupeKey: listingChangedKey(vehicle.id, input.at ?? new Date()),
+    to: 'admin',
+    locale: 'ms',
+    template: 'admin_listing_changed',
+    data: { name: host.display_name || host.legal_name || '-', car: carName({ name: model?.name ?? '-' }, vehicle), vehicle_id: vehicle.id, changes },
   });
 }
 
@@ -328,6 +350,8 @@ export async function saveCar(input: {
     metadata: { changed, ...(statusChanged ? { status: [existing.listing_status, nextStatus] } : {}), by: mode },
   });
   if (statusChanged) await notifyListingSubmitted({ ...existing, ...row }, model, host, now);
+  // A car that stays approved shows a new description at once: the admin is told.
+  else await notifyListingChanged({ vehicle: { ...existing, ...row }, host, by: mode, changes: descriptionChanges(existing, row) });
   revalidateCar(existing.id);
   return {
     state: {

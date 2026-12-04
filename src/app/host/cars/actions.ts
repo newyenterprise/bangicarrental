@@ -12,6 +12,7 @@ import {
   blockerMessages,
   getCarBlockers,
   getCarPhotos,
+  notifyListingChanged,
   notifyListingSubmitted,
   resolveCarActor,
   revalidateCar,
@@ -126,7 +127,7 @@ export async function setCarPausedAction(_prev: FormState, form: FormData): Prom
 export async function removeCarPhotoAction(_prev: FormState, form: FormData): Promise<FormState> {
   const ctx = await resolveCarActor(str(form, 'vehicle_id'));
   if (!ctx) return { error: FORBIDDEN };
-  const { vehicle, user, role } = ctx;
+  const { vehicle, host, user, role } = ctx;
   if (role === 'host' && !hostCanEditListing(vehicle.listing_status)) return { error: SUSPENDED_MESSAGE };
   const photoId = Uuid.safeParse(form.get('photo_id'));
   if (!photoId.success) return { error: INVALID_INPUT };
@@ -142,6 +143,7 @@ export async function removeCarPhotoAction(_prev: FormState, form: FormData): Pr
   await removeObjects(BUCKETS.listingPhotos, [photo.storage_path]);
   await touchVehicle(vehicle.id);
   await audit({ actor: user, action: 'vehicle_photo.removed', entityType: 'vehicle', entityId: vehicle.id, metadata: { photo_id: photo.id, by: role } });
+  await notifyListingChanged({ vehicle, host, by: role, changes: ['photos'] });
   revalidateCar(vehicle.id);
   return { ok: ['Gambar dibuang.', 'Photo removed.'] };
 }

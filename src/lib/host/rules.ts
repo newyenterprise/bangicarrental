@@ -75,6 +75,29 @@ export function needsReview(before: Vehicle, after: Partial<Vehicle>): boolean {
   return REVIEWED_FIELDS.some((field) => field in after && after[field] !== before[field]);
 }
 
+/**
+ * What a host can change on an approved car without a new review: its photos and its two descriptions. They go
+ * live at once, so the admin is told and looks afterwards.
+ */
+export type UnreviewedChange = 'photos' | 'description_ms' | 'description_en';
+
+/**
+ * Whether the admin is told about a host's unreviewed change to a car in this status: a listed car, and a paused one,
+ * which was approved and can be resumed without a review. A car in draft or review is looked at anyway.
+ */
+export const reportsUnreviewedChanges = (status: ListingStatus): boolean => status === 'listed' || status === 'paused';
+
+/** Which description a save changed, compared as the form trims them. */
+export function descriptionChanges(
+  before: Pick<Vehicle, 'description_ms' | 'description_en'>,
+  after: Pick<Vehicle, 'description_ms' | 'description_en'>,
+): UnreviewedChange[] {
+  return (['description_ms', 'description_en'] as const).filter((field) => (before[field] ?? '').trim() !== (after[field] ?? '').trim());
+}
+
+/** The admin is told once per car per hour (the UTC clock hour): later changes in that hour are in the audit log. */
+export const listingChangedKey = (vehicleId: string, at: Date): string => `listing_changed:${vehicleId}:${at.toISOString().slice(0, 13)}`;
+
 export type ListingDecision = 'listed' | 'rejected' | 'suspended';
 
 /** The statuses an admin can give each decision from. */
