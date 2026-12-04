@@ -118,10 +118,7 @@ The money migrations of stage 2A (`20261204000100` to `20261204000700`: fees, th
 | `marketplace_stage_1_cleanup.sql` | Once, after the marketplace migrations (see above). |
 | `host_money_restrict.sql` | Once, after the stage 2B migrations and before community bookings are opened. Host ledger entries and payouts then stop a booking or host from being removed (they were removed with it), so a paid payout always adds up. `scripts/cleanup-test-data.mjs` removes test data's ledger rows first, so it works before and after. **Check the foreign keys on production before and after running it:** `select conname, confdeltype from pg_constraint where conrelid in ('host_ledger'::regclass,'host_payouts'::regclass) and contype='f'`. Before, the keys to `hosts` and `bookings` show `c` (cascade); after, they show `r` (restrict), and no other key has changed. |
 
-**To run at the stage 2B release,** in the Supabase SQL editor, after the stage 2B migrations (`20261205000100` to `20261205000500`) are applied and verified:
-
-1. `host_money_restrict.sql`, with the check above before and after. This is the only hand-run file of the release.
-2. `release_and_cancel.sql` and `marketplace_stage_1_cleanup.sql` were run at the first setup and the marketplace release. Run them only if they are not yet run on that project (they are safe to run again).
+**At the stage 2B release** (the booking rules), `host_money_restrict.sql` is the only hand-run file; when to run it is step 6 of [Deploying the booking-rules release](#deploying-the-booking-rules-release-stage-2b-in-this-order). `release_and_cancel.sql` and `marketplace_stage_1_cleanup.sql` were run at the first setup and the marketplace release; run them only if they are not yet run on that project (they are safe to run again).
 
 New tables added later get no API access by default only if you keep the pattern in `*_rls.sql`: enable RLS, revoke from `anon`/`authenticated`, grant `select` where needed.
 
@@ -304,6 +301,56 @@ From this release every new booking pays the service fee and the deposit online.
 
 Keep `community_bookings_enabled` **off** until the checklist is complete and the owner has confirmed the permit and insurance position (see [Opening community bookings](#membuka-tempahan-komuniti--opening-community-bookings)).
 
+### Deploying the booking-rules release (stage 2B), in this order
+
+This release brings the cancellation rules, the paperwork deadline the scheduled task enforces, request-first booking, date changes the host decides, and the opening checklist. Community bookings stay off; the business's own bookings go on throughout, so follow the steps in order.
+
+1. **Before anything, look at what is open on production.** In the Supabase SQL editor, list the confirmed bookings not yet picked up and the cancellation or date-change requests still waiting, and decide every waiting request in Admin > Bookings before the release (a renter cannot send a cancellation request after it):
+
+   ```sql
+   select reference, starts_at, source, payment_status, paid_at from bookings where status='confirmed' and rental_status='not_started' order by starts_at;
+   select count(*) from booking_requests where status='pending';
+   ```
+
+   Then check that every listed car's road tax and insurance dates are current, because from this release a booking is cancelled at pickup time when the car's recorded paper has run out:
+
+   ```sql
+   select registration_no, road_tax_expiry, insurance_expiry from vehicles where listing_status='listed';
+   ```
+
+   Correct any date that is out of date in Admin > Listings > the car.
+2. **Make the cancellation terms agree with the business car's rule.** Read the cancellation terms in Admin > Settings (BM and English) against the rule of the business's car, Moderate by default: a full refund 72 hours or more before pickup, half the rental after that (the service fee comes back only with a full refund; the deposit always comes back). New bookings show both the terms and the rule before payment, and the agreement prints the terms, so they must say the same thing. Change the terms, or the car's rule in step 7, until they do.
+3. **Apply the nine migrations, in order,** through the Supabase connector, and verify them as for stage 2A (`supabase migration list`, then mark them applied with `supabase migration repair --status applied`):
+   1. `20261205000100_cancellation_presets`
+   2. `20261205000200_cancellation_earning`
+   3. `20261205000300_requests`
+   4. `20261205000310_request_windows`
+   5. `20261205000330_host_date_change_requests`
+   6. `20261205000400_handover_notes`
+   7. `20261205000410_missed_earnings_one_by_one`
+   8. `20261205000420_payable_host_entries`
+   9. `20261205000500_fees_confirmed`
+4. **Deploy the new image straight after** and confirm it is healthy (`/api/health?deep=1`). Until it is live, the old image keeps writing handover notes to the old columns that `20261205000400` emptied, so check them once the new image is live:
+
+   ```sql
+   select count(*) from bookings where handover_refused_note is not null;
+   select count(*) from handovers where problem_note is not null and problem_note <> '';
+   ```
+
+   Both must be 0. If either is not, run the copy-and-blank statements at the end of `20261205000400_handover_notes.sql` again (the two `insert into public.handover_notes` statements and the two `update` statements after them), in the SQL editor: they copy only what is still in the old columns.
+5. **Check the scheduled task.** Its response (Coolify > Scheduled Tasks > `tick` > last run) must include the steps `requests`, `verification`, `expired_papers` and `cancellations`, and none of them may be `{"error":true}`.
+6. **Run `supabase/manual/host_money_restrict.sql`** in the SQL editor, with the foreign key check from [Supabase](#supabase) before and after: `select conname, confdeltype from pg_constraint where conrelid in ('host_ledger'::regclass,'host_payouts'::regclass) and contype='f'`. The script expects exactly three keys, `host_payouts_host_id_fkey`, `host_ledger_host_id_fkey` and `host_ledger_booking_id_fkey`: before, they show `c` (cascade); after, `r` (restrict). No other key changes.
+7. **Set each business car's cancellation rule and booking mode** in Admin > Listings > the car: the rule (Flexible, Moderate or Strict, as agreed in step 2) and whether it books at once or on request. New bookings take the rule the car has when they are made.
+
+**What changes for the business's own bookings:**
+
+- The paperwork deadline (`verification_deadline_hours` before pickup) is now enforced: a booking made from this release on whose renter has not finished driver details, a correction or the signature by then is cancelled automatically, under the car's rule. The renter always gets at least 3 hours, and a reminder, from the moment a step becomes theirs (the payment, a move of the dates, an agreement to sign, a correction asked for, or a document or driver they changed).
+- A booking made from this release on is cancelled with a full refund at pickup time if the car's recorded road tax or insurance ran out before the pickup date, so keep those dates current in Admin > Listings.
+- An admin's cancellation now always settles a refund under the choice made: the car's rule or a full refund.
+- Bookings made before this release keep the old behaviour: the renter has no self-cancel, and the scheduled task never cancels them for the deadline or the car's papers. The admin cancels them as before (the cancellation then uses the Moderate rule unless a full refund is chosen).
+- A booking stuck pending payment (a payment that needs attention, a payment stuck processing, a checkout that cannot be closed) is freed with **Release hold** on its admin page. It moves no money: refund anything received in the Payment section.
+- A car can be set to request-first whether or not community bookings are open.
+
 ## Membuka tempahan komuniti / Opening community bookings
 
 *Ringkasan:* tempahan untuk kereta hos komuniti dibuka dengan satu suis (`community_bookings_enabled`, Tetapan > Hos komuniti). Suis itu enggan dihidupkan selagi ada satu item senarai semak di Admin > Hari ini yang belum selesai, dan tempahan syarikat sendiri tidak pernah terhenti kerananya. Sebelum menghidupkannya, pemilik perlu mengesahkan kedudukan permit sewa-dan-pandu dan insurans. Bayaran balik Billplz dan bayaran kepada hos dibuat sendiri melalui pindahan bank.
@@ -343,8 +390,8 @@ The deposit is always returned. The service fee is returned only with a full ref
 
 1. **Unanswered requests lapse.** A request-first booking the host has not answered within `host_response_hours` (default 12; never later than the minimum notice before pickup) is marked lapsed, its dates are freed, and the renter and the host are emailed.
 2. **Unpaid holds expire.** A checkout hold past its time is closed and re-checked with the provider, then released; an accepted request the renter did not pay within `payment_window_hours` (default 12, with the same limit) is released the same way.
-3. **Verification deadline.** A booking paid online whose renter still owes driver details, a correction or a signature when the deadline comes (`verification_deadline_hours` before pickup, but at least 3 hours after payment or after the dates were moved) is cancelled as a late cancellation by the renter, under the car's rule. The renter is reminded once in the last 24 hours. A booking that is waiting on the admin (a review, a missing agreement, a payment problem) is never cancelled: the admin is emailed once instead.
-4. **Expired papers.** A confirmed booking not yet picked up whose car's road tax or insurance ran out before the pickup date is cancelled once the pickup time has come, with a full refund; the host answers for it.
+3. **Verification deadline.** A booking paid online whose renter still owes driver details, a correction or a signature when the deadline comes (`verification_deadline_hours` before pickup, but at least 3 hours after the payment, after the dates were moved, or after the step became the renter's: an agreement to sign, a correction asked for, a document or driver they changed) is cancelled as a late cancellation by the renter, under the car's rule. The renter is reminded once for each deadline, in its last 24 hours. A booking that is waiting on the admin (a review, a missing agreement, a payment problem) is never cancelled: the admin is emailed once instead. Only bookings made under the cancellation rules (from the stage 2B release on) whose pickup is still to come are looked at.
+4. **Expired papers.** A confirmed booking not yet picked up whose car's road tax or insurance ran out before the pickup date is cancelled once the pickup time has come, with a full refund; the host answers for it. Only bookings made under the cancellation rules are looked at.
 5. **Half-finished cancellations are finished.** The refunds a cancellation queued, each step once.
 6. **Forgotten deposits get a release time**, and **deposits that are due are returned** (a deposit held for a problem is left alone).
 7. **Missed host earnings are recorded** for returned community bookings (see the catch-up note above).
