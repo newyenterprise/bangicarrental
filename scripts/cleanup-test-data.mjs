@@ -34,6 +34,7 @@
 // with a non-zero code.
 import { config } from 'dotenv';
 import { createClient } from '@supabase/supabase-js';
+import { removeCarBlocks } from './cleanup-blocks.mjs';
 import { isLocalSupabaseUrl } from './local-guard.mjs';
 
 config({ path: process.env.ENV_FILE || '.env.local', quiet: true });
@@ -249,9 +250,13 @@ if (all) {
   await must(db.from('occupancy').delete().eq('kind', 'hold'), 'delete checkout holds');
 }
 
-// 4. Admin blocks left on the test hosts' cars, then the cars. A car that still has a booking made
-//    with a real email is refused by the database, and the script stops there.
-removed['car blocks'] = await deleteIn('occupancy', 'vehicle_id', testCarIds, 'delete the blocks on the test hosts’ cars');
+// 4. Admin blocks left on the test hosts' cars (kind 'block' only: a booking's row goes with its booking), then the
+//    cars. A car that still has a booking made with a real email is refused by the database, and the script stops there.
+try {
+  removed['car blocks'] = await removeCarBlocks(db, testCarIds);
+} catch (error) {
+  stop('delete the blocks on the test hosts’ cars', error);
+}
 removed.cars = await deleteIn('vehicles', 'id', testCarIds, 'delete the test hosts’ cars');
 
 // 5. Host records (their ledger entries and payouts cascade with them).
