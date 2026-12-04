@@ -100,9 +100,10 @@ describe('listings', () => {
       [
         'id', 'model_id', 'model_name', 'model_slug', 'seats', 'transmission', 'model_year', 'colour', 'description_ms',
         'description_en', 'area', 'daily_rate_sen', 'deposit_sen', 'host_first_name', 'cover_photo_path', 'sort_order', 'is_community',
+        'klia_enabled', 'klia_fee_sen', 'delivery_enabled', 'delivery_base_fee_sen', 'delivery_per_km_sen', 'delivery_max_km',
       ].sort(),
     );
-    expect(Object.keys(r.rows[0] as object)).not.toEqual(expect.arrayContaining(['registration_no', 'address', 'postcode', 'host_id']));
+    expect(Object.keys(r.rows[0] as object)).not.toEqual(expect.arrayContaining(['registration_no', 'address', 'postcode', 'host_id', 'home_lat', 'home_lng']));
     await expect(asUser(db, null, () => db.query('select 1 from vehicles'))).rejects.toThrow(/permission denied/);
     await expect(asUser(db, null, () => db.query('select 1 from hosts'))).rejects.toThrow(/permission denied/);
   });

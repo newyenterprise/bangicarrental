@@ -68,6 +68,18 @@ export type Settings = {
   host_terms_ms: string;
   host_terms_en: string;
   max_vehicle_age_years: number;
+  /** The most a car may charge per direction for KLIA, in sen. */
+  klia_fee_cap_sen: number;
+  /** The most a car may charge for address delivery, per direction: the base fee and the fee per km, in sen. */
+  delivery_base_fee_cap_sen: number;
+  delivery_per_km_cap_sen: number;
+  /** The farthest a car may deliver, in km. */
+  delivery_max_km_cap: number;
+  /** Where to meet at each KLIA terminal. A host cannot turn KLIA on while any of the four is empty. */
+  klia_t1_instructions_ms: string;
+  klia_t1_instructions_en: string;
+  klia_t2_instructions_ms: string;
+  klia_t2_instructions_en: string;
   updated_at: string;
 };
 
@@ -117,6 +129,17 @@ export type Vehicle = {
   review_note: string | null;
   road_tax_expiry: string | null;
   insurance_expiry: string | null;
+  /** KLIA pickup and return, at one fee per direction (the same for T1 and T2). Not a reviewed field. */
+  klia_enabled: boolean;
+  klia_fee_sen: number;
+  /** Delivery to the renter's address: base fee plus fee per km per direction, up to a distance. Not a reviewed field. */
+  delivery_enabled: boolean;
+  delivery_base_fee_sen: number;
+  delivery_per_km_sen: number;
+  delivery_max_km: number;
+  /** Geocoded from the address and postcode when saved with delivery on. Private, like the address. */
+  home_lat: number | null;
+  home_lng: number | null;
   created_at: string;
   updated_at: string;
 };
@@ -173,6 +196,13 @@ export type PublicVehicle = {
   sort_order: number;
   /** True when the car's host is a resident rather than the business. */
   is_community: boolean;
+  /** The car's own place options. A quote applies the lower of each value and the settings' cap. */
+  klia_enabled: boolean;
+  klia_fee_sen: number;
+  delivery_enabled: boolean;
+  delivery_base_fee_sen: number;
+  delivery_per_km_sen: number;
+  delivery_max_km: number;
 };
 
 /** A row of the host_bookings view. The phone is only filled in once the booking is confirmed. */

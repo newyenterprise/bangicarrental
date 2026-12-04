@@ -8,7 +8,7 @@ import { HostDocumentUpload } from '@/components/host/HostDocumentUpload';
 import { ListingChecklist } from '@/components/host/ListingChecklist';
 import { HOST_DOCUMENT_KIND, LISTING_STATUS } from '@/lib/admin/labels';
 import { requireHost } from '@/lib/host/auth';
-import { carFormValues, carModelOptions } from '@/lib/host/car-form';
+import { carFormValues, carModelOptions, placeCaps } from '@/lib/host/car-form';
 import { CAR_DOCUMENT_KINDS, getCarDocuments, getCarModels, getCarPhotos } from '@/lib/host/listings';
 import { canSubmitListing, hasBlockers, hostCanEditListing, listingBlockers } from '@/lib/host/rules';
 import { getLocale, pick } from '@/lib/i18n/server';
@@ -142,7 +142,7 @@ export default async function HostCarPage({ params }: PageProps<'/host/cars/[id]
               'Changing the car type, registration number, year or the papers\' expiry dates sends a listed or paused car back for review. Price and wording do not.',
             )}
           </p>
-          <CarForm action={saveCarAction} hidden={{ vehicle_id: vehicle.id }} models={options} initial={carFormValues(vehicle, model.id)} submitLabel={L('Simpan', 'Save')} />
+          <CarForm action={saveCarAction} hidden={{ vehicle_id: vehicle.id }} models={options} initial={carFormValues(vehicle, model.id)} caps={placeCaps(settings)} submitLabel={L('Simpan', 'Save')} />
         </section>
       )}
     </>

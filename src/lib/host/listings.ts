@@ -7,12 +7,13 @@ import { audit } from '../audit';
 import { getSessionUser, type SessionUser } from '../auth';
 import { PRESET_NAMES } from '../cancellation-rules';
 import { enqueueEmail } from '../email/outbox';
-import { parseRM } from '../money';
+import { MapsUnavailable, geocode, mapsMode, type LatLng } from '../maps';
+import { formatRM, parseRM } from '../money';
 import { UUID } from '../renter/data';
 import { getSettings } from '../settings';
 import { createServiceClient } from '../supabase/server';
 import { klDateKey } from '../time';
-import type { Host, Vehicle, VehicleModel, VehiclePhoto } from '../types';
+import type { Host, Settings, Vehicle, VehicleModel, VehiclePhoto } from '../types';
 import { assertHostVehicle } from './auth';
 import { rateIssueMessage } from './limits';
 import {
@@ -215,6 +216,57 @@ const FIELD_NAMES = [
   'pickup_instructions_ms', 'pickup_instructions_en', 'prep_buffer_minutes', 'cancellation_preset', 'booking_mode', 'label', 'notes',
 ] as const;
 
+export const ADDRESS_NOT_FOUND: Msg = ['Alamat kereta tidak dijumpai pada peta', "The car's address could not be found on the map"];
+export const DELIVERY_UNAVAILABLE: Msg = ['Penghantaran ke alamat tidak boleh dihidupkan sekarang', 'Address delivery cannot be turned on right now'];
+
+/** The KLIA and address-delivery options of a car, as saved. None of them is a reviewed field. */
+type PlaceOptions = Pick<Vehicle, 'klia_enabled' | 'klia_fee_sen' | 'delivery_enabled' | 'delivery_base_fee_sen' | 'delivery_per_km_sen' | 'delivery_max_km'>;
+
+const KLIA_INSTRUCTIONS = ['klia_t1_instructions_ms', 'klia_t1_instructions_en', 'klia_t2_instructions_ms', 'klia_t2_instructions_en'] as const;
+
+/**
+ * What is wrong with a car's place options under the owner's caps. Only what is turned on is checked: a fee kept while
+ * an option is off does nothing, and a quote takes the lower of the car's value and the cap anyway.
+ */
+function placeIssues(p: PlaceOptions, s: Settings): Msg[] {
+  const issues: Msg[] = [];
+  if (p.klia_enabled) {
+    if (p.klia_fee_sen > s.klia_fee_cap_sen) {
+      issues.push([`Bayaran KLIA paling tinggi ${formatRM(s.klia_fee_cap_sen)}.`, `The KLIA fee can be at most ${formatRM(s.klia_fee_cap_sen)}.`]);
+    }
+    if (KLIA_INSTRUCTIONS.some((key) => !(s[key] ?? '').trim())) {
+      issues.push([
+        'KLIA belum boleh dihidupkan: arahan tempat bertemu di KLIA (T1 dan T2, BM dan English) belum ditetapkan.',
+        'KLIA cannot be turned on yet: the KLIA meeting-point instructions (T1 and T2, BM and English) are not set.',
+      ]);
+    }
+  }
+  if (p.delivery_enabled) {
+    if (p.delivery_base_fee_sen > s.delivery_base_fee_cap_sen) {
+      issues.push([`Bayaran asas penghantaran paling tinggi ${formatRM(s.delivery_base_fee_cap_sen)}.`, `The delivery base fee can be at most ${formatRM(s.delivery_base_fee_cap_sen)}.`]);
+    }
+    if (p.delivery_per_km_sen > s.delivery_per_km_cap_sen) {
+      issues.push([`Bayaran penghantaran sekilometer paling tinggi ${formatRM(s.delivery_per_km_cap_sen)}.`, `The delivery fee per km can be at most ${formatRM(s.delivery_per_km_cap_sen)}.`]);
+    }
+    if (p.delivery_max_km < 1 || p.delivery_max_km > s.delivery_max_km_cap) {
+      issues.push([`Jarak penghantaran maksimum mesti antara 1 dan ${s.delivery_max_km_cap} km.`, `The maximum delivery distance must be from 1 to ${s.delivery_max_km_cap} km.`]);
+    }
+  }
+  return issues;
+}
+
+/** Where the car is, from its address and postcode: coordinates, null when Google finds nothing, or 'unavailable'. */
+async function locateCar(address: string, postcode: string): Promise<LatLng | null | 'unavailable'> {
+  if (!address) return null;
+  if (mapsMode() === 'off') return 'unavailable';
+  try {
+    return await geocode([address, postcode, 'Malaysia'].filter(Boolean).join(', '));
+  } catch (error) {
+    if (error instanceof MapsUnavailable) return 'unavailable';
+    throw error;
+  }
+}
+
 /** A blank date is no date; anything else must be a real calendar date. */
 function parseDate(input: string): string | null | undefined {
   if (input === '') return null;
@@ -229,6 +281,8 @@ export type SaveCarResult = { state: FormState; id?: string; created?: boolean }
  * A host is held to the price limits of the car type and the age limit; an admin gets a warning instead and
  * the save goes through, and an admin's save never sends a listed car back to review. A host's save never changes
  * the status by itself, except that a listed car goes back to review when what it is, or its papers' dates, changed.
+ * The KLIA and address-delivery options are held to the owner's caps the same way (host refused, admin warned) and
+ * are never reviewed; a car saved with delivery on must be found on the map, for hosts and admins alike.
  */
 export async function saveCar(input: {
   form: FormData;
@@ -266,6 +320,30 @@ export async function saveCar(input: {
   if (dailyRate === null || deposit === null) {
     return fail(['Masukkan harga dan deposit dalam RM, cth. 150 atau 150.50.', 'Enter the price and deposit in RM, for example 150 or 150.50.']);
   }
+  // KLIA and address delivery. A blank amount is RM0; an unreadable one is refused, not read as 0.
+  const fee = (name: string) => {
+    const sen = parseRM(str(form, name) || '0');
+    return sen !== null && sen <= 10_000_000 ? sen : null;
+  };
+  const maxKmRaw = str(form, 'delivery_max_km') || '0';
+  const kliaFee = fee('klia_fee');
+  const deliveryBaseFee = fee('delivery_base_fee');
+  const deliveryPerKm = fee('delivery_per_km');
+  const deliveryMaxKm = /^\d{1,3}$/.test(maxKmRaw) && Number(maxKmRaw) <= 300 ? Number(maxKmRaw) : null;
+  if (kliaFee === null || deliveryBaseFee === null || deliveryPerKm === null || deliveryMaxKm === null) {
+    return fail([
+      'Masukkan bayaran KLIA dan penghantaran dalam RM, cth. 50 atau 1.50, dan jarak dalam km nombor bulat (0 hingga 300).',
+      'Enter the KLIA and delivery fees in RM, for example 50 or 1.50, and the distance in whole km (0 to 300).',
+    ]);
+  }
+  const places: PlaceOptions = {
+    klia_enabled: form.get('klia_enabled') === 'on',
+    klia_fee_sen: kliaFee,
+    delivery_enabled: form.get('delivery_enabled') === 'on',
+    delivery_base_fee_sen: deliveryBaseFee,
+    delivery_per_km_sen: deliveryPerKm,
+    delivery_max_km: deliveryMaxKm,
+  };
   const roadTax = parseDate(str(form, 'road_tax_expiry'));
   const insurance = parseDate(str(form, 'insurance_expiry'));
   if (roadTax === undefined || insurance === undefined) {
@@ -290,9 +368,33 @@ export async function saveCar(input: {
     if (mode === 'host') return fail([messages.map((m) => m[0]).join('\n'), messages.map((m) => m[1]).join('\n')]);
     warnings.push(...messages);
   }
+  // The place options are held to the owner's caps like the prices: a host is refused, an admin warned.
+  const placeMessages = placeIssues(places, settings);
+  if (placeMessages.length > 0) {
+    if (mode === 'host') return fail([placeMessages.map((m) => m[0]).join('\n'), placeMessages.map((m) => m[1]).join('\n')]);
+    warnings.push(...placeMessages);
+  }
 
   // The car's variant and internal label belong to the admin: a host's save never reads them.
   const { label, notes, ...hostFields } = parsed.data;
+
+  // Delivery starts from where the car is. It is found again whenever the address or postcode changes, delivery is
+  // turned on, or the car has no location yet; a car whose address cannot be found cannot deliver, for anyone.
+  let home: LatLng | null = null;
+  const needsLocation =
+    !existing ||
+    existing.home_lat == null ||
+    existing.home_lng == null ||
+    !existing.delivery_enabled ||
+    (existing.address ?? '').trim() !== hostFields.address ||
+    (existing.postcode ?? '') !== hostFields.postcode;
+  if (places.delivery_enabled && needsLocation) {
+    const found = await locateCar(hostFields.address, hostFields.postcode);
+    if (found === 'unavailable') return fail(DELIVERY_UNAVAILABLE);
+    if (!found) return fail(ADDRESS_NOT_FOUND);
+    home = found;
+  }
+
   const row = {
     ...hostFields,
     ...(mode === 'admin' ? { label, notes } : {}),
@@ -301,6 +403,8 @@ export async function saveCar(input: {
     deposit_sen: deposit,
     road_tax_expiry: roadTax,
     insurance_expiry: insurance,
+    ...places,
+    ...(home ? { home_lat: home.lat, home_lng: home.lng } : {}),
   };
   const now = new Date().toISOString();
   const warn: Msg | undefined = warnings.length

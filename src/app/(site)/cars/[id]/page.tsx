@@ -52,6 +52,17 @@ export default async function CarPage({ params, searchParams }: PageProps<'/cars
   const cancellation =
     presets && isPresetName(preset?.cancellation_preset) ? describePolicy(policyFor(preset.cancellation_preset, presets), locale) : [];
   const transmission = car.transmission === 'manual' ? d.common.manual : d.common.automatic;
+  // The places the car offers besides the host's own, at what a quote would charge: the lower of the car's value and the cap.
+  const places = [
+    car.klia_enabled ? fmt(d.cars.placeKlia, { amount: formatRM(Math.min(car.klia_fee_sen, settings.klia_fee_cap_sen)) }) : '',
+    car.delivery_enabled
+      ? fmt(d.cars.placeDelivery, {
+          base: formatRM(Math.min(car.delivery_base_fee_sen, settings.delivery_base_fee_cap_sen)),
+          perKm: formatRM(Math.min(car.delivery_per_km_sen, settings.delivery_per_km_cap_sen)),
+          km: Math.min(car.delivery_max_km, settings.delivery_max_km_cap),
+        })
+      : '',
+  ].filter(Boolean);
 
   return (
     <>
@@ -161,6 +172,13 @@ export default async function CarPage({ params, searchParams }: PageProps<'/cars
                 <div className="row-line"><dt>{d.book.pickupArea}</dt><dd data-testid="car-area">{car.area}</dd></div>
               </dl>
               <p className="field-hint">{d.cars.pickupAreaNote}</p>
+              {places.length > 0 && (
+                <ul className="mt-3 space-y-1 text-sm font-semibold" data-testid="car-places">
+                  {places.map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ul>
+              )}
               <ul className="mt-3 list-disc space-y-1 pl-5 text-sm leading-relaxed">
                 <li>{fmt(d.cars.ruleLead, { hours: settings.lead_time_hours })}</li>
                 <li>{fmt(d.cars.ruleMaxDays, { days: settings.max_rental_days })}</li>

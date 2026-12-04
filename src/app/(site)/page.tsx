@@ -34,6 +34,8 @@ export default async function HomePage({ searchParams }: PageProps<'/'>) {
     seats: wholeNumber(params.seats, 1, 20),
     transmission: params.transmission === 'automatic' || params.transmission === 'manual' ? params.transmission : undefined,
     maxRateSen: maxRate === undefined ? undefined : maxRate * 100,
+    klia: params.klia === '1' ? true : undefined,
+    delivery: params.delivery === '1' ? true : undefined,
   };
   const filtered = Object.values(filters).some((value) => value !== undefined);
   // Every listed car, so the filter only offers choices that exist and car types with no car can show as coming soon.
@@ -48,6 +50,8 @@ export default async function HomePage({ searchParams }: PageProps<'/'>) {
   if (filters.seats) kept.seats = String(filters.seats);
   if (filters.transmission) kept.transmission = filters.transmission;
   if (maxRate) kept.max = String(maxRate);
+  if (filters.klia) kept.klia = '1';
+  if (filters.delivery) kept.delivery = '1';
   const dates = period ? `from=${encodeURIComponent(period.from)}&to=${encodeURIComponent(period.to)}` : '';
 
   return (
@@ -129,6 +133,16 @@ export default async function HomePage({ searchParams }: PageProps<'/'>) {
               <span className="field-label">{d.cars.filterMaxPrice}</span>
               <input name="max" type="number" inputMode="numeric" min={1} max={100000} step={1} defaultValue={maxRate ?? ''} className="field-input" />
             </label>
+            <div className="col-span-2 flex flex-wrap items-center gap-x-5 md:order-last md:col-span-5">
+              <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm font-semibold">
+                <input type="checkbox" name="klia" value="1" defaultChecked={!!filters.klia} className="h-5 w-5 accent-[#195642]" />
+                {d.cars.filterKlia}
+              </label>
+              <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm font-semibold">
+                <input type="checkbox" name="delivery" value="1" defaultChecked={!!filters.delivery} className="h-5 w-5 accent-[#195642]" />
+                {d.cars.filterDelivery}
+              </label>
+            </div>
             <div className="col-span-2 flex flex-wrap items-center gap-2 md:col-span-1">
               <button type="submit" className="btn btn-secondary btn-sm">{d.cars.filterApply}</button>
               {(filtered || period) && (

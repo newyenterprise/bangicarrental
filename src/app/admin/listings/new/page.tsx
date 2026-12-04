@@ -2,15 +2,17 @@ import Link from 'next/link';
 import { PageTitle, Section } from '@/components/admin/ui';
 import { CarForm } from '@/app/host/cars/[id]/CarForm';
 import { requireAdmin } from '@/lib/auth';
-import { carFormValues, carModelOptions } from '@/lib/host/car-form';
+import { carFormValues, carModelOptions, placeCaps } from '@/lib/host/car-form';
 import { getCarModels } from '@/lib/host/listings';
 import { getLocale, pick } from '@/lib/i18n/server';
+import { getSettings } from '@/lib/settings';
 import { createBusinessCarAction } from '../actions';
 
 export default async function NewBusinessCarPage() {
   await requireAdmin('/admin/listings/new');
   const L = pick(await getLocale());
-  const options = carModelOptions(await getCarModels(), L, { admin: true });
+  const [models, settings] = await Promise.all([getCarModels(), getSettings()]);
+  const options = carModelOptions(models, L, { admin: true });
 
   return (
     <div className="mx-auto max-w-3xl space-y-4">
@@ -27,7 +29,7 @@ export default async function NewBusinessCarPage() {
         {options.length === 0 ? (
           <p className="text-sm text-muted">{L('Tambah jenis kereta di Armada dahulu.', 'Add a car type under Fleet first.')}</p>
         ) : (
-          <CarForm action={createBusinessCarAction} models={options} initial={carFormValues(null, options[0].id)} submitLabel={L('Simpan dan teruskan', 'Save and continue')} strict={false} admin />
+          <CarForm action={createBusinessCarAction} models={options} initial={carFormValues(null, options[0].id)} caps={placeCaps(settings)} submitLabel={L('Simpan dan teruskan', 'Save and continue')} strict={false} admin />
         )}
       </Section>
     </div>

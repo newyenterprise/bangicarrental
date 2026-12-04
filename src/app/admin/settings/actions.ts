@@ -231,6 +231,75 @@ export async function saveHostSettingsAction(_prev: FormState, form: FormData): 
   return { ok: ['Tetapan hos disimpan.', 'Host settings saved.'], values };
 }
 
+/** An amount typed in RM, kept in sen within [0, max]; an unreadable amount is refused, not read as 0. */
+const rmSen = (max: number) =>
+  z
+    .string()
+    .trim()
+    .transform((value) => parseRM(value))
+    .pipe(z.number().int().min(0).max(max));
+
+const PlacesSettings = z.object({
+  klia_fee_cap_sen: rmSen(100_000),
+  delivery_base_fee_cap_sen: rmSen(100_000),
+  delivery_per_km_cap_sen: rmSen(10_000),
+  delivery_max_km_cap: int(1, 300),
+  klia_t1_instructions_ms: text(MAX_PICKUP_INSTRUCTIONS),
+  klia_t1_instructions_en: text(MAX_PICKUP_INSTRUCTIONS),
+  klia_t2_instructions_ms: text(MAX_PICKUP_INSTRUCTIONS),
+  klia_t2_instructions_en: text(MAX_PICKUP_INSTRUCTIONS),
+});
+
+/** The caps are numbers, so the audit log keeps what they were and what they became; the instructions are named only. */
+const PLACE_CAPS = ['klia_fee_cap_sen', 'delivery_base_fee_cap_sen', 'delivery_per_km_cap_sen', 'delivery_max_km_cap'] as const;
+
+/**
+ * The caps on what a car may charge for KLIA and address delivery, and where to meet at each KLIA terminal. A quote
+ * takes the lower of a car's value and the cap, so a lowered cap applies at once, also to cars saved before.
+ */
+export async function savePlacesSettingsAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const actor = await admin();
+  if (!actor) return { error: FORBIDDEN };
+  const values = echo(form);
+  const parsed = PlacesSettings.safeParse({
+    klia_fee_cap_sen: str(form, 'klia_fee_cap'),
+    delivery_base_fee_cap_sen: str(form, 'delivery_base_fee_cap'),
+    delivery_per_km_cap_sen: str(form, 'delivery_per_km_cap'),
+    delivery_max_km_cap: str(form, 'delivery_max_km_cap'),
+    klia_t1_instructions_ms: str(form, 'klia_t1_instructions_ms'),
+    klia_t1_instructions_en: str(form, 'klia_t1_instructions_en'),
+    klia_t2_instructions_ms: str(form, 'klia_t2_instructions_ms'),
+    klia_t2_instructions_en: str(form, 'klia_t2_instructions_en'),
+  });
+  if (!parsed.success) {
+    const fields = [...new Set(parsed.error.issues.map((issue) => String(issue.path[0])))].join(', ');
+    return { error: [`Semak medan ini: ${fields}`, `Check these fields: ${fields}`], values };
+  }
+  const next = parsed.data;
+  const before = (await getSettings()) as unknown as Record<string, unknown>;
+  const changed = Object.keys(next).filter((key) => String(before[key] ?? '') !== String((next as Record<string, unknown>)[key]));
+  if (changed.length === 0) return { ok: ['Tiada perubahan.', 'Nothing changed.'], values };
+  const { error } = await createServiceClient()
+    .from('app_settings')
+    .update({ ...next, updated_at: new Date().toISOString(), updated_by: actor.id })
+    .eq('id', 1);
+  if (error) return { error: GENERIC_ERROR, values };
+  await audit({
+    actor,
+    action: 'settings.updated',
+    entityType: 'app_settings',
+    entityId: '1',
+    metadata: {
+      changed,
+      ...Object.fromEntries(PLACE_CAPS.filter((key) => changed.includes(key)).map((key) => [key, { from: before[key], to: next[key] }])),
+    },
+  });
+  revalidatePath('/admin/settings');
+  revalidatePath('/cars', 'layout');
+  revalidatePath('/');
+  return { ok: ['Tempat serahan disimpan.', 'Handover places saved.'], values };
+}
+
 /** Live payments can only be switched on once every launch item is complete. Enforced here, not in the UI. */
 export async function setLivePaymentsAction(_prev: FormState, form: FormData): Promise<FormState> {
   const actor = await admin();

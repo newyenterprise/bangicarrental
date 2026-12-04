@@ -82,11 +82,15 @@ export type CarFilters = {
   seats?: number;
   transmission?: 'automatic' | 'manual';
   maxRateSen?: number;
+  /** Only cars that offer KLIA pickup and return. */
+  klia?: boolean;
+  /** Only cars that deliver to the renter's address. */
+  delivery?: boolean;
 };
 export type PublicCar = PublicVehicle & { available: boolean | null };
 
 const CAR_COLUMNS =
-  'id, model_id, model_name, model_slug, seats, transmission, model_year, colour, description_ms, description_en, area, daily_rate_sen, deposit_sen, host_first_name, cover_photo_path, sort_order, is_community';
+  'id, model_id, model_name, model_slug, seats, transmission, model_year, colour, description_ms, description_en, area, daily_rate_sen, deposit_sen, host_first_name, cover_photo_path, sort_order, is_community, klia_enabled, klia_fee_sen, delivery_enabled, delivery_base_fee_sen, delivery_per_km_sen, delivery_max_km';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Public URL of a listing photo (the bucket is public; the path comes from vehicle_photos). */
@@ -112,6 +116,8 @@ export async function listPublicCars(filters: CarFilters, period: Period | null)
   if (filters.seats !== undefined) query = query.gte('seats', filters.seats);
   if (filters.transmission) query = query.eq('transmission', filters.transmission);
   if (filters.maxRateSen !== undefined) query = query.lte('daily_rate_sen', filters.maxRateSen);
+  if (filters.klia) query = query.eq('klia_enabled', true);
+  if (filters.delivery) query = query.eq('delivery_enabled', true);
   const { data, error } = await query.order('sort_order').order('daily_rate_sen').order('id');
   if (error) throw new Error('Could not load the cars');
   const cars = (data ?? []) as PublicVehicle[];

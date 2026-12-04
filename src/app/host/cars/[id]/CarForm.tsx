@@ -2,8 +2,9 @@
 
 import { AdminForm } from '@/components/admin/AdminForm';
 import type { Field, FormState } from '@/lib/admin/form';
-import type { CarFormValues } from '@/lib/host/car-form';
+import type { CarFormValues, PlaceCaps } from '@/lib/host/car-form';
 import { useL } from '@/lib/i18n/client';
+import { formatRM } from '@/lib/money';
 
 /**
  * The car form, used by hosts and by admins (any car, including the business's). The action decides what the
@@ -14,6 +15,7 @@ export function CarForm({
   hidden,
   models,
   initial,
+  caps,
   submitLabel,
   strict = true,
   admin = false,
@@ -23,6 +25,8 @@ export function CarForm({
   hidden?: Record<string, string>;
   models: { id: string; label: string }[];
   initial: CarFormValues;
+  /** The owner's caps on the KLIA and delivery fees, shown in the hints. */
+  caps: PlaceCaps;
   submitLabel: string;
   /** Hosts must fill in the details of the car. An admin may save a partial car (the business's older cars have gaps). */
   strict?: boolean;
@@ -74,6 +78,24 @@ export function CarForm({
         'With request first, you must answer each request within the time set; with no answer, the request ends. A change applies to new bookings only.',
       ),
     },
+    {
+      name: 'klia_enabled',
+      label: L('Tawarkan ambil dan pulang di KLIA (T1 dan T2)', 'Offer pickup and return at KLIA (T1 and T2)'),
+      type: 'checkbox',
+      defaultValue: initial.klia_enabled,
+      hint: L('Penyewa memilih tempat ambil dan pulang secara berasingan. Tempat anda sentiasa ditawarkan dan percuma.', 'The renter picks the pickup and return places separately. Your own place is always offered, free.'),
+    },
+    { name: 'klia_fee', label: L('Bayaran KLIA sehala (RM)', 'KLIA fee each way (RM)'), inputMode: 'decimal', defaultValue: initial.klia_fee, hint: L(`Sama untuk T1 dan T2. Paling tinggi ${formatRM(caps.kliaFeeSen)}.`, `The same for T1 and T2. At most ${formatRM(caps.kliaFeeSen)}.`) },
+    {
+      name: 'delivery_enabled',
+      label: L('Tawarkan penghantaran ke alamat penyewa', "Offer delivery to the renter's address"),
+      type: 'checkbox',
+      defaultValue: initial.delivery_enabled,
+      hint: L('Jarak dikira dari alamat ambil kereta di atas, yang mesti dijumpai pada peta.', 'The distance is worked out from the pickup address above, which must be found on the map.'),
+    },
+    { name: 'delivery_base_fee', label: L('Bayaran asas penghantaran sehala (RM)', 'Delivery base fee each way (RM)'), inputMode: 'decimal', defaultValue: initial.delivery_base_fee, hint: L(`Paling tinggi ${formatRM(caps.deliveryBaseFeeSen)}.`, `At most ${formatRM(caps.deliveryBaseFeeSen)}.`) },
+    { name: 'delivery_per_km', label: L('Bayaran penghantaran sekilometer (RM)', 'Delivery fee per km (RM)'), inputMode: 'decimal', defaultValue: initial.delivery_per_km, hint: L(`Paling tinggi ${formatRM(caps.deliveryPerKmSen)}. Dikira atas jarak jalan raya, dibundarkan ke km penuh berikutnya.`, `At most ${formatRM(caps.deliveryPerKmSen)}. Charged on the road distance, rounded up to the next whole km.`) },
+    { name: 'delivery_max_km', label: L('Jarak penghantaran maksimum (km)', 'Maximum delivery distance (km)'), type: 'number', min: 0, max: 300, inputMode: 'numeric', defaultValue: initial.delivery_max_km, hint: L(`1 hingga ${caps.deliveryMaxKm} km.`, `1 to ${caps.deliveryMaxKm} km.`) },
     { name: 'road_tax_expiry', label: L('Cukai jalan tamat pada', 'Road tax expires on'), type: 'date', required: need(true), defaultValue: initial.road_tax_expiry },
     { name: 'insurance_expiry', label: L('Insurans tamat pada', 'Insurance expires on'), type: 'date', required: need(true), defaultValue: initial.insurance_expiry },
   ];

@@ -1,4 +1,4 @@
-import type { Vehicle, VehicleModel } from '../types';
+import type { Settings, Vehicle, VehicleModel } from '../types';
 import { limitsText } from './limits';
 
 /** What the car form shows, as the strings the inputs hold. */
@@ -21,6 +21,13 @@ export type CarFormValues = {
   booking_mode: string;
   road_tax_expiry: string;
   insurance_expiry: string;
+  /** Checkboxes: 'on' or ''. */
+  klia_enabled: string;
+  klia_fee: string;
+  delivery_enabled: string;
+  delivery_base_fee: string;
+  delivery_per_km: string;
+  delivery_max_km: string;
   /** Admin only. */
   label: string;
   notes: string;
@@ -49,6 +56,12 @@ export function carFormValues(vehicle: Vehicle | null, firstModelId: string): Ca
     booking_mode: vehicle?.booking_mode ?? 'instant',
     road_tax_expiry: vehicle?.road_tax_expiry ?? '',
     insurance_expiry: vehicle?.insurance_expiry ?? '',
+    klia_enabled: vehicle?.klia_enabled ? 'on' : '',
+    klia_fee: rm(vehicle?.klia_fee_sen ?? 0),
+    delivery_enabled: vehicle?.delivery_enabled ? 'on' : '',
+    delivery_base_fee: rm(vehicle?.delivery_base_fee_sen ?? 0),
+    delivery_per_km: rm(vehicle?.delivery_per_km_sen ?? 0),
+    delivery_max_km: vehicle?.delivery_max_km ? String(vehicle.delivery_max_km) : '',
     label: vehicle?.label ?? '',
     notes: vehicle?.notes ?? '',
   };
@@ -67,3 +80,13 @@ export function carModelOptions(
     .filter((m) => opts.admin || m.status !== 'hidden' || m.id === opts.currentModelId)
     .map((m) => ({ id: m.id, label: `${m.name} (${limitsText(m, L)})` }));
 }
+
+/** The owner's caps on the place options, shown beside the fields of the car form. */
+export type PlaceCaps = { kliaFeeSen: number; deliveryBaseFeeSen: number; deliveryPerKmSen: number; deliveryMaxKm: number };
+
+export const placeCaps = (s: Pick<Settings, 'klia_fee_cap_sen' | 'delivery_base_fee_cap_sen' | 'delivery_per_km_cap_sen' | 'delivery_max_km_cap'>): PlaceCaps => ({
+  kliaFeeSen: s.klia_fee_cap_sen,
+  deliveryBaseFeeSen: s.delivery_base_fee_cap_sen,
+  deliveryPerKmSen: s.delivery_per_km_cap_sen,
+  deliveryMaxKm: s.delivery_max_km_cap,
+});

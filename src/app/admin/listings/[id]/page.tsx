@@ -9,7 +9,7 @@ import { HostDocumentUpload } from '@/components/host/HostDocumentUpload';
 import { ListingChecklist } from '@/components/host/ListingChecklist';
 import { HOST_DOCUMENT_KIND, LISTING_STATUS } from '@/lib/admin/labels';
 import { requireAdmin } from '@/lib/auth';
-import { carFormValues, carModelOptions } from '@/lib/host/car-form';
+import { carFormValues, carModelOptions, placeCaps } from '@/lib/host/car-form';
 import { CAR_DOCUMENT_KINDS, OWN_LISTING_MESSAGE, getCarDocuments, getCarModels, getCarPhotos } from '@/lib/host/listings';
 import { canDecideListing, canSubmitListing, hasBlockers, listingBlockers } from '@/lib/host/rules';
 import { getLocale, pick } from '@/lib/i18n/server';
@@ -166,7 +166,7 @@ export default async function AdminListingPage({ params }: PageProps<'/admin/lis
             'Admin changes do not send the car back for review. A price outside the car type’s limits is saved with a warning.',
           )}
         </p>
-        <CarForm action={saveCarAction} hidden={{ vehicle_id: vehicle.id }} models={options} initial={carFormValues(vehicle, model.id)} submitLabel={L('Simpan', 'Save')} strict={false} admin />
+        <CarForm action={saveCarAction} hidden={{ vehicle_id: vehicle.id }} models={options} initial={carFormValues(vehicle, model.id)} caps={placeCaps(settings)} submitLabel={L('Simpan', 'Save')} strict={false} admin />
       </Section>
     </div>
   );

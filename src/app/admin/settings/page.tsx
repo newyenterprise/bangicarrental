@@ -5,9 +5,10 @@ import { PageTitle, Row, Section } from '@/components/admin/ui';
 import { requireAdmin } from '@/lib/auth';
 import { DEFAULT_PRESETS, MAX_TIERS, PRESET_NAMES, presetFieldValues, validatePresets } from '@/lib/cancellation-rules';
 import { getLocale, pick } from '@/lib/i18n/server';
+import { mapsMode } from '@/lib/maps';
 import { getLaunchStatus, getSettings } from '@/lib/settings';
 import { createServiceClient } from '@/lib/supabase/server';
-import { saveHostSettingsAction, saveSettingsAction, setLivePaymentsAction } from './actions';
+import { saveHostSettingsAction, savePlacesSettingsAction, saveSettingsAction, setLivePaymentsAction } from './actions';
 
 export default async function AdminSettingsPage() {
   await requireAdmin('/admin/settings');
@@ -24,6 +25,8 @@ export default async function AdminSettingsPage() {
   const yes = <span className="tag tag-live">{L('Dipasang', 'Set')}</span>;
   const no = <span className="tag tag-danger">{L('Tiada', 'Missing')}</span>;
   const mode = launch.paymentMode;
+  const maps = mapsMode();
+  const rm = (sen: number) => (sen / 100).toFixed(2);
 
   // The three cancellation rules, one row per tier. A blank row is no tier.
   const presetValues = presetFieldValues(validatePresets(settings.cancellation_presets) ?? DEFAULT_PRESETS);
@@ -189,6 +192,43 @@ export default async function AdminSettingsPage() {
             { name: 'host_terms_version', label: L('Versi terma hos', 'Host terms version'), type: 'number', required: true, min: 1, max: 1000, inputMode: 'numeric', defaultValue: String(settings.host_terms_version), hint: L('Naikkan versi apabila terma berubah, supaya persetujuan direkodkan bagi versi yang betul.', 'Raise the version when the terms change, so each acceptance is recorded against the right text.') },
             { name: 'host_terms_ms', label: L('Terma hos (BM)', 'Host terms (BM)'), type: 'textarea', rows: 8, defaultValue: settings.host_terms_ms },
             { name: 'host_terms_en', label: L('Terma hos (English)', 'Host terms (English)'), type: 'textarea', rows: 8, defaultValue: settings.host_terms_en },
+          ]}
+        />
+      </Section>
+
+      <Section id="places" title={L('Tempat serahan', 'Handover places')}>
+        <p className="mb-3 text-sm leading-relaxed" data-testid="maps-status">
+          <span className="font-semibold">{L('Penghantaran ke alamat: ', 'Address delivery: ')}</span>
+          {maps === 'live' ? (
+            <span className="tag tag-live">{L('Tersedia (Google Maps)', 'Available (Google Maps)')}</span>
+          ) : maps === 'fake' ? (
+            <span className="tag tag-warn">{L('Ujian tempatan: tempat dan jarak palsu', 'Local test: made-up places and distances')}</span>
+          ) : (
+            <>
+              <span className="tag tag-danger">{L('Belum dikonfigurasi', 'Not configured')}</span>{' '}
+              {L('Tambah ', 'Add ')}<code>GOOGLE_MAPS_API_KEY</code>{L(' di Coolify.', ' in Coolify.')}
+            </>
+          )}
+        </p>
+        <p className="field-hint mb-3">
+          {L(
+            'Had ini terpakai pada setiap kereta. Sebut harga mengambil nilai yang lebih rendah antara nilai kereta dan had, jadi had yang diturunkan terpakai serta-merta. Hos tidak boleh menghidupkan KLIA selagi mana-mana arahan di bawah kosong.',
+            "These caps apply to every car. A quote takes the lower of the car's value and the cap, so a lowered cap applies at once. A host cannot turn KLIA on while any of the instructions below is empty.",
+          )}
+        </p>
+        <AdminForm
+          action={savePlacesSettingsAction}
+          hidden={{ form_id: 'places-' }}
+          submitLabel={L('Simpan tempat serahan', 'Save handover places')}
+          fields={[
+            { name: 'klia_fee_cap', label: L('Had bayaran KLIA sehala (RM)', 'KLIA fee cap, each way (RM)'), required: true, inputMode: 'decimal', defaultValue: rm(settings.klia_fee_cap_sen), hint: L('0 hingga 1000.', '0 to 1000.') },
+            { name: 'delivery_base_fee_cap', label: L('Had bayaran asas penghantaran sehala (RM)', 'Delivery base fee cap, each way (RM)'), required: true, inputMode: 'decimal', defaultValue: rm(settings.delivery_base_fee_cap_sen), hint: L('0 hingga 1000.', '0 to 1000.') },
+            { name: 'delivery_per_km_cap', label: L('Had bayaran penghantaran sekilometer (RM)', 'Delivery fee per km cap (RM)'), required: true, inputMode: 'decimal', defaultValue: rm(settings.delivery_per_km_cap_sen), hint: L('0 hingga 100.', '0 to 100.') },
+            { name: 'delivery_max_km_cap', label: L('Had jarak penghantaran (km)', 'Delivery distance cap (km)'), type: 'number', required: true, min: 1, max: 300, inputMode: 'numeric', defaultValue: String(settings.delivery_max_km_cap), hint: L('1 hingga 300.', '1 to 300.') },
+            { name: 'klia_t1_instructions_ms', label: L('Tempat bertemu di KLIA T1 (BM)', 'Meeting point at KLIA T1 (BM)'), type: 'textarea', rows: 3, defaultValue: settings.klia_t1_instructions_ms, hint: L('Dipaparkan kepada penyewa yang memilih KLIA T1.', 'Shown to renters who pick KLIA T1.') },
+            { name: 'klia_t1_instructions_en', label: L('Tempat bertemu di KLIA T1 (English)', 'Meeting point at KLIA T1 (English)'), type: 'textarea', rows: 3, defaultValue: settings.klia_t1_instructions_en },
+            { name: 'klia_t2_instructions_ms', label: L('Tempat bertemu di KLIA T2 (BM)', 'Meeting point at KLIA T2 (BM)'), type: 'textarea', rows: 3, defaultValue: settings.klia_t2_instructions_ms, hint: L('Dipaparkan kepada penyewa yang memilih KLIA T2.', 'Shown to renters who pick KLIA T2.') },
+            { name: 'klia_t2_instructions_en', label: L('Tempat bertemu di KLIA T2 (English)', 'Meeting point at KLIA T2 (English)'), type: 'textarea', rows: 3, defaultValue: settings.klia_t2_instructions_en },
           ]}
         />
       </Section>

@@ -1,7 +1,11 @@
-import { describe, expect, it } from 'vitest';
-import { KNOWN_CODES, errorCode } from '@/lib/catalogue';
+import { describe, expect, it, vi } from 'vitest';
+import { KNOWN_CODES, errorCode, listPublicCars } from '@/lib/catalogue';
 import { en } from '@/lib/i18n/en';
 import { ms } from '@/lib/i18n/ms';
+import { fakeSupabase } from './fake-supabase';
+
+const state = vi.hoisted(() => ({ client: null as unknown }));
+vi.mock('@/lib/supabase/server', () => ({ createServiceClient: () => state.client }));
 
 describe('booking error codes', () => {
   it('has a visible message in both languages for every code the booking functions can raise', () => {
@@ -21,5 +25,34 @@ describe('booking error codes', () => {
     expect(errorCode('P0001: DOCS_EXPIRE')).toBe('DOCS_EXPIRE');
     expect(errorCode('something else')).toBe('generic');
     expect(errorCode(undefined)).toBe('generic');
+  });
+});
+
+describe('place filters', () => {
+  const rows = [
+    { id: 'a', klia_enabled: true, delivery_enabled: false },
+    { id: 'b', klia_enabled: false, delivery_enabled: true },
+    { id: 'c', klia_enabled: true, delivery_enabled: true },
+    { id: 'd', klia_enabled: false, delivery_enabled: false },
+  ];
+  // Answers public_vehicles as the database would: only the rows that match every eq filter.
+  const serve = () => {
+    const fake = fakeSupabase((call) => ({
+      data: rows.filter((row) => call.filters.every(([kind, column, value]) => kind !== 'eq' || (row as Record<string, unknown>)[column] === value)),
+    }));
+    state.client = fake.client;
+    return fake;
+  };
+
+  it('lists only the cars that offer KLIA when asked for KLIA', async () => {
+    serve();
+    expect((await listPublicCars({ klia: true }, null)).map((car) => car.id)).toEqual(['a', 'c']);
+  });
+
+  it('lists only the cars that deliver when asked for delivery, and both filters together', async () => {
+    serve();
+    expect((await listPublicCars({ delivery: true }, null)).map((car) => car.id)).toEqual(['b', 'c']);
+    expect((await listPublicCars({ klia: true, delivery: true }, null)).map((car) => car.id)).toEqual(['c']);
+    expect((await listPublicCars({}, null)).map((car) => car.id)).toEqual(['a', 'b', 'c', 'd']);
   });
 });

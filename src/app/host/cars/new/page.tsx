@@ -1,9 +1,10 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { requireHost } from '@/lib/host/auth';
-import { carFormValues, carModelOptions } from '@/lib/host/car-form';
+import { carFormValues, carModelOptions, placeCaps } from '@/lib/host/car-form';
 import { getCarModels } from '@/lib/host/listings';
 import { getLocale, pick } from '@/lib/i18n/server';
+import { getSettings } from '@/lib/settings';
 import { CarForm } from '../[id]/CarForm';
 import { saveCarAction } from '../actions';
 
@@ -15,7 +16,8 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function NewCarPage() {
   await requireHost('/host/cars/new');
   const L = pick(await getLocale());
-  const options = carModelOptions(await getCarModels(), L, { admin: false });
+  const [models, settings] = await Promise.all([getCarModels(), getSettings()]);
+  const options = carModelOptions(models, L, { admin: false });
 
   return (
     <>
@@ -33,7 +35,7 @@ export default async function NewCarPage() {
         {options.length === 0 ? (
           <p className="text-sm text-muted">{L('Belum ada jenis kereta tersedia. Cuba lagi nanti.', 'No car types are available yet. Please try again later.')}</p>
         ) : (
-          <CarForm action={saveCarAction} models={options} initial={carFormValues(null, options[0].id)} submitLabel={L('Simpan dan teruskan', 'Save and continue')} />
+          <CarForm action={saveCarAction} models={options} initial={carFormValues(null, options[0].id)} caps={placeCaps(settings)} submitLabel={L('Simpan dan teruskan', 'Save and continue')} />
         )}
       </section>
     </>
