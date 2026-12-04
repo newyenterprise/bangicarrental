@@ -19,6 +19,8 @@ test.describe('public site', () => {
     await expect(page.getByRole('heading', { level: 1 })).toContainText('kali ni?');
     await expect(page.getByText('Balik kampung atau jalan-jalan dengan keluarga?')).toBeVisible();
     await expect(page.getByRole('button', { name: /Semak tarikh/ })).toBeVisible();
+    // Every car is picked up in its own host's area: the search names no single place for all of them.
+    await expect(page.locator('#search')).toContainText('Tertera pada setiap kereta');
     await expect(page.getByRole('link', { name: 'Tempahan saya' })).toBeVisible();
     await expect(page.getByText(/Admin preview|Pratonton admin|demo/i)).toHaveCount(0);
   });

@@ -84,7 +84,6 @@ export default async function HomePage({ searchParams }: PageProps<'/'>) {
 
         <DateSearch
           d={d}
-          pickupArea={settings.pickup_area}
           from={period?.from ?? defaults.from}
           to={period?.to ?? defaults.to}
           keep={kept}

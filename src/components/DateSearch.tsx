@@ -4,7 +4,8 @@ import type { Dict } from '@/lib/i18n/ms';
  * Pickup / return date search. A plain GET form, so it works without
  * JavaScript and the chosen dates live in the URL (and survive a language switch).
  * With a `car` it goes to that car's booking page; without one it narrows the
- * cars on the home page to those free for the dates.
+ * cars on the home page to those free for the dates. Each car is picked up in its own
+ * host's area, so the home page names no one place for all of them.
  */
 export function DateSearch({
   d,
@@ -19,7 +20,8 @@ export function DateSearch({
   className = '',
 }: {
   d: Dict;
-  pickupArea: string;
+  /** The car's pickup area. Left out on the home page, where every car has its own. */
+  pickupArea?: string;
   from: string;
   to: string;
   min: string;
@@ -43,7 +45,7 @@ export function DateSearch({
       ))}
       <div className={stacked ? '' : 'col-span-2 md:col-span-1 md:pb-2'}>
         <small className={`mr-2 text-muted ${stacked ? '' : 'md:mb-2 md:block'}`}>{d.home.pickupLocation}</small>
-        <strong>⌖ {pickupArea}</strong>
+        <strong>⌖ {pickupArea ?? d.home.pickupEachCar}</strong>
       </div>
       <label className={stacked ? '' : 'col-span-2 sm:col-span-1'}>
         <span className="field-label">{d.home.pickup}</span>

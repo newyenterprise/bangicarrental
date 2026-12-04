@@ -46,6 +46,7 @@ export const en: Dict = {
     heroLine2: 'this time?',
     heroBody: 'Heading home or taking the family on a road trip? Pick up your ride in Bangi and hit the road.',
     pickupLocation: 'Pickup location',
+    pickupEachCar: 'Shown on each car',
     pickup: 'Pick up',
     dropoff: 'Drop off',
     checkDates: 'Check dates',

@@ -48,6 +48,7 @@ export const ms = {
     heroLine2: 'kali ni?',
     heroBody: 'Balik kampung atau jalan-jalan dengan keluarga? Ambil kereta di Bangi, jom gerak.',
     pickupLocation: 'Lokasi ambil',
+    pickupEachCar: 'Tertera pada setiap kereta',
     pickup: 'Ambil kereta',
     dropoff: 'Pulang kereta',
     checkDates: 'Semak tarikh',
