@@ -176,7 +176,11 @@ export async function saveHandoverReadings(
   };
   const metadata = { mileage_km: mileageKm, fuel_eighths: fuelEighths, problem, by: actor.role };
   const db = createServiceClient();
-  /** Stores the problem note when it is new or changed. Done before anything reads it (the admin's email, the deposit hold). */
+  /**
+   * Stores the problem note when it is new or changed. Written before the handover is flagged: a note without the flag
+   * is harmless (and the same text is not written again), while a flag without its note would, on a retry after the
+   * note failed, look already marked and skip holding the deposit.
+   */
   const keepProblemNote = async (): Promise<FormState | null> => {
     if (!problem) return null;
     let latest: string | null;
@@ -192,10 +196,10 @@ export async function saveHandoverReadings(
 
   const existing = handovers.find((h) => h.kind === kind);
   if (existing) {
-    const { error } = await db.from('handovers').update(record).eq('id', existing.id);
-    if (error) return { error: dbError(error) };
     const noteFailed = await keepProblemNote();
     if (noteFailed) return noteFailed;
+    const { error } = await db.from('handovers').update(record).eq('id', existing.id);
+    if (error) return { error: dbError(error) };
     await audit({ actor: actor.user, action: `handover.${kind}_updated`, bookingId, entityType: 'handover', entityId: existing.id, metadata });
     // A problem marked after the return was confirmed still reaches the admin (once). Newly marked, it also holds
     // the deposit; a later correction of the same record does not hold again a deposit the admin has released.
@@ -214,6 +218,8 @@ export async function saveHandoverReadings(
     return { error: ['Sahkan pengambilan dahulu sebelum pemulangan.', 'Confirm the pickup before the return.'] };
   }
 
+  const noteFailed = await keepProblemNote();
+  if (noteFailed) return noteFailed;
   const { data: created, error } = await db
     .from('handovers')
     .insert({ booking_id: bookingId, kind, ...record, recorded_by: actor.user.id })
@@ -221,8 +227,6 @@ export async function saveHandoverReadings(
     .single();
   // A unique violation means someone else saved this record a moment ago.
   if (error || !created) return { error: error?.code === '23505' ? CHANGED : dbError(error) };
-  const noteFailed = await keepProblemNote();
-  if (noteFailed) return noteFailed;
   await audit({ actor: actor.user, action: `handover.${kind}_recorded`, bookingId, entityType: 'handover', entityId: created.id, metadata });
   refresh(bookingId);
   return {

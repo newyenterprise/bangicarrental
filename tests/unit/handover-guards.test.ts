@@ -142,6 +142,40 @@ describe('host notes are kept where the renter cannot read them', () => {
     for (const update of fake.calls.filter((c) => c.table === 'handovers' && c.op === 'update')) expect(update.payload).not.toHaveProperty('problem_note');
   });
 
+  it('still holds the deposit when a problem is newly marked on a confirmed return and the note failed the first time', async () => {
+    let problemFlag = false;
+    let noteFails = true;
+    let latest: string | null = null;
+    const fake = setup(booking({ rental_status: 'returned', deposit_online: true }), (call) => {
+      if (call.table === 'handovers' && call.op === 'select') {
+        return { data: [{ id: 'h-1', kind: 'return', completed_at: '2031-01-05T02:00:00Z', problem: problemFlag }] };
+      }
+      if (call.table === 'handovers' && call.op === 'update') {
+        problemFlag = (call.payload as { problem?: boolean }).problem === true;
+        return { data: [{ id: 'h-1' }] };
+      }
+      if (call.table === 'handover_notes' && call.op === 'select') return { data: latest ? [{ kind: 'problem', note: latest }] : [] };
+      if (call.table === 'handover_notes' && call.op === 'insert') {
+        if (noteFails) return { error: { code: '57014' } };
+        latest = (call.payload as { note: string }).note;
+        return {};
+      }
+      return undefined;
+    });
+    const input = { bookingId: BOOKING, kind: 'return' as const, mileageKm: 100, fuelEighths: 8, notes: '', problem: true, problemNote: 'Dent on the door' };
+    expect((await saveHandoverReadings(input, admin)).error).toBeDefined();
+    // The note failed, so the handover was not flagged either.
+    expect(problemFlag).toBe(false);
+    expect(fake.calls.some((c) => c.table === 'handovers' && c.op === 'update')).toBe(false);
+
+    noteFails = false;
+    expect((await saveHandoverReadings(input, admin)).ok).toBeDefined();
+    expect(problemFlag).toBe(true);
+    // The retry holds the deposit: scheduleDepositRelease sets deposit_hold on the booking.
+    const hold = fake.calls.find((c) => c.table === 'bookings' && c.op === 'update' && (c.payload as { deposit_hold?: boolean }).deposit_hold === true);
+    expect(hold).toBeDefined();
+  });
+
   it('tells the admin the latest problem note when the return is confirmed', async () => {
     const { enqueueEmail } = await import('@/lib/email/outbox');
     setup(booking(), (call) => {
