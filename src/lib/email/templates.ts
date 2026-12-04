@@ -40,6 +40,7 @@ export type EmailTemplate =
   | 'admin_listing_changed'
   | 'listing_approved'
   | 'listing_rejected'
+  | 'listing_suspended'
   | 'host_document_expiring'
   | 'admin_listing_expired'
   | 'admin_host_cancellations'
@@ -68,6 +69,7 @@ export const BOOKINGLESS_TEMPLATES: ReadonlySet<EmailTemplate> = new Set([
   'admin_listing_changed',
   'listing_approved',
   'listing_rejected',
+  'listing_suspended',
   'host_document_expiring',
   'admin_listing_expired',
   'admin_host_cancellations',
@@ -223,6 +225,7 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
     case 'admin_listing_changed':
     case 'listing_approved':
     case 'listing_rejected':
+    case 'listing_suspended':
     case 'host_document_expiring':
     case 'admin_listing_expired':
     case 'admin_host_cancellations':
@@ -581,6 +584,13 @@ function renderBookinglessEmail(template: EmailTemplate, ctx: Context): Rendered
         { quote: str('note') },
         { p: e.listingRejectedNext },
         { button: [e.listingRejectedCta, `${appUrl}/host/cars/${str('vehicle_id')}`] },
+      ]);
+    case 'listing_suspended':
+      return done(fmt(e.listingSuspendedSubject, { car: str('car') }), [
+        { p: fmt(e.listingSuspendedBody, { name, car: str('car') }) },
+        { quote: str('note') },
+        { p: e.listingSuspendedNext },
+        { button: [e.listingSuspendedCta, `${appUrl}/host/cars/${str('vehicle_id')}`] },
       ]);
     // Car papers. The host is told which paper, and the admin sees the same in one bilingual message.
     case 'host_document_expiring': {

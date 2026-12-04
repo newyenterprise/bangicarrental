@@ -34,7 +34,7 @@ async function admin(): Promise<SessionUser | null> {
 
 /**
  * List, reject or suspend a car. A note is required unless listing; the host sees it on the car's page and, for a
- * rejection, in their email. The form carries the car's updated_at as seen on the page, so a car changed after the page
+ * rejection or a suspension, in their email. The form carries the car's updated_at as seen on the page, so a car changed after the page
  * was opened (a save, a photo, a paper) is never approved unseen. Listing is refused while anything is missing or out of
  * limits. An admin cannot decide a car of their own host account. The audit entry records the decision and the previous
  * status, never the note or any document.
@@ -103,12 +103,12 @@ export async function decideListingAction(_prev: FormState, form: FormData): Pro
   await audit({ actor, action: `listing.${decision}`, entityType: 'vehicle', entityId: vehicle.id, metadata: { from: vehicle.listing_status, host_id: host.id } });
 
   // The host is told in their own language (the business has no account). A failed lookup never undoes the decision.
-  if (host.user_id && (decision === 'listed' || decision === 'rejected')) {
+  if (host.user_id) {
     try {
       const contact = await ownerContact(host.user_id);
       if (contact) {
-        // The key is named after the template, as for the host decisions (host_approved:…).
-        const template = decision === 'listed' ? 'listing_approved' : 'listing_rejected';
+        // The key is named after the template, as for the host decisions (host_approved:…). A suspension carries its reason.
+        const template = decision === 'listed' ? 'listing_approved' : decision === 'rejected' ? 'listing_rejected' : 'listing_suspended';
         await enqueueEmail({
           dedupeKey: `${template}:${vehicle.id}:${decidedAt}`,
           to: contact.email,
@@ -129,7 +129,9 @@ export async function decideListingAction(_prev: FormState, form: FormData): Pro
         ? ['Kereta disenaraikan.', 'Car listed.']
         : decision === 'rejected'
           ? ['Kereta ditolak dan hos dimaklumkan melalui emel.', 'Car rejected and the host emailed.']
-          : ['Kereta digantung dan tidak lagi dipaparkan.', 'Car suspended and no longer shown.'],
+          : host.user_id
+            ? ['Kereta digantung, tidak lagi dipaparkan, dan hos dimaklumkan melalui emel.', 'Car suspended, no longer shown, and the host emailed.']
+            : ['Kereta digantung dan tidak lagi dipaparkan.', 'Car suspended and no longer shown.'],
   };
 }
 

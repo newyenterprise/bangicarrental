@@ -567,6 +567,7 @@ describe('emails', () => {
       admin_listing_submitted: 'https://x.test/admin/listings/v1',
       listing_approved: 'https://x.test/host/cars/v1',
       listing_rejected: 'https://x.test/host/cars/v1',
+      listing_suspended: 'https://x.test/host/cars/v1',
     } as const;
     for (const [template, link] of Object.entries(links) as [EmailTemplate, string][]) {
       expect(BOOKINGLESS_TEMPLATES.has(template), template).toBe(true);
@@ -576,6 +577,8 @@ describe('emails', () => {
       expect(email.html + email.text, template).not.toMatch(/\{\w+\}|undefined|BCR-/);
     }
     expect(renderEmail('listing_rejected', args).text).toContain('Gambar kabur');
+    expect(renderEmail('listing_suspended', args).text).toContain('Gambar kabur');
+    expect(renderEmail('listing_suspended', args).subject).toContain(locale === 'ms' ? 'digantung' : 'suspended');
     expect(renderEmail('listing_approved', args).text).toContain('Aina');
   });
 
