@@ -10,7 +10,7 @@ vi.mock('@/lib/cancellation', () => ({ cancelBooking }));
 vi.mock('@/lib/email/outbox', () => ({ enqueueEmail }));
 vi.mock('@/lib/settings', () => ({ getSettings: async () => ({ verification_deadline_hours: 24 }) }));
 
-const { canMarkNoShow, cancelForExpiredPapers, deadlineAppliesToRenter, enforceVerificationDeadlines, noShowFrom, renterOwes, verificationDeadline } = await import('@/lib/deadlines');
+const { canMarkNoShow, cancelForExpiredPapers, deadlineAppliesToRenter, enforceVerificationDeadlines, noShowFrom, renterOwes, renterTurnSince, verificationDeadline } = await import('@/lib/deadlines');
 
 const startsAt = new Date('2031-03-10T02:00:00Z');
 const minutesAfter = (m: number) => new Date(startsAt.getTime() + m * 60_000);
@@ -93,6 +93,50 @@ describe('verificationDeadline after a move', () => {
   });
 });
 
+describe('verificationDeadline after a step became the renter’s late', () => {
+  const hoursBeforePickup = (h: number) => new Date(startsAt.getTime() - h * 3_600_000);
+
+  it('gives 3 hours from the moment the step became the renter’s when that is later than the payment and the move', () => {
+    const turn = hoursBeforePickup(10);
+    expect(verificationDeadline(startsAt, hoursBeforePickup(24 * 7), 24, hoursBeforePickup(50), turn).getTime()).toBe(turn.getTime() + 3 * 3_600_000);
+  });
+
+  it('keeps the normal deadline when the step became the renter’s long before it, and ignores a step older than the payment or the move', () => {
+    expect(verificationDeadline(startsAt, hoursBeforePickup(24 * 7), 24, null, hoursBeforePickup(100)).toISOString()).toBe('2031-03-09T02:00:00.000Z');
+    const movedAt = hoursBeforePickup(12);
+    expect(verificationDeadline(startsAt, hoursBeforePickup(24 * 7), 24, movedAt, hoursBeforePickup(20)).getTime()).toBe(movedAt.getTime() + 3 * 3_600_000);
+    expect(verificationDeadline(startsAt, hoursBeforePickup(24 * 7), 24, null, null).toISOString()).toBe('2031-03-09T02:00:00.000Z');
+  });
+});
+
+describe('renterTurnSince', () => {
+  const driver = (over: Record<string, unknown>) => ({ status: 'approved', reviewed_at: null, updated_at: '2031-03-01T00:00:00Z', linked_at: '2031-02-01T00:00:00Z', ...over }) as Parameters<typeof renterTurnSince>[1][number];
+  const pending = { status: 'pending_signature', created_at: '2031-03-05T00:00:00Z' } as const;
+
+  it('is when the agreement waiting for the renter’s signature was made', () => {
+    expect(renterTurnSince({ next: 'sign' }, [driver({})], pending)?.toISOString()).toBe('2031-03-05T00:00:00.000Z');
+  });
+
+  it('is when the correction was asked for, for a driver sent back', () => {
+    expect(renterTurnSince({ next: 'correct' }, [driver({ status: 'correction_requested', reviewed_at: '2031-03-06T00:00:00Z', updated_at: '2031-03-06T00:00:00Z' })], null)?.toISOString()).toBe('2031-03-06T00:00:00.000Z');
+    // No review time on record: its last change stands in.
+    expect(renterTurnSince({ next: 'correct' }, [driver({ status: 'correction_requested', updated_at: '2031-03-04T00:00:00Z' })], null)?.toISOString()).toBe('2031-03-04T00:00:00.000Z');
+  });
+
+  it('is a draft’s last change, or the moment it was put on the booking when that came later', () => {
+    expect(renterTurnSince({ next: 'upload' }, [driver({ status: 'draft', updated_at: '2031-03-07T00:00:00Z' })], null)?.toISOString()).toBe('2031-03-07T00:00:00.000Z');
+    expect(renterTurnSince({ next: 'details' }, [driver({ status: 'draft', linked_at: '2031-03-07T12:00:00Z' })], null)?.toISOString()).toBe('2031-03-07T12:00:00.000Z');
+  });
+
+  it('takes the latest of everything the renter owes, and leaves out what they do not owe', () => {
+    const drivers = [driver({ status: 'draft', updated_at: '2031-03-02T00:00:00Z' }), driver({ updated_at: '2031-03-08T00:00:00Z', linked_at: '2031-03-08T00:00:00Z' }), driver({ status: 'submitted', updated_at: '2031-03-09T00:00:00Z' })];
+    expect(renterTurnSince({ next: 'upload' }, drivers, null)?.toISOString()).toBe('2031-03-02T00:00:00.000Z');
+    // A signed agreement, or one the renter is not asked to sign yet, does not count.
+    expect(renterTurnSince({ next: 'ready' }, [driver({})], { status: 'signed', created_at: '2031-03-09T00:00:00Z' })).toBeNull();
+    expect(renterTurnSince({ next: 'review' }, [driver({ status: 'submitted' })], pending)).toBeNull();
+  });
+});
+
 describe('deadlineAppliesToRenter', () => {
   it('is true when the renter owes something and the payment is in order', () => {
     expect(deadlineAppliesToRenter({ next: 'details' }, [{ status: 'draft' }])).toBe(true);
@@ -150,7 +194,19 @@ const bookingRow = (id: string, pickupInHours: number) => ({
   customer_email: `${id}@example.test`, locale: 'en',
 });
 
-type World = { bookings: ReturnType<typeof bookingRow>[]; drivers: Record<string, ReturnType<typeof driverRow>>; signed?: string[]; pending?: string[]; queued?: string[]; moved?: Record<string, string> };
+type World = {
+  bookings: ReturnType<typeof bookingRow>[];
+  /** One driver per booking, or several (the main driver first). */
+  drivers: Record<string, ReturnType<typeof driverRow> | ReturnType<typeof driverRow>[]>;
+  signed?: string[];
+  pending?: string[];
+  /** When each booking's current agreement was made; a week before NOW when not given. */
+  agreementAt?: Record<string, string>;
+  /** When each booking's drivers were put on it, by driver id; the first of January when not given. */
+  linkedAt?: Record<string, string>;
+  queued?: string[];
+  moved?: Record<string, string>;
+};
 
 /**
  * With `filtered` the fake answers the bookings query as the database would for the equals and in filters, so a test can see
@@ -163,12 +219,22 @@ function deadlineWorld(world: World, filtered = false) {
       return { data: wanted };
     }
     if (call.table === 'booking_drivers') {
-      return { data: world.bookings.filter((b) => world.drivers[b.id]).map((b, i) => ({ booking_id: b.id, is_primary: true, created_at: `2031-01-01T00:00:0${i}Z`, drivers: world.drivers[b.id] })) };
+      return {
+        data: world.bookings.flatMap((b, i) =>
+          [world.drivers[b.id] ?? []].flat().map((d, j) => ({ booking_id: b.id, is_primary: j === 0, created_at: world.linkedAt?.[d.id] ?? `2031-01-01T00:00:0${i}Z`, drivers: d })),
+        ),
+      };
     }
     if (call.table === 'agreements') {
-      return { data: [...(world.signed ?? []).map((id) => ({ booking_id: id, status: 'signed' })), ...(world.pending ?? []).map((id) => ({ booking_id: id, status: 'pending_signature' }))] };
+      const made = (id: string) => world.agreementAt?.[id] ?? hoursFromNow(-24 * 7);
+      return {
+        data: [
+          ...(world.signed ?? []).map((id) => ({ booking_id: id, status: 'signed', created_at: made(id) })),
+          ...(world.pending ?? []).map((id) => ({ booking_id: id, status: 'pending_signature', created_at: made(id) })),
+        ],
+      };
     }
-    if (call.table === 'documents') return { data: Object.values(world.drivers).flatMap((d) => (['identity', 'licence'] as const).map((kind) => ({ id: `${d.id}-${kind}`, driver_id: d.id, kind, status: 'active' }))) };
+    if (call.table === 'documents') return { data: Object.values(world.drivers).flat().flatMap((d) => (['identity', 'licence'] as const).map((kind) => ({ id: `${d.id}-${kind}`, driver_id: d.id, kind, status: 'active' }))) };
     if (call.table === 'email_outbox') return { data: (world.queued ?? []).map((dedupe_key) => ({ dedupe_key })) };
     // The latest 'booking.moved' entry of each booking, newest first.
     if (call.table === 'audit_log') return { data: Object.entries(world.moved ?? {}).map(([booking_id, created_at]) => ({ booking_id, created_at })) };
@@ -344,6 +410,69 @@ describe('enforceVerificationDeadlines', () => {
     cancelBooking.mockResolvedValue({ ok: true });
     deadlineWorld({ ...world, moved: {} });
     expect((await enforceVerificationDeadlines(NOW)).cancelled).toBe(1);
+  });
+
+  describe('a step that became the renter’s after the ordinary deadline', () => {
+    // Paid a week ago, pickup in 14 hours: the ordinary 24-hour deadline was 10 hours ago. The step became the renter's
+    // an hour ago, so they have until 2 hours from now.
+    const LATER = new Date(NOW.getTime() + 3 * 3_600_000);
+    const anHourAgo = hoursFromNow(-1);
+    const newDeadline = hoursFromNow(2);
+
+    async function expectGraceThenCancel(world: World, id: string) {
+      deadlineWorld(world);
+      expect(await enforceVerificationDeadlines(NOW)).toEqual({ cancelled: 0, alerted: 0, reminded: 1 });
+      expect(cancelBooking).not.toHaveBeenCalled();
+      expect(enqueueEmail).toHaveBeenCalledWith(
+        expect.objectContaining({ dedupeKey: `verification_reminder:${id}:${newDeadline}`, template: 'verification_reminder', bookingId: id, data: { deadline: newDeadline } }),
+      );
+      // Three hours on, the renter still owes it: cancelled.
+      vi.clearAllMocks();
+      cancelBooking.mockResolvedValue({ ok: true });
+      deadlineWorld({ ...world, queued: [`verification_reminder:${id}:${newDeadline}`] });
+      expect(await enforceVerificationDeadlines(LATER)).toEqual({ cancelled: 1, alerted: 0, reminded: 0 });
+      expect(cancelBooking).toHaveBeenCalledWith(expect.objectContaining({ bookingId: id, by: 'deadline' }));
+    }
+
+    it('gives a late approval 3 hours from the agreement it made for the renter to sign', async () => {
+      await expectGraceThenCancel({ bookings: [bookingRow('approved', 14)], drivers: { approved: driverRow({ id: 'd-approved' }) }, pending: ['approved'], agreementAt: { approved: anHourAgo } }, 'approved');
+    });
+
+    it('gives a correction asked for late 3 hours from the review', async () => {
+      const sentBack = driverRow({ id: 'd-sent-back', status: 'correction_requested', reviewed_at: anHourAgo, updated_at: anHourAgo });
+      await expectGraceThenCancel({ bookings: [bookingRow('sent-back', 14)], drivers: { 'sent-back': sentBack } }, 'sent-back');
+    });
+
+    it('gives a ready booking whose renter uploaded a new document 3 hours from the upload, which put the driver back to draft', async () => {
+      const reuploaded = driverRow({ id: 'd-reupload', status: 'draft', reviewed_at: hoursFromNow(-48), updated_at: anHourAgo });
+      await expectGraceThenCancel({ bookings: [bookingRow('reupload', 14)], drivers: { reupload: reuploaded }, signed: ['reupload'] }, 'reupload');
+    });
+
+    it('gives a changed driver list 3 hours from the new agreement, or from a driver added who still owes details', async () => {
+      // An approved driver was added: the new agreement waits for the renter's signature.
+      const added = driverRow({ id: 'd-added' });
+      await expectGraceThenCancel(
+        { bookings: [bookingRow('list', 14)], drivers: { list: [driverRow({ id: 'd-main' }), added] }, linkedAt: { 'd-added': anHourAgo }, pending: ['list'], agreementAt: { list: anHourAgo } },
+        'list',
+      );
+      vi.clearAllMocks();
+      cancelBooking.mockResolvedValue({ ok: true });
+      // A draft driver from the account, last changed long ago, was added: it became the renter's on this booking when added.
+      const draft = driverRow({ id: 'd-draft', status: 'draft', licence_number: '', updated_at: '2031-01-15T00:00:00Z' });
+      await expectGraceThenCancel({ bookings: [bookingRow('draft-added', 14)], drivers: { 'draft-added': [driverRow({ id: 'd-main2' }), draft] }, linkedAt: { 'd-draft': anHourAgo }, signed: ['draft-added'] }, 'draft-added');
+    });
+
+    it('still cancels at once a renter who never did anything: the ordinary deadline stands', async () => {
+      // The draft was last changed and put on the booking before the payment, and the agreement was made a week ago.
+      const untouched = driverRow({ id: 'd-untouched', status: 'draft', licence_number: '', updated_at: hoursFromNow(-24 * 8) });
+      deadlineWorld({ bookings: [bookingRow('untouched', 14)], drivers: { untouched } });
+      expect(await enforceVerificationDeadlines(NOW)).toEqual({ cancelled: 1, alerted: 0, reminded: 0 });
+      expect(enqueueEmail).not.toHaveBeenCalled();
+      vi.clearAllMocks();
+      cancelBooking.mockResolvedValue({ ok: true });
+      deadlineWorld({ bookings: [bookingRow('unsigned', 14)], drivers: { unsigned: driverRow({ id: 'd-unsigned' }) }, pending: ['unsigned'] });
+      expect(await enforceVerificationDeadlines(NOW)).toEqual({ cancelled: 1, alerted: 0, reminded: 0 });
+    });
   });
 
   it('reads the moves of the bookings it looks at, newest first', async () => {

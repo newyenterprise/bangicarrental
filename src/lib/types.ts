@@ -339,8 +339,8 @@ export type Driver = {
   updated_at: string;
 };
 
-/** A driver as linked to one booking; is_primary comes from booking_drivers. */
-export type BookingDriver = Driver & { is_primary: boolean };
+/** A driver as linked to one booking; is_primary and linked_at (when the link was made) come from booking_drivers. */
+export type BookingDriver = Driver & { is_primary: boolean; linked_at?: string };
 
 export type DocumentRow = {
   id: string;

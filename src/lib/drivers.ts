@@ -52,7 +52,7 @@ export async function listBookingDrivers(bookingId: string): Promise<BookingDriv
   if (error) throw new Error('Could not load booking drivers');
   return ((data ?? []) as LinkRow[]).flatMap((row) => {
     const driver = Array.isArray(row.drivers) ? row.drivers[0] : row.drivers;
-    return driver ? [{ ...driver, is_primary: row.is_primary }] : [];
+    return driver ? [{ ...driver, is_primary: row.is_primary, linked_at: row.created_at }] : [];
   });
 }
 
@@ -70,7 +70,7 @@ export async function listDriversForBookings(bookingIds: string[]): Promise<Map<
   for (const row of (data ?? []) as (LinkRow & { booking_id: string })[]) {
     const driver = Array.isArray(row.drivers) ? row.drivers[0] : row.drivers;
     if (!driver) continue;
-    map.set(row.booking_id, [...(map.get(row.booking_id) ?? []), { ...driver, is_primary: row.is_primary }]);
+    map.set(row.booking_id, [...(map.get(row.booking_id) ?? []), { ...driver, is_primary: row.is_primary, linked_at: row.created_at }]);
   }
   return map;
 }

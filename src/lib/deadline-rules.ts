@@ -1,10 +1,10 @@
 import type { BookingState } from './booking-state';
-import type { Booking, Driver } from './types';
+import type { Agreement, Booking, Driver } from './types';
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 3_600_000;
 
-/** A booking paid late, or moved late, still gets this long, from the payment or the move, to finish verification. */
+/** A booking paid late, moved late, or whose step became the renter's late still gets this long from then to finish verification. */
 const MIN_HOURS_AFTER_PAYMENT = 3;
 
 /** The moment a renter who has not come for the car may be marked a no-show: the pickup time plus the wait. */
@@ -25,14 +25,36 @@ export function canMarkNoShow(booking: Pick<Booking, 'status' | 'rental_status'>
 
 /**
  * When the renter must have finished verification (drivers approved, agreement signed): the setting's hours before
- * pickup, but never sooner than 3 hours after the payment, so a booking paid late is not cancelled before the renter
- * had a fair chance. A booking whose dates were moved after that (`movedAt`, the latest move) gets the same grace
- * from the move: a move can ask the renter to sign a new agreement, and the new pickup may be closer than the
- * setting's hours, so without it the deadline could be past the moment the host approves.
+ * pickup, but never sooner than 3 hours after the latest of the payment, the last move of the dates (`movedAt`) and
+ * the moment the step the renter owes now became theirs (`turnSince`, see renterTurnSince). So a booking paid late,
+ * moved late, or handed back to the renter late (the admin approved late and the agreement was made, the admin asked
+ * for a correction, the renter changed a document or the driver list) is not cancelled before the renter had a fair
+ * chance: without it the deadline could already be past the moment the step became theirs.
  */
-export function verificationDeadline(startsAt: Date, paidAt: Date, deadlineHours: number, movedAt?: Date | null): Date {
-  const since = movedAt && movedAt.getTime() > paidAt.getTime() ? movedAt : paidAt;
-  return new Date(Math.max(startsAt.getTime() - deadlineHours * HOUR_MS, since.getTime() + MIN_HOURS_AFTER_PAYMENT * HOUR_MS));
+export function verificationDeadline(startsAt: Date, paidAt: Date, deadlineHours: number, movedAt?: Date | null, turnSince?: Date | null): Date {
+  const since = Math.max(paidAt.getTime(), movedAt?.getTime() ?? -Infinity, turnSince?.getTime() ?? -Infinity);
+  return new Date(Math.max(startsAt.getTime() - deadlineHours * HOUR_MS, since + MIN_HOURS_AFTER_PAYMENT * HOUR_MS));
+}
+
+/** A driver as renterTurnSince reads it; `linked_at` is when the driver was put on this booking, when known. */
+export type TurnDriver = Pick<Driver, 'status' | 'reviewed_at' | 'updated_at'> & { linked_at?: string | null };
+
+/**
+ * When the step the renter owes now became theirs: the latest of the current agreement's creation, when it waits for
+ * their signature, and, for each driver they owe on, the moment it last became theirs: for a driver sent back for a
+ * correction, the review that asked for it; for a draft, its last change (a new document or an edit puts an approved
+ * driver back to draft); and for either, the moment it was put on this booking, when that came later. Null when the
+ * renter owes nothing. Times that cannot be read are left out.
+ */
+export function renterTurnSince(state: Pick<BookingState, 'next'>, drivers: TurnDriver[], agreement: Pick<Agreement, 'status' | 'created_at'> | null): Date | null {
+  const times: (string | null | undefined)[] = [];
+  if (state.next === 'sign' && agreement?.status === 'pending_signature') times.push(agreement.created_at);
+  for (const d of drivers) {
+    if (d.status === 'correction_requested') times.push(d.reviewed_at ?? d.updated_at, d.linked_at);
+    else if (d.status === 'draft') times.push(d.updated_at, d.linked_at);
+  }
+  const latest = Math.max(...times.map((t) => (t ? new Date(t).getTime() : NaN)).filter((t) => !Number.isNaN(t)));
+  return Number.isFinite(latest) ? new Date(latest) : null;
 }
 
 /**
