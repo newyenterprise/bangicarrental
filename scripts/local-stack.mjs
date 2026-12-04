@@ -11,7 +11,7 @@
 // .env.rehearsal (nothing from .env.local), and refuses to run when SUPABASE_URL is not a
 // localhost address. No command here prints a key.
 import { spawn, spawnSync } from 'node:child_process';
-import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -86,13 +86,28 @@ function namesInEnvFiles(files) {
 /**
  * The environment for the dev server and the tests: this process's environment, then every name found in
  * .env.example, .env.local, .env, .env.development and .env.development.local set to an empty string, then
- * the values of the rehearsal file, then the app's own address. Next.js reads those files too, but it never
+ * the values of the rehearsal file, then the app's own address and the switch that turns the dev server's Turbopack cache off
+ * (next.config.ts explains why). Next.js reads those files too, but it never
  * replaces a value that is already set (even an empty one), so nothing of the real project gets through,
  * not even a variable that was added to .env.local and never to .env.example.
  */
 export function rehearsalEnv(fileValues, files = NEXT_ENV_FILES) {
   const blank = Object.fromEntries(namesInEnvFiles(files).map((name) => [name, '']));
-  return { ...process.env, ...blank, ...fileValues, APP_URL, E2E_BASE_URL: APP_URL, ENV_FILE, NODE_ENV: 'development' };
+  return { ...process.env, ...blank, ...fileValues, APP_URL, E2E_BASE_URL: APP_URL, ENV_FILE, NODE_ENV: 'development', DEV_FILESYSTEM_CACHE: 'off' };
+}
+
+/**
+ * Deletes the `.next` folder, so the dev server starts from nothing. A production build left there (`pnpm build`) can
+ * make a dev server print "Compiled in 1ms" after every request, and each of those reloads the page under the test
+ * (net::ERR_ABORTED, timeouts at sign-in). The dev server's own cache is switched off for the run (rehearsalEnv).
+ */
+export function clearNextOutput(root = ROOT) {
+  try {
+    rmSync(join(root, '.next'), { recursive: true, force: true });
+  } catch (error) {
+    // A dev server that is running from this folder holds files in there.
+    fail(`Could not clear .next (${error.code ?? 'error'}). Is another dev server running from this folder? Stop it and try again.`);
+  }
 }
 
 /** Resolves true when nothing is listening on the port (an unknown server must never be reused). */
@@ -136,6 +151,7 @@ async function runLocalTests() {
     fail(`Port ${PORT} is already in use. Stop whatever is running there (an earlier dev server?) and try again; test:local never reuses an unknown server.`);
   }
 
+  clearNextOutput();
   const appEnv = rehearsalEnv(fileValues);
   const testEnv = { ...appEnv, RUN_SUPABASE_TESTS: '1' };
 

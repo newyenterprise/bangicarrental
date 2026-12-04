@@ -76,7 +76,7 @@ pnpm test:local    # integration test and browser tests against it
 pnpm stack:stop    # stops it and throws its data away
 ```
 
-Two traps: delete the `.next` folder after `pnpm build` and before `pnpm test:local` (a leftover production build makes the dev server it starts misbehave: endless reloads, aborted requests, sign-in timeouts), and do not run `pnpm typecheck` or `pnpm build` while `pnpm test:local` is running (they rewrite `.next` under its dev server, which reloads every page in a loop and fails the browser tests).
+Two traps: `pnpm test:local` deletes the `.next` folder itself before it starts its dev server (a leftover production build can make the new one misbehave: endless reloads, aborted requests, sign-in timeouts), and runs that server with Turbopack's cache off (`DEV_FILESYSTEM_CACHE=off`, read by `next.config.ts`: the cache's background compaction stalled pages for 10 to 30 seconds and failed browser tests on timeouts, and a cache left by an earlier run was seen to make the next server recompile after every request, until `.next` was deleted), so every run compiles from cold; and do not run `pnpm typecheck` or `pnpm build` while `pnpm test:local` is running (they rewrite `.next` under its dev server, which reloads every page in a loop and fails the browser tests).
 
 ## Local setup
 

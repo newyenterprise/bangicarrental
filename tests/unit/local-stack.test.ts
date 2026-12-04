@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { assertLocalOrAllowed, isLocalSupabaseUrl, rehearsalEnv } from '../../scripts/local-stack.mjs';
+import { assertLocalOrAllowed, clearNextOutput, isLocalSupabaseUrl, rehearsalEnv } from '../../scripts/local-stack.mjs';
 
 describe('local stack guard', () => {
   it('accepts the addresses of a stack on this machine', () => {
@@ -25,6 +25,10 @@ describe('rehearsalEnv', () => {
   afterEach(() => {
     for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
     Object.assign(process.env, saved);
+  });
+
+  it('turns the dev server’s Turbopack cache off for the run', () => {
+    expect(rehearsalEnv({}).DEV_FILESYSTEM_CACHE).toBe('off');
   });
 
   it('blanks a secret that only the shell or a real env file holds', () => {
@@ -63,5 +67,24 @@ describe('assertLocalOrAllowed', () => {
   it('refuses a hosted project unless ALLOW_REMOTE_TESTS=1', () => {
     expect(() => assertLocalOrAllowed('https://abc.supabase.co', 'x', {})).toThrow(/abc\.supabase\.co.*not a local address/);
     expect(() => assertLocalOrAllowed('https://abc.supabase.co', 'x', { ALLOW_REMOTE_TESTS: '1' })).not.toThrow();
+  });
+});
+
+describe('clearNextOutput', () => {
+  it('removes the .next folder with everything in it and leaves the rest of the project alone', () => {
+    const root = mkdtempSync(join(tmpdir(), 'next-output-'));
+    try {
+      mkdirSync(join(root, '.next', 'dev', 'cache'), { recursive: true });
+      writeFileSync(join(root, '.next', 'dev', 'cache', 'x.sst'), 'cache');
+      writeFileSync(join(root, '.next', 'BUILD_ID'), 'build');
+      writeFileSync(join(root, 'package.json'), '{}');
+      clearNextOutput(root);
+      expect(existsSync(join(root, '.next'))).toBe(false);
+      expect(existsSync(join(root, 'package.json'))).toBe(true);
+      // Nothing there to remove is fine.
+      expect(() => clearNextOutput(root)).not.toThrow();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

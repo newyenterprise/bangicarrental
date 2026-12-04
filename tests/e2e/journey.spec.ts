@@ -119,7 +119,9 @@ test.describe('renter and admin journey', () => {
   });
 
   test('licence, correction, approval, signature, shared PDF, pickup and return', async ({ browser }) => {
-    test.setTimeout(240_000);
+    // Seven minutes: on a dev server that starts cold (pnpm test:local) this first journey also pays for the first compile of
+    // every page it opens, and it took over four minutes when the machine was busy.
+    test.setTimeout(420_000);
     const bookingUrl = `/bookings/${bookingId}`;
 
     // --- Renter: sees the booking, completes details, uploads documents, submits ---
