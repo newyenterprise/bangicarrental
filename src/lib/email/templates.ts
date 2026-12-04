@@ -76,10 +76,24 @@ export const BOOKINGLESS_TEMPLATES: ReadonlySet<EmailTemplate> = new Set([
   'host_payout_sent',
 ]);
 
+/**
+ * The emails to the host of a booking. They name the specific car (its type and registration number), since a host
+ * may have more than one car of a type; the renter's emails name the car type only.
+ */
+export const HOST_BOOKING_TEMPLATES: ReadonlySet<EmailTemplate> = new Set([
+  'host_booking_paid',
+  'host_booking_cancelled',
+  'host_request_received',
+  'host_request_lapsed',
+  'host_date_change_requested',
+]);
+
 type Context = {
   /** Null for a driver or host email (see BOOKINGLESS_TEMPLATES), which is not about one booking. */
   booking: Booking | null;
   modelName: string;
+  /** The booked car's registration number, read for the host's emails (HOST_BOOKING_TEMPLATES) only. */
+  registrationNo?: string;
   settings: Settings;
   locale: Locale;
   data: Record<string, unknown>;
@@ -182,6 +196,16 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
   const access: Block = { p: e.accessNote };
   const str = (key: string) => (typeof data[key] === 'string' ? (data[key] as string) : '');
   const done = (subject: string, blocks: Block[]) => ({ subject, ...layout(company, blocks, footer) });
+  // The host's own car: its type and registration number.
+  const hostCar = ctx.registrationNo ? `${modelName} · ${ctx.registrationNo}` : modelName;
+  const hostSummary: Block = {
+    rows: [
+      [e.reference, reference],
+      [e.vehicle, hostCar],
+      [e.pickup, formatDateTime(booking.starts_at, locale)],
+      [e.return, formatDateTime(booking.ends_at, locale)],
+    ],
+  };
 
   switch (template) {
     case 'payment_confirmed': {
@@ -388,14 +412,14 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
       ]);
     // To the host of the car: no renter details, those are shown in the host's own booking page.
     case 'host_booking_paid':
-      return done(fmt(e.hostBookingPaidSubject, { reference }), [{ p: e.hostBookingPaidBody }, summary, { button: [e.hostBookingPaidCta, hostUrl] }]);
+      return done(fmt(e.hostBookingPaidSubject, { reference }), [{ p: e.hostBookingPaidBody }, hostSummary, { button: [e.hostBookingPaidCta, hostUrl] }]);
     // Request-first. The host is told when to answer by, and nothing about the renter: the host's booking page shows
     // their name, and their phone once the booking is confirmed. The renter is told the time to pay by, and nothing
     // about the host: the pickup details come once the booking is confirmed and ready, as for any booking.
     case 'host_request_received':
       return done(fmt(e.hostRequestReceivedSubject, { reference }), [
         { p: fmt(e.hostRequestReceivedBody, { time: booking.host_respond_by ? formatDateTime(booking.host_respond_by, locale) : '-' }) },
-        summary,
+        hostSummary,
         { rows: [[e.hostRequestEarning, formatRM(booking.host_earnings_sen)]] },
         { button: [e.hostRequestCta, hostUrl] },
       ]);
@@ -417,14 +441,14 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
       const period = (from: string, to: string) => (from && to ? `${formatDateTime(from, locale)} – ${formatDateTime(to, locale)}` : '-');
       return done(fmt(e.hostDateChangeSubject, { reference }), [
         { p: e.hostDateChangeBody },
-        { rows: [[e.reference, reference], [e.vehicle, modelName], [e.hostDateChangeCurrent, period(str('old_starts_at'), str('old_ends_at'))], [e.hostDateChangeRequested, period(str('new_starts_at'), str('new_ends_at'))]] },
+        { rows: [[e.reference, reference], [e.vehicle, hostCar], [e.hostDateChangeCurrent, period(str('old_starts_at'), str('old_ends_at'))], [e.hostDateChangeRequested, period(str('new_starts_at'), str('new_ends_at'))]] },
         { button: [e.hostDateChangeCta, hostUrl] },
       ]);
     }
     case 'host_request_lapsed':
       return done(fmt(e.hostRequestLapsedSubject, { reference }), [
         { p: fmt(e.hostRequestLapsedBody, { time: booking.host_respond_by ? formatDateTime(booking.host_respond_by, locale) : '-' }) },
-        summary,
+        hostSummary,
         { button: [e.hostBookingPaidCta, hostUrl] },
       ]);
     // Who cancelled, and what the host earns from it (and any penalty).
@@ -437,7 +461,7 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
       return done(fmt(e.hostBookingCancelledSubject, { reference }), [
         { p: e.hostBookingCancelledBody },
         { p: e.hostCancelledBy[who] },
-        summary,
+        hostSummary,
         ...(rows.length ? [{ rows }] : []),
         { button: [e.hostBookingPaidCta, hostUrl] },
       ]);

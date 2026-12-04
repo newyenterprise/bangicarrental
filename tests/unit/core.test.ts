@@ -478,6 +478,18 @@ describe('emails', () => {
     }
   });
 
+  it("names the host's car by its registration number as well as its type, and only in the host's emails", () => {
+    const args = { booking: booking(), modelName: 'Nissan Serena', registrationNo: 'WXY 1234', settings, appUrl: 'https://x.test' };
+    for (const locale of ['ms', 'en'] as const) {
+      for (const template of ['host_booking_paid', 'host_booking_cancelled', 'host_request_received', 'host_request_lapsed', 'host_date_change_requested'] as const) {
+        expect(renderEmail(template, { ...args, locale, data: {} }).text, template).toContain('Nissan Serena · WXY 1234');
+      }
+      expect(renderEmail('payment_confirmed', { ...args, locale, data: {} }).text).not.toContain('WXY 1234');
+    }
+    // A car with no registration number on record is named by its type.
+    expect(renderEmail('host_booking_paid', { ...args, registrationNo: '', locale: 'en', data: {} }).text).toContain('Nissan Serena');
+  });
+
   it('sends the host to their own booking page and keeps the renter out of the host email', () => {
     const email = renderEmail('host_booking_paid', {
       booking: booking({ customer_name: 'Aina Binti Ali', customer_email: 'aina@example.test' }), modelName: 'Nissan Serena', settings, locale: 'en', data: {}, appUrl: 'https://x.test',

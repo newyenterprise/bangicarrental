@@ -4,7 +4,7 @@ import { getSettings } from '../settings';
 import { createServiceClient } from '../supabase/server';
 import type { Locale } from '../i18n/config';
 import type { Booking } from '../types';
-import { BOOKINGLESS_TEMPLATES, renderEmail, type EmailTemplate } from './templates';
+import { BOOKINGLESS_TEMPLATES, HOST_BOOKING_TEMPLATES, renderEmail, type EmailTemplate } from './templates';
 
 type EnqueueInput = {
   /** Same key = same email. A replayed webhook or double click cannot send it twice. */
@@ -134,9 +134,17 @@ export async function processOutbox(limit = 20): Promise<{ sent: number; failed:
       const { data: model } = booking
         ? await db.from('vehicle_models').select('name').eq('id', booking.model_id).maybeSingle()
         : { data: null };
+      // The host's emails name the specific car. A failed read is retried rather than sent without it.
+      let registrationNo = '';
+      if (booking && HOST_BOOKING_TEMPLATES.has(row.template)) {
+        const { data: vehicle, error: vehicleError } = await db.from('vehicles').select('registration_no').eq('id', booking.vehicle_id).maybeSingle();
+        if (vehicleError) throw new Error('vehicle lookup failed');
+        registrationNo = (vehicle?.registration_no as string | undefined) ?? '';
+      }
       const email = renderEmail(row.template, {
         booking,
         modelName: model?.name ?? '',
+        registrationNo,
         settings,
         locale: row.locale,
         data: row.data,

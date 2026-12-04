@@ -49,6 +49,36 @@ describe('processOutbox: the host of a booking', () => {
     expect(outboxUpdate(fake.calls)?.status).toBe('pending');
   });
 
+  it("reads the booked car's registration number for the host's email, and retries when it cannot", async () => {
+    const sent = answerWith((call) => {
+      if (call.op === 'rpc') return { data: [row] };
+      if (call.table === 'bookings') {
+        return {
+          data: {
+            id: 'booking-1', reference: 'BCR-TEST01', host_id: 'host-1', model_id: 'model-1', vehicle_id: 'car-1', customer_name: 'Aina',
+            starts_at: '2031-01-05T02:00:00Z', ends_at: '2031-01-06T02:00:00Z',
+          },
+        };
+      }
+      if (call.table === 'hosts') return { data: { user_id: null } };
+      if (call.table === 'vehicles') return { data: { registration_no: 'WXY 1234' } };
+      return undefined;
+    });
+    expect(await processOutbox()).toEqual({ sent: 1, failed: 0, waiting: 0 });
+    const read = sent.calls.find((c) => c.table === 'vehicles');
+    expect(read && hasFilter(read, 'eq', 'id', 'car-1')).toBe(true);
+
+    const failing = answerWith((call) => {
+      if (call.op === 'rpc') return { data: [row] };
+      if (call.table === 'bookings') return { data: { id: 'booking-1', host_id: 'host-1', model_id: 'model-1', vehicle_id: 'car-1' } };
+      if (call.table === 'hosts') return { data: { user_id: null } };
+      if (call.table === 'vehicles') return { error: { message: 'connection reset' } };
+      return undefined;
+    });
+    expect(await processOutbox()).toEqual({ sent: 0, failed: 0, waiting: 1 });
+    expect(outboxUpdate(failing.calls)?.status).toBe('pending');
+  });
+
   it('gives up only when the host is really gone', async () => {
     const fake = run({ data: null });
     expect(await processOutbox()).toEqual({ sent: 0, failed: 1, waiting: 0 });

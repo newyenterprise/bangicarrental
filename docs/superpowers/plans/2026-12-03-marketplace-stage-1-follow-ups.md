@@ -21,7 +21,7 @@ The deploy steps and the pre-flight and post-deploy queries are in `README.md` (
 - ~~**No email when a car is suspended.** The host sees the reason on the car page only.~~ Done in stage 2B (`listing_suspended`, with the reason).
 - **No guard on pausing or suspending the last car of a car type.**
 - ~~**Home search** shows the business's pickup area as the location for every car.~~ Done in stage 2B: it says the location is shown on each car.
-- **Host booking email** names the car type, not the specific car.
+- ~~**Host booking email** names the car type, not the specific car.~~ Done in stage 2B: every email to a booking's host names the registration number too.
 - **Cleanup script** deletes every occupancy row on a test host's car, not only blocks. Harmless while community cars cannot be booked. `scripts/cleanup-test-data.mjs`.
 
 ## Small defects
