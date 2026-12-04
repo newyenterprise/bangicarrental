@@ -59,6 +59,21 @@ export function CarForm({
       ],
       hint: L('Penyewa melihat peraturan ini sebelum membayar. Perubahan hanya terpakai pada tempahan yang dibuat selepas ini; setiap tempahan menyimpan peraturannya sendiri.', 'Renters see this rule before they pay. A change applies only to bookings made afterwards; each booking keeps its own rule.'),
     },
+    {
+      name: 'booking_mode',
+      label: L('Cara tempahan', 'How bookings are taken'),
+      type: 'select',
+      required: true,
+      defaultValue: initial.booking_mode,
+      options: [
+        { value: 'instant', label: L('Terus: penyewa membayar dan tempahan disahkan serta-merta', 'Instant: the renter pays and the booking is confirmed at once') },
+        { value: 'request', label: L('Minta dahulu: anda terima atau tolak setiap permintaan sebelum penyewa membayar', 'Request first: you accept or decline each request before the renter pays') },
+      ],
+      hint: L(
+        'Dengan minta dahulu, anda perlu menjawab setiap permintaan dalam masa yang ditetapkan; tanpa jawapan, permintaan tamat. Perubahan hanya terpakai pada tempahan baharu.',
+        'With request first, you must answer each request within the time set; with no answer, the request ends. A change applies to new bookings only.',
+      ),
+    },
     { name: 'road_tax_expiry', label: L('Cukai jalan tamat pada', 'Road tax expires on'), type: 'date', required: need(true), defaultValue: initial.road_tax_expiry },
     { name: 'insurance_expiry', label: L('Insurans tamat pada', 'Insurance expires on'), type: 'date', required: need(true), defaultValue: initial.insurance_expiry },
   ];

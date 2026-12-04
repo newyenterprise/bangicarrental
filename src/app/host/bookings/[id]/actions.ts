@@ -10,6 +10,7 @@ import { HANDOVER_FORBIDDEN, confirmHandover, readingsFromForm, refuseHandover, 
 import { isHandoverKind } from '@/lib/handover-rules';
 import { assertHost, type HostSession } from '@/lib/host/auth';
 import { getHostBooking } from '@/lib/host/data';
+import { answerRequest } from '@/lib/requests';
 import { HOST_CANCEL_REASON_MAX, HOST_CANCEL_REASON_MIN, hostCancellationFlag, hostCancellationWindowStart } from '@/lib/host/rules';
 import { getSettings } from '@/lib/settings';
 import { createServiceClient } from '@/lib/supabase/server';
@@ -168,4 +169,16 @@ export async function markNoShowAction(_prev: FormState, form: FormData): Promis
   if (!result.ok) return { error: result.error };
   revalidatePath('/host/bookings');
   redirect(`/host/bookings/${own.booking.id}?cancelled=no_show`);
+}
+
+/**
+ * The host accepts or declines a request on their own car (found through the host_bookings view). respond_to_request
+ * checks again that this user is the car's approved host and writes the audit entry.
+ */
+export async function answerHostRequestAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const answer = str(form, 'answer');
+  if (answer !== 'accept' && answer !== 'decline') return { error: INVALID_INPUT };
+  const own = await ownBooking(str(form, 'booking_id'));
+  if (!own) return { error: HANDOVER_FORBIDDEN };
+  return answerRequest(own.booking.id, answer === 'accept', own.user);
 }

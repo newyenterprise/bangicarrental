@@ -612,3 +612,228 @@ test.describe('cancelling under the car’s rule', () => {
     expect(audits![0].metadata).toMatchObject({ by: 'admin', handover_refused: true });
   });
 });
+
+/**
+ * Request-first booking. A car set to take requests shows it on its page, and the quote page sends a request instead
+ * of a payment. The host sees the request waiting first, with the time left, and accepts or declines it on the
+ * booking page. The renter sees where the request stands, and "Pay now" only once it is accepted; the payment is the
+ * database function the Billplz callback calls. A declined request frees its dates at once; an unanswered one lapses
+ * when the scheduled task runs and frees its dates too. All records use *@example.test and are removed afterwards.
+ */
+test.describe('booking by request', () => {
+  test.describe.configure({ mode: 'serial' });
+
+  let db: SupabaseClient;
+  let car: Awaited<ReturnType<typeof createCommunityCar>> | null = null;
+  let communityBefore = false;
+  const bookingIds: string[] = [];
+  const userIds: string[] = [];
+  const emails: string[] = [];
+
+  async function newPage(browser: Browser, email: string): Promise<{ page: Page; id: string }> {
+    const page = await (await browser.newContext()).newPage();
+    const id = await signIn(page, email);
+    userIds.push(id);
+    return { page, id };
+  }
+  const state = async (id: string) =>
+    (await db.from('bookings').select('status, approval_status, payment_status, pay_by').eq('id', id).single()).data as {
+      status: string;
+      approval_status: string;
+      payment_status: string;
+      pay_by: string | null;
+    };
+  const held = async (id: string) => ((await db.from('occupancy').select('kind').eq('booking_id', id)).data ?? []).map((o) => o.kind);
+  const free = async (fromLocal: string, toLocal: string) =>
+    (await db.rpc('vehicle_is_available', { p_vehicle_id: car!.id, p_starts_at: klIso(fromLocal), p_ends_at: klIso(toLocal) })).data as boolean;
+  /** A request made the way the quote page makes one, for the tests that are not about the quote page. */
+  async function request(fromLocal: string, toLocal: string, email: string, renter: string): Promise<{ id: string; reference: string }> {
+    const { data, error } = await db.rpc('create_vehicle_request', {
+      p_vehicle_id: car!.id, p_starts_at: klIso(fromLocal), p_ends_at: klIso(toLocal),
+      p_name: 'Aina Binti Ali', p_email: email, p_phone: '012-345 6789', p_locale: 'ms', p_renter_id: renter,
+    });
+    if (error) throw new Error(`Could not create the test request: ${error.message}`);
+    bookingIds.push(data.booking_id);
+    return { id: data.booking_id, reference: data.reference };
+  }
+
+  test.beforeAll(async ({}, testInfo) => {
+    db = serviceClient();
+    car = await createCommunityCar(`rq${testInfo.project.name}`);
+    await db.from('vehicles').update({ booking_mode: 'request' }).eq('id', car.id);
+    // Community bookings are open for these tests only.
+    const { data: settings } = await db.from('app_settings').select('community_bookings_enabled').eq('id', 1).single();
+    communityBefore = settings?.community_bookings_enabled ?? false;
+    await db.from('app_settings').update({ community_bookings_enabled: true }).eq('id', 1);
+  });
+
+  test.afterAll(async () => {
+    if (!db) return;
+    await db.from('app_settings').update({ community_bookings_enabled: communityBefore }).eq('id', 1);
+    if (bookingIds.length) await db.from('email_outbox').delete().in('booking_id', bookingIds);
+    if (bookingIds.length) await db.from('bookings').delete().in('id', bookingIds);
+    if (car) await car.remove();
+    await db.from('email_outbox').delete().in('to_email', emails);
+    for (const id of new Set(userIds)) await db.auth.admin.deleteUser(id);
+  });
+
+  test('a renter requests a request-first car, the host accepts, the renter pays, and the booking is confirmed; a second request is declined and its dates are free again', async ({ browser }, testInfo) => {
+    test.setTimeout(240_000);
+    const tag = testInfo.project.name;
+    const renterMail = testEmail(`request-a-${tag}`);
+    const otherMail = testEmail(`request-b-${tag}`);
+    emails.push(renterMail, otherMail);
+    const { page: renter } = await newPage(browser, renterMail);
+    const { page: host } = await newPage(browser, testEmail(`host-rq${tag}`));
+    const from = klLocal(9, 10);
+    const to = klLocal(10, 10);
+
+    // --- The car says it takes requests, and the quote page sends one: nothing is charged until the host accepts ---
+    await renter.goto(`/cars/${car!.id}`);
+    await expect(renter.getByTestId('car-request-first')).toHaveText('Minta dahulu: pemilik mengesahkan sebelum anda membayar.');
+    await setLanguage(renter, 'en');
+    await expect(renter.getByTestId('car-request-first')).toHaveText('Request first: the owner confirms before you pay.');
+    await setLanguage(renter, 'ms');
+    await renter.goto(`/book?car=${car!.id}&from=${from}&to=${to}`);
+    await expect(renter.getByTestId('send-request')).toHaveText('Hantar permintaan');
+    await expect(renter.getByRole('button', { name: /Teruskan ke bayaran/ })).toHaveCount(0);
+    await expect(renter.getByTestId('request-note')).toContainText('Tiada caj sehingga pemilik menerima permintaan anda');
+    await expectNoHorizontalOverflow(renter, 'request quote (ms)');
+    await renter.locator('#name').fill('Aina Binti Ali');
+    await renter.locator('#phone').fill('012-345 6789');
+    await renter.locator('input[name="agree"]').check();
+    await renter.getByTestId('send-request').click();
+    await expect(renter).toHaveURL(/\/bookings\/[0-9a-f-]{36}\?requested=1/);
+    const bookingId = /\/bookings\/([0-9a-f-]{36})/.exec(renter.url())![1];
+    bookingIds.push(bookingId);
+    expect(await state(bookingId)).toMatchObject({ status: 'pending_payment', approval_status: 'pending', payment_status: 'unpaid', pay_by: null });
+    expect((await db.from('payments').select('id').eq('booking_id', bookingId)).data).toEqual([]);
+    expect(await held(bookingId)).toEqual(['hold']);
+
+    // --- The renter sees the request waiting, the time left, and no payment to make ---
+    await expect(renter.getByTestId('request-sent-notice')).toBeVisible();
+    await expect(renter.getByTestId('next-request_waiting')).toContainText('Menunggu jawapan pemilik');
+    await expect(renter.getByTestId('request-time-left')).toContainText('Masa tinggal:');
+    await expect(renter.getByTestId('request-status')).toHaveText('Menunggu jawapan pemilik');
+    await expect(renter.getByTestId('pay-request')).toHaveCount(0);
+    await expect(renter.locator('main')).not.toContainText('Bayar sekarang');
+    await expect(renter.locator('main')).not.toContainText('tamat tempoh');
+    await expectNoHorizontalOverflow(renter, 'request waiting (ms)');
+
+    // --- The host sees it first in their list, with the time left, and accepts it ---
+    const reference = (await db.from('bookings').select('reference').eq('id', bookingId).single()).data!.reference as string;
+    await host.goto('/host/bookings');
+    const waiting = host.getByTestId('host-requests-waiting');
+    await expect(waiting).toContainText(reference);
+    await expect(waiting.getByTestId('host-request-time-left')).toContainText('Jawab dalam');
+    await host.goto(`/host/bookings/${bookingId}`);
+    const panel = host.getByTestId('host-request');
+    await expect(panel).toContainText('Permintaan: menunggu jawapan hos');
+    await expect(host.getByTestId('host-request-time-left')).toBeVisible();
+    await expectNoHorizontalOverflow(host, 'host request (ms)');
+    await panel.getByRole('button', { name: 'Terima permintaan' }).click();
+    await host.getByRole('button', { name: 'Ya, teruskan' }).click();
+    await expect(panel).toContainText('Diterima: menunggu bayaran');
+    await expect(panel.getByRole('button', { name: 'Terima permintaan' })).toHaveCount(0);
+    const accepted = await state(bookingId);
+    expect(accepted).toMatchObject({ status: 'pending_payment', approval_status: 'accepted', payment_status: 'unpaid' });
+    expect(new Date(accepted.pay_by!).getTime()).toBeGreaterThan(Date.now());
+    expect((await db.from('email_outbox').select('template, to_email').eq('booking_id', bookingId).eq('template', 'request_accepted')).data).toEqual([
+      { template: 'request_accepted', to_email: renterMail },
+    ]);
+
+    // --- Now the renter is asked to pay, by the end of the payment window ---
+    await renter.goto(`/bookings/${bookingId}`);
+    await expect(renter.getByTestId('next-request_accepted')).toContainText('Diterima: bayar untuk mengesahkan');
+    await expect(renter.getByTestId('pay-request').getByRole('button')).toContainText('Bayar sekarang');
+    await expect(renter.getByTestId('request-time-left')).toBeVisible();
+    await expectNoHorizontalOverflow(renter, 'request accepted (ms)');
+
+    // --- The renter pays (Billplz confirms through the callback's function) and the booking is confirmed ---
+    const { data: booking } = await db.from('bookings').select('total_sen').eq('id', bookingId).single();
+    const bill = `bill_e2e_${RUN}_${bookingId}`;
+    await db.from('payments').insert({ booking_id: bookingId, provider: 'billplz', checkout_session_id: bill, amount_sen: booking!.total_sen, status: 'open' });
+    const paid = await db.rpc('record_payment_success', { p_booking_id: bookingId, p_checkout_session_id: bill, p_payment_intent_id: bill, p_amount_sen: booking!.total_sen });
+    expect(paid.data).toBe('paid');
+    expect(await state(bookingId)).toMatchObject({ status: 'confirmed', approval_status: 'accepted', payment_status: 'paid' });
+    expect(await held(bookingId)).toEqual(['booking']);
+    await renter.goto(`/bookings/${bookingId}`);
+    await expect(renter.getByTestId('request-status')).toHaveCount(0);
+    await expect(renter.getByTestId('pay-request')).toHaveCount(0);
+    await host.goto(`/host/bookings/${bookingId}`);
+    await expect(host.getByTestId('host-request')).toContainText('Diterima dan dibayar');
+
+    // --- A second request, for other dates, is declined: the renter is told, and the dates are free again at once ---
+    const { page: other, id: otherId } = await newPage(browser, otherMail);
+    const second = await request(klLocal(12, 10), klLocal(13, 10), otherMail, otherId);
+    expect(await free(klLocal(12, 10), klLocal(13, 10))).toBe(false);
+    await host.goto(`/host/bookings/${second.id}`);
+    await host.getByTestId('host-request').getByRole('button', { name: 'Tolak permintaan' }).click();
+    await host.getByRole('button', { name: 'Ya, teruskan' }).click();
+    await expect(host.getByTestId('host-request')).toContainText('Permintaan ditolak');
+    expect(await state(second.id)).toMatchObject({ status: 'expired', approval_status: 'declined', payment_status: 'unpaid' });
+    expect(await held(second.id)).toEqual([]);
+    expect(await free(klLocal(12, 10), klLocal(13, 10))).toBe(true);
+    await other.goto(`/bookings/${second.id}`);
+    await expect(other.getByTestId('next-request_declined')).toContainText('Permintaan ditolak');
+    await expect(other.getByTestId('next-request_declined')).toContainText('Tiada caj dibuat.');
+    await expect(other.getByTestId('request-status')).toHaveText('Permintaan ditolak');
+    await expect(other.getByTestId('pay-request')).toHaveCount(0);
+    await expect(other.locator('main')).not.toContainText('Bayaran tidak');
+    await setLanguage(other, 'en');
+    await expect(other.getByTestId('next-request_declined')).toContainText('Request declined');
+    await expectNoHorizontalOverflow(other, 'request declined (en)');
+    // The quote page offers the freed dates to the next renter.
+    await other.goto(`/book?car=${car!.id}&from=${klLocal(12, 10)}&to=${klLocal(13, 10)}`);
+    await expect(other.getByTestId('send-request')).toHaveText('Send request');
+  });
+
+  test('a pending request shows no pay button, and an unanswered one lapses for both sides and frees its dates', async ({ browser, request: api }, testInfo) => {
+    test.setTimeout(180_000);
+    const tag = testInfo.project.name;
+    const renterMail = testEmail(`request-lapse-${tag}`);
+    emails.push(renterMail);
+    const { page: renter, id: renterId } = await newPage(browser, renterMail);
+    const { page: host } = await newPage(browser, testEmail(`host-rq${tag}`));
+    const from = klLocal(16, 10);
+    const to = klLocal(17, 10);
+    const pending = await request(from, to, renterMail, renterId);
+
+    // --- Waiting: no payment is offered ---
+    await renter.goto(`/bookings/${pending.id}`);
+    await expect(renter.getByTestId('next-request_waiting')).toBeVisible();
+    await expect(renter.getByTestId('pay-request')).toHaveCount(0);
+    await expect(renter.getByTestId('next-unpaid')).toHaveCount(0);
+
+    // --- The answer time passes and the scheduled task runs ---
+    const past = new Date(Date.now() - 60_000).toISOString();
+    await db.from('bookings').update({ host_respond_by: past, hold_expires_at: past }).eq('id', pending.id);
+    await db.from('occupancy').update({ expires_at: past }).eq('booking_id', pending.id);
+    const tick = await api.post('/api/cron/tick', { headers: { authorization: `Bearer ${process.env.CRON_SECRET}` } });
+    expect(tick.ok()).toBe(true);
+    expect(await state(pending.id)).toMatchObject({ status: 'expired', approval_status: 'lapsed', payment_status: 'unpaid' });
+    expect(await held(pending.id)).toEqual([]);
+    expect(await free(from, to)).toBe(true);
+    const { data: lapsedMail } = await db.from('email_outbox').select('template, to_email').eq('booking_id', pending.id).in('template', ['request_lapsed', 'host_request_lapsed']).order('template');
+    expect(lapsedMail).toEqual([
+      { template: 'host_request_lapsed', to_email: 'host' },
+      { template: 'request_lapsed', to_email: renterMail },
+    ]);
+
+    // --- The renter sees it lapsed, with nothing to pay and no failed payment ---
+    await renter.goto(`/bookings/${pending.id}`);
+    await expect(renter.getByTestId('next-request_lapsed')).toContainText('Tiada jawapan dalam masa');
+    await expect(renter.getByTestId('request-status')).toHaveText('Tiada jawapan dalam masa');
+    await expect(renter.getByTestId('pay-request')).toHaveCount(0);
+    await renter.goto('/bookings');
+    await expect(renter.locator('main')).toContainText(pending.reference);
+
+    // --- The host sees it lapsed, cannot answer it, and it is no longer waiting in their list ---
+    await host.goto(`/host/bookings/${pending.id}`);
+    await expect(host.getByTestId('host-request')).toContainText('Permintaan tamat: tiada jawapan');
+    await expect(host.getByRole('button', { name: 'Terima permintaan' })).toHaveCount(0);
+    await host.goto('/host/bookings');
+    await expect(host.getByTestId('host-requests-waiting')).toHaveCount(0);
+    await expect(host.locator('main')).toContainText(pending.reference);
+  });
+});

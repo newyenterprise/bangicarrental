@@ -5,13 +5,14 @@ import { listHostChoices } from '@/lib/admin/data';
 import { hostFilterValue } from '@/lib/admin/host-filter';
 import { BOOKING_STATUS, PAYMENT_STATUS, RENTAL_STATUS } from '@/lib/admin/labels';
 import { requireAdmin } from '@/lib/auth';
+import { bookingStatusKey } from '@/lib/booking-state';
 import { getLocale, pick } from '@/lib/i18n/server';
 import { formatRM } from '@/lib/money';
 import { createServiceClient } from '@/lib/supabase/server';
 import { formatDateTime } from '@/lib/time';
 import type { Booking } from '@/lib/types';
 
-const FILTERS = ['upcoming', 'active', 'past', 'closed', 'attention'] as const;
+const FILTERS = ['upcoming', 'requests', 'active', 'past', 'closed', 'attention'] as const;
 type Filter = (typeof FILTERS)[number];
 
 export default async function AdminBookingsPage({ searchParams }: PageProps<'/admin/bookings'>) {
@@ -34,6 +35,9 @@ export default async function AdminBookingsPage({ searchParams }: PageProps<'/ad
     query = query.or(`reference.ilike.%${q}%,customer_name.ilike.%${q}%,customer_email.ilike.%${q}%`).order('starts_at', { ascending: false });
   } else if (filter === 'upcoming') {
     query = query.eq('status', 'confirmed').eq('rental_status', 'not_started').order('starts_at');
+  } else if (filter === 'requests') {
+    // Requests still open: waiting for the host's answer, or accepted and waiting for the renter's payment.
+    query = query.eq('status', 'pending_payment').in('approval_status', ['pending', 'accepted']).order('created_at');
   } else if (filter === 'active') {
     query = query.eq('rental_status', 'picked_up').order('ends_at');
   } else if (filter === 'past') {
@@ -48,6 +52,7 @@ export default async function AdminBookingsPage({ searchParams }: PageProps<'/ad
 
   const labels: Record<Filter, string> = {
     upcoming: L('Akan datang', 'Upcoming'),
+    requests: L('Permintaan', 'Requests'),
     active: L('Sedang disewa', 'On rental'),
     past: L('Lepas', 'Past'),
     closed: L('Batal / tamat', 'Cancelled / expired'),
@@ -89,7 +94,7 @@ export default async function AdminBookingsPage({ searchParams }: PageProps<'/ad
             meta={`${formatDateTime(b.starts_at, locale)} → ${formatDateTime(b.ends_at, locale)} · ${formatRM(b.total_sen)} · ${hostLabel.get(b.host_id) ?? '-'}`}
             tags={
               <>
-                <StatusTag status={b.status} labels={BOOKING_STATUS} L={L} />
+                <StatusTag status={bookingStatusKey(b)} labels={BOOKING_STATUS} L={L} />
                 <StatusTag status={b.payment_status} labels={PAYMENT_STATUS} L={L} />
                 {b.rental_status !== 'not_started' && <StatusTag status={b.rental_status} labels={RENTAL_STATUS} L={L} />}
               </>

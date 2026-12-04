@@ -42,7 +42,12 @@ export type EmailTemplate =
   | 'host_document_expiring'
   | 'admin_listing_expired'
   | 'admin_host_cancellations'
-  | 'host_payout_sent';
+  | 'host_payout_sent'
+  | 'host_request_received'
+  | 'request_accepted'
+  | 'request_declined'
+  | 'request_lapsed'
+  | 'host_request_lapsed';
 
 /**
  * Emails that are not about one booking: about a driver on the renter's account, about a host
@@ -191,7 +196,12 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
       return done(fmt(e.paymentConfirmedSubject, { reference }), blocks);
     }
     case 'payment_attention':
-      return done(fmt(e.paymentAttentionSubject, { reference }), [greeting, { p: e.paymentAttentionBody }, summary]);
+      // A payment for a request the host never accepted is not about an expired hold: say what it is.
+      return done(fmt(e.paymentAttentionSubject, { reference }), [
+        greeting,
+        { p: booking.attention_reason === 'request_not_accepted' ? e.paymentAttentionRequestBody : e.paymentAttentionBody },
+        summary,
+      ]);
     case 'correction_requested':
       return done(fmt(e.correctionSubject, { reference }), [
         greeting,
@@ -372,6 +382,35 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
     // To the host of the car: no renter details, those are shown in the host's own booking page.
     case 'host_booking_paid':
       return done(fmt(e.hostBookingPaidSubject, { reference }), [{ p: e.hostBookingPaidBody }, summary, { button: [e.hostBookingPaidCta, hostUrl] }]);
+    // Request-first. The host is told when to answer by, and nothing about the renter: the host's booking page shows
+    // their name, and their phone once the booking is confirmed. The renter is told the time to pay by, and nothing
+    // about the host: the pickup details come once the booking is confirmed and ready, as for any booking.
+    case 'host_request_received':
+      return done(fmt(e.hostRequestReceivedSubject, { reference }), [
+        { p: fmt(e.hostRequestReceivedBody, { time: booking.host_respond_by ? formatDateTime(booking.host_respond_by, locale) : '-' }) },
+        summary,
+        { rows: [[e.hostRequestEarning, formatRM(booking.host_earnings_sen)]] },
+        { button: [e.hostRequestCta, hostUrl] },
+      ]);
+    case 'request_accepted':
+      return done(fmt(e.requestAcceptedSubject, { reference }), [
+        greeting,
+        { p: fmt(e.requestAcceptedBody, { amount: formatRM(booking.total_sen), time: booking.pay_by ? formatDateTime(booking.pay_by, locale) : '-' }) },
+        summary,
+        { rows: priceRows(booking, [e.priceRental, fmt(e.priceServiceFee, { pct: booking.service_fee_pct }), e.priceDeposit, e.priceToPay]) },
+        { button: [e.requestPayCta, bookingUrl] },
+        access,
+      ]);
+    case 'request_declined':
+      return done(fmt(e.requestDeclinedSubject, { reference }), [greeting, { p: e.requestDeclinedBody }, summary, { button: [e.requestFindCta, `${appUrl}/#fleet`] }]);
+    case 'request_lapsed':
+      return done(fmt(e.requestLapsedSubject, { reference }), [greeting, { p: e.requestLapsedBody }, summary, { button: [e.requestFindCta, `${appUrl}/#fleet`] }]);
+    case 'host_request_lapsed':
+      return done(fmt(e.hostRequestLapsedSubject, { reference }), [
+        { p: fmt(e.hostRequestLapsedBody, { time: booking.host_respond_by ? formatDateTime(booking.host_respond_by, locale) : '-' }) },
+        summary,
+        { button: [e.hostBookingPaidCta, hostUrl] },
+      ]);
     // Who cancelled, and what the host earns from it (and any penalty).
     case 'host_booking_cancelled': {
       const by = str('by');

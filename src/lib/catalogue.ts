@@ -52,6 +52,10 @@ export const KNOWN_CODES = [
   'UNAVAILABLE',
   'TOO_MANY_HOLDS',
   'INVALID_CONTACT',
+  'REQUEST_ONLY',
+  'INSTANT_ONLY',
+  'TOO_LATE_TO_REQUEST',
+  'NOT_ALLOWED',
 ];
 
 /** Maps a database business error to its code (see supabase/migrations/*_vehicle_booking.sql). */

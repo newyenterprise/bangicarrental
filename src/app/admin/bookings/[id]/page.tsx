@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation';
 import { AdminForm } from '@/components/admin/AdminForm';
 import { Disclosure, Empty, PageTitle, Row, Section, StatusTag } from '@/components/admin/ui';
 import { HandoverPanel } from '@/components/HandoverPanel';
+import { RequestPanel } from '@/components/RequestPanel';
 import { actorEmails, loadBooking } from '@/lib/admin/data';
 import type { FormState, Msg } from '@/lib/admin/form';
 import {
@@ -21,7 +22,7 @@ import {
   REQUEST_STATUS,
 } from '@/lib/admin/labels';
 import { requireAdmin } from '@/lib/auth';
-import { isPaid, licenceCovers, missingDocuments } from '@/lib/booking-state';
+import { bookingStatusKey, isPaid, licenceCovers, missingDocuments } from '@/lib/booking-state';
 import { previewCancellation, type CancellationPreview } from '@/lib/cancellation';
 import { describePolicy, type CancelBy } from '@/lib/cancellation-rules';
 import { canMarkNoShow, noShowFrom } from '@/lib/deadlines';
@@ -35,6 +36,7 @@ import { createServiceClient } from '@/lib/supabase/server';
 import { formatDate, formatDateTime, klDateKey, toKlLocal } from '@/lib/time';
 import type { LedgerEntry, Vehicle } from '@/lib/types';
 import {
+  answerRequestAction,
   awardDeductionAction,
   cancelBookingAction,
   cashPaymentAction,
@@ -211,9 +213,15 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
         </Section>
       )}
 
+      {booking.approval_status !== 'not_required' && (
+        <Section id="request" title={L('Permintaan tempahan', 'Booking request')}>
+          <RequestPanel booking={booking} action={answerRequestAction} L={L} locale={locale} testId="admin-request" />
+        </Section>
+      )}
+
       <Section id="status" title={L('Status', 'Status')} aside={state.readyForPickup && booking.rental_status === 'not_started' ? <span className="tag tag-live">{L('Sedia untuk diambil', 'Ready for pickup')}</span> : undefined}>
         <dl>
-          <Row label={L('Tempahan', 'Booking')}><StatusTag status={booking.status} labels={BOOKING_STATUS} L={L} /></Row>
+          <Row label={L('Tempahan', 'Booking')}><StatusTag status={bookingStatusKey(booking)} labels={BOOKING_STATUS} L={L} /></Row>
           <Row label={L('Bayaran', 'Payment')}><StatusTag status={booking.payment_status} labels={PAYMENT_STATUS} L={L} /></Row>
           <Row label={L('Semakan pemandu', 'Driver verification')}>
             {drivers.length === 0 ? '-' : state.allApproved ? <span className="tag tag-live">{L('Semua diluluskan', 'All approved')}</span> : <span className="tag tag-warn">{`${drivers.filter((d) => d.status === 'approved' && licenceCovers(d, booking.ends_at)).length}/${drivers.length} ${L('diluluskan', 'approved')}`}</span>}

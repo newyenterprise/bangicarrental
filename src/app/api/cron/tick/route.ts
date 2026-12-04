@@ -8,6 +8,7 @@ import { env } from '@/lib/env';
 import { flagExpiredListings, sendExpiryReminders } from '@/lib/host/expiry';
 import { recordMissedEarnings } from '@/lib/host/ledger';
 import { reconcileExpiredHolds } from '@/lib/payments';
+import { lapseRequests } from '@/lib/requests';
 import { purgeExpiredDocuments } from '@/lib/retention';
 
 export const dynamic = 'force-dynamic';
@@ -38,6 +39,9 @@ export async function POST(request: Request) {
     }
   };
 
+  // Requests the host did not answer in time are marked lapsed (and their renter and host told) before the holds are
+  // reconciled, so a request is never released as a plain unpaid hold while it still reads as waiting.
+  const requests = await run('requests', lapseRequests);
   const holds = await run('holds', reconcileExpiredHolds);
   // Bookings the renter did not finish verifying by the deadline, and bookings whose car's papers ran out before pickup,
   // are cancelled here. They run before the settlement step, so a booking cancelled in this tick is settled in this tick.
@@ -60,5 +64,5 @@ export async function POST(request: Request) {
   // Retention only needs to run occasionally; once an hour is plenty.
   const retention = new Date().getMinutes() === 7 ? await run('retention', purgeExpiredDocuments) : 'skipped';
 
-  return NextResponse.json({ ok: true, holds, verification, expired_papers: expiredPapers, cancellations, deposit_catch_up: depositCatchUp, deposits, earnings, reminders, expired, emails, retention });
+  return NextResponse.json({ ok: true, requests, holds, verification, expired_papers: expiredPapers, cancellations, deposit_catch_up: depositCatchUp, deposits, earnings, reminders, expired, emails, retention });
 }

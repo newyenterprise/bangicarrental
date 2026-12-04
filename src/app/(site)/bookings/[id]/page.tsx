@@ -5,7 +5,7 @@ import { SiteHeader } from '@/components/SiteChrome';
 import { DriverStatusTag, StatusTags } from '@/components/renter/StatusTags';
 import { ensureAgreementCurrent, getCurrentAgreement } from '@/lib/agreements';
 import { requireUser } from '@/lib/auth';
-import { computeBookingState, licenceCovers, type NextAction } from '@/lib/booking-state';
+import { computeBookingState, licenceCovers, timeLeft, type NextAction } from '@/lib/booking-state';
 import { previewCancellation } from '@/lib/cancellation';
 import { describePolicy } from '@/lib/cancellation-rules';
 import { deadlineAppliesToRenter, verificationDeadline } from '@/lib/deadline-rules';
@@ -25,6 +25,7 @@ import { formatDate, formatDateTime, toKlLocal } from '@/lib/time';
 import type { Agreement, Booking, BookingRequest, DepositTransaction, DocumentRow, Payment, Refund } from '@/lib/types';
 import { createDriver } from '@/app/(site)/account/drivers/actions';
 import { CancelBooking } from './CancelBooking';
+import { PayRequest } from './PayRequest';
 import { DriverPicker } from './DriverPicker';
 import { RequestForms } from './RequestForms';
 
@@ -37,6 +38,11 @@ function nextCopy(d: Dict, next: NextAction): { title: string; body: string; cta
   const n = d.next;
   switch (next) {
     case 'payment_attention': return { title: n.paymentAttentionTitle, body: n.paymentAttentionBody, tone: 'alert' };
+    case 'request_waiting': return { title: d.bookingRequest.waitingTitle, body: d.bookingRequest.waitingBody, tone: 'wait' };
+    case 'request_accepted': return { title: d.bookingRequest.acceptedTitle, body: d.bookingRequest.acceptedBody, tone: 'action' };
+    case 'request_declined': return { title: d.bookingRequest.declinedTitle, body: d.bookingRequest.declinedBody, tone: 'wait' };
+    case 'request_lapsed': return { title: d.bookingRequest.lapsedTitle, body: d.bookingRequest.lapsedBody, tone: 'wait' };
+    case 'request_unpaid': return { title: d.bookingRequest.unpaidTitle, body: d.bookingRequest.unpaidBody, tone: 'wait' };
     case 'unpaid': return { title: n.unpaidTitle, body: n.unpaidBody, tone: 'wait' };
     case 'cancelled': return { title: n.cancelledTitle, body: n.cancelledBody, tone: 'wait' };
     case 'details': return { title: n.detailsTitle, body: n.detailsBody, cta: n.detailsCta, tone: 'action' };
@@ -54,7 +60,7 @@ function nextCopy(d: Dict, next: NextAction): { title: string; body: string; cta
 
 export default async function BookingPage({ params, searchParams }: PageProps<'/bookings/[id]'>) {
   const { id } = await params;
-  const { drivers: driversNotice, cancelled: justCancelled } = await searchParams;
+  const { drivers: driversNotice, cancelled: justCancelled, requested: justRequested } = await searchParams;
   if (!UUID.test(id)) notFound();
   const user = await requireUser(`/bookings/${id}`);
   const { locale, d } = await getI18n();
@@ -96,6 +102,12 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
     ? !!(await supabase.from('renter_bank_details').select('user_id').eq('user_id', user.id).maybeSingle()).data
     : true;
   const copy = nextCopy(d, state.next);
+  // A request's answer and payment deadlines, in place of the return time the other steps speak of.
+  const deadlineAt =
+    state.next === 'request_waiting' ? booking.host_respond_by : state.next === 'request_accepted' || state.next === 'request_unpaid' ? booking.pay_by : null;
+  const copyArgs = { time: formatDateTime(deadlineAt ?? booking.ends_at, locale), amount: formatRM(booking.total_sen) };
+  const left = deadlineAt && (state.next === 'request_waiting' || state.next === 'request_accepted') ? timeLeft(deadlineAt) : null;
+  const requestEnded = state.next === 'request_declined' || state.next === 'request_lapsed' || state.next === 'request_unpaid';
   const base = `/bookings/${id}`;
   const ctaHref =
     state.next === 'sign' ? `${base}/agreement` : state.next === 'ready' ? '#pickup' : state.driverId ? `/account/drivers/${state.driverId}?booking=${id}` : null;
@@ -174,7 +186,18 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
         <section className={`rounded-[20px] p-5 ${toneClass}`} aria-labelledby="next-title" data-testid={`next-${state.next}`}>
           <p className="text-xs font-bold tracking-[0.08em] uppercase">{d.bookings.nextStep}</p>
           <h2 id="next-title" className="h-display mt-1 text-2xl">{copy.title}</h2>
-          <p className="mt-2 leading-relaxed">{fmt(copy.body, { time: formatDateTime(booking.ends_at, locale) })}</p>
+          <p className="mt-2 leading-relaxed">{fmt(copy.body, copyArgs)}</p>
+          {left && (
+            <p className="mt-2 text-sm font-semibold" data-testid="request-time-left">
+              {fmt(d.bookingRequest.timeLeft, {
+                left: left.hours > 0 ? fmt(d.bookingRequest.leftHours, { h: left.hours, m: left.minutes }) : fmt(d.bookingRequest.leftMinutes, { m: left.minutes }),
+              })}
+            </p>
+          )}
+          {state.next === 'request_accepted' && <PayRequest bookingId={id} amount={formatRM(booking.total_sen)} />}
+          {requestEnded && (
+            <Link href="/#fleet" className="btn btn-secondary mt-4 w-full sm:w-auto">{d.bookingRequest.findCar}</Link>
+          )}
           {showDeadline && (
             <div className="mt-2 text-sm" data-testid="verification-deadline">
               <p className="font-semibold">{fmt(d.bookings.deadline, { deadline: formatDateTime(deadline, locale) })}</p>
@@ -187,6 +210,10 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
             </Link>
           )}
         </section>
+
+        {justRequested === '1' && state.next === 'request_waiting' && (
+          <p role="status" className="notice font-semibold" data-testid="request-sent-notice">{d.bookingRequest.sent}</p>
+        )}
 
         {justCancelled === '1' && booking.status === 'cancelled' && (
           <p role="status" className="notice font-semibold" data-testid="cancelled-notice">{d.cancelOwn.done}</p>

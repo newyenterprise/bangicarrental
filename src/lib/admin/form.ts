@@ -67,6 +67,12 @@ const DB_ERRORS: Record<string, Msg> = {
   NOTE_REQUIRED: ['Tulis nota untuk hos.', 'Write a note for the host.'],
   INVALID_KIND: ['Pilih jenis catatan.', 'Choose the kind of entry.'],
   BUSINESS_HOST: ['Perniagaan dibayar terus dan tiada lejar hos.', 'The business is paid directly and has no host ledger.'],
+  // Request-first booking (see supabase/migrations/*_requests.sql).
+  REQUEST_ONLY: ['Kereta ini menerima tempahan melalui permintaan sahaja.', 'This car takes bookings by request only.'],
+  INSTANT_ONLY: ['Kereta ini ditempah terus, bukan melalui permintaan.', 'This car is booked straight away, not by request.'],
+  TOO_LATE_TO_REQUEST: ['Waktu ambil terlalu hampir untuk permintaan: tiada masa untuk menjawab dan membayar.', 'The pickup is too soon for a request: there is no time to answer and pay.'],
+  NOT_ALLOWED: ['Hanya hos kereta ini atau admin boleh menjawab permintaan ini.', 'Only the host of this car or an admin can answer this request.'],
+  REQUEST_CLOSED: ['Permintaan ini tidak lagi boleh dijawab.', 'This request can no longer be answered.'],
   '23P01': ['Bertindih dengan tempahan atau sekatan sedia ada.', 'Overlaps an existing booking or block.'],
 };
 

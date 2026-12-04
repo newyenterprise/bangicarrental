@@ -3,12 +3,14 @@
 import { useActionState } from 'react';
 import { fmt } from '@/lib/i18n/config';
 import { useI18n } from '@/lib/i18n/client';
-import { startCheckout, type CheckoutState } from './actions';
+import type { CheckoutState } from '@/lib/booking-form';
+import { requestBooking, startCheckout } from './actions';
 
 /**
  * Contact details + consent. Errors come back as dictionary keys, so they
  * re-render in the right language if the visitor switches mid-form, and what
- * they typed stays in place.
+ * they typed stays in place. On a car that takes requests the form sends a
+ * request instead of starting a payment; the page decides which from the quote.
  */
 export function CheckoutForm({
   vehicleId,
@@ -16,6 +18,9 @@ export function CheckoutForm({
   to,
   amountLabel,
   holdMinutes,
+  mode,
+  responseHours,
+  paymentHours,
   leadTimeHours,
   maxDays,
   accountEmail,
@@ -27,6 +32,9 @@ export function CheckoutForm({
   to: string;
   amountLabel: string;
   holdMinutes: number;
+  mode: 'instant' | 'request';
+  responseHours: number;
+  paymentHours: number;
   leadTimeHours: number;
   maxDays: number;
   accountEmail: string;
@@ -34,7 +42,8 @@ export function CheckoutForm({
   defaultPhone: string;
 }) {
   const { d, locale } = useI18n();
-  const [state, action, pending] = useActionState<CheckoutState, FormData>(startCheckout, {});
+  const byRequest = mode === 'request';
+  const [state, action, pending] = useActionState<CheckoutState, FormData>(byRequest ? requestBooking : startCheckout, {});
   const fieldError = (name: 'name' | 'email' | 'phone' | 'agree') => {
     const key = state.fieldErrors?.[name];
     return key ? d.errors[key as 'name' | 'email' | 'phone' | 'agree'] : null;
@@ -78,12 +87,25 @@ export function CheckoutForm({
         </p>
       )}
 
-      <button type="submit" className="btn w-full" disabled={pending}>
-        {pending ? d.book.paying : fmt(d.book.payButton, { amount: amountLabel })}
-      </button>
-      <p className="field-hint text-center">
-        {fmt(d.book.holdNote, { minutes: holdMinutes })} {d.book.securePayment}
-      </p>
+      {byRequest ? (
+        <>
+          <button type="submit" className="btn w-full" disabled={pending} data-testid="send-request">
+            {pending ? d.bookingRequest.sending : d.bookingRequest.sendButton}
+          </button>
+          <p className="field-hint text-center" data-testid="request-note">
+            {fmt(d.bookingRequest.note, { answer: responseHours, pay: paymentHours })}
+          </p>
+        </>
+      ) : (
+        <>
+          <button type="submit" className="btn w-full" disabled={pending}>
+            {pending ? d.book.paying : fmt(d.book.payButton, { amount: amountLabel })}
+          </button>
+          <p className="field-hint text-center">
+            {fmt(d.book.holdNote, { minutes: holdMinutes })} {d.book.securePayment}
+          </p>
+        </>
+      )}
     </form>
   );
 }

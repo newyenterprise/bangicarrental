@@ -26,8 +26,8 @@ export default async function BookingsPage() {
     .from('bookings')
     .select('*, vehicle_models(name)')
     .eq('renter_id', user.id)
-    // Unpaid/expired checkouts are noise, except when a payment needs attention.
-    .or('status.in.(confirmed,cancelled),payment_status.eq.needs_attention')
+    // Unpaid/expired checkouts are noise, except when a payment needs attention. Requests are listed in every state.
+    .or('status.in.(confirmed,cancelled),payment_status.eq.needs_attention,approval_status.neq.not_required')
     .order('starts_at', { ascending: true });
   const bookings = (data ?? []) as (Booking & { vehicle_models: { name: string } | null })[];
   const { upcoming, past } = splitBookings(bookings);

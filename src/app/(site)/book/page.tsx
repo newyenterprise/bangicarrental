@@ -109,6 +109,8 @@ export default async function BookPage({ searchParams }: PageProps<'/book'>) {
       const returnTo = `/book?car=${car.id}&from=${period.from}&to=${period.to}`;
       const deadline = new Date(period.start.getTime() - settings.verification_deadline_hours * 3600_000);
       const terms = localized(settings, 'cancellation_terms', locale);
+      // How this car is booked comes from the server's quote: paid at once, or a request the host answers first.
+      const byRequest = quote.booking_mode === 'request';
       body = (
         <div className="mt-4 grid gap-5 lg:grid-cols-[1.15fr_1fr] lg:items-start">
           <div className="space-y-5">
@@ -163,8 +165,8 @@ export default async function BookPage({ searchParams }: PageProps<'/book'>) {
                 )}
                 <div className="row-line border-b-0 bg-mist/60 px-3">
                   <dt>
-                    <strong>{d.book.payNow}</strong>
-                    <span className="block text-sm text-muted">{d.book.payNowNote}</span>
+                    <strong>{byRequest ? d.bookingRequest.payLater : d.book.payNow}</strong>
+                    <span className="block text-sm text-muted">{byRequest ? d.bookingRequest.payLaterNote : d.book.payNowNote}</span>
                   </dt>
                   <dd className="text-xl" data-testid="pay-now">{formatRM(price.total)}</dd>
                 </div>
@@ -201,6 +203,9 @@ export default async function BookPage({ searchParams }: PageProps<'/book'>) {
                 to={period.to}
                 amountLabel={formatRM(price.total)}
                 holdMinutes={settings.hold_minutes}
+                mode={byRequest ? 'request' : 'instant'}
+                responseHours={settings.host_response_hours}
+                paymentHours={settings.payment_window_hours}
                 leadTimeHours={settings.lead_time_hours}
                 maxDays={settings.max_rental_days}
                 accountEmail={user.email}

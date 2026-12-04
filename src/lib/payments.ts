@@ -33,6 +33,27 @@ export function getStripe(): Stripe {
 
 export type CheckoutOutcome = 'paid' | 'processing' | 'open' | 'expired' | 'needs_attention' | 'not_found';
 
+/** How long a Stripe Checkout session may last: 30 minutes to 24 hours from its creation (a few seconds of slack each way). */
+export const STRIPE_MIN_SESSION_SECONDS = 30 * 60 + 10;
+export const STRIPE_MAX_SESSION_SECONDS = 24 * 3600 - 60;
+
+/**
+ * A payment session that can no longer be paid (expired, or a bill deleted) releases the booking's hold. An accepted
+ * request is the exception: its session may end before its payment window does (it ends a few minutes before, and a
+ * Stripe session lasts 24 hours at most), and the renter may start another. Its dates stay held until the window closes,
+ * when the hold expiry releases them; the ended session is marked so it is not offered again.
+ */
+async function releaseAfterClosedCheckout(bookingId: string, checkoutSessionId: string): Promise<void> {
+  const db = createServiceClient();
+  const { data: booking } = await db.from('bookings').select('approval_status').eq('id', bookingId).maybeSingle();
+  if (booking?.approval_status !== 'accepted') {
+    await db.rpc('release_booking_hold', { p_booking_id: bookingId, p_payment_status: 'expired' });
+    return;
+  }
+  const { data: released } = await db.rpc('release_hold_if_due', { p_booking_id: bookingId, p_payment_status: 'expired' });
+  if (released !== true) await db.from('payments').update({ status: 'expired' }).eq('checkout_session_id', checkoutSessionId).eq('status', 'open');
+}
+
 /**
  * Creates the hosted Stripe Checkout session for a booking that already
  * holds a unit. The session expires before the hold does.
@@ -45,6 +66,13 @@ export async function createCheckoutSession(input: {
   modelName: string;
   locale: Locale;
   holdMinutes: number;
+  /**
+   * When the session must end, if not `holdMinutes` from now: an accepted request's ends before its payment window
+   * closes. Stripe accepts 30 minutes to 24 hours from now; anything else is refused before Stripe is called.
+   */
+  expiresAt?: Date;
+  /** Stripe's idempotency key; one per booking unless the booking may need a new session later (a request's). */
+  idempotencyKey?: string;
 }): Promise<string> {
   const { booking, modelName, locale, holdMinutes } = input;
   const stripe = getStripe();
@@ -67,6 +95,10 @@ export async function createCheckoutSession(input: {
     console.error('[payments] checkout lines do not add up to the booking total', booking.id);
     throw new Error('PAYMENT_UNAVAILABLE');
   }
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  // Stripe requires at least 30 minutes; a few seconds of slack keeps us above it.
+  const expiresAt = input.expiresAt ? Math.floor(input.expiresAt.getTime() / 1000) : nowSeconds + Math.max(30, holdMinutes) * 60 + 20;
+  if (expiresAt < nowSeconds + STRIPE_MIN_SESSION_SECONDS || expiresAt > nowSeconds + STRIPE_MAX_SESSION_SECONDS) throw new Error('PAYMENT_UNAVAILABLE');
   const session = await stripe.checkout.sessions.create(
     {
       mode: 'payment',
@@ -88,12 +120,11 @@ export async function createCheckoutSession(input: {
         metadata: { booking_id: booking.id, reference: booking.reference },
       },
       locale: locale === 'en' ? 'en' : 'ms',
-      // Stripe requires at least 30 minutes; a few seconds of slack keeps us above it.
-      expires_at: Math.floor(Date.now() / 1000) + Math.max(30, holdMinutes) * 60 + 20,
+      expires_at: expiresAt,
       success_url: `${env.appUrl}/book/status?session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${env.appUrl}/book/status?b=${booking.id}`,
     },
-    { idempotencyKey: `checkout-${booking.id}` },
+    { idempotencyKey: input.idempotencyKey ?? `checkout-${booking.id}` },
   );
   if (!session.url) throw new Error('PAYMENT_UNAVAILABLE');
 
@@ -169,7 +200,7 @@ export async function applyBillplzBill(bill: BillplzBill): Promise<CheckoutOutco
     return data === 'not_found' ? 'not_found' : 'paid';
   }
   if (bill.state === 'deleted') {
-    await db.rpc('release_booking_hold', { p_booking_id: payment.booking_id, p_payment_status: 'expired' });
+    await releaseAfterClosedCheckout(payment.booking_id, bill.id);
     return 'expired';
   }
   return 'open';
@@ -185,7 +216,7 @@ export async function syncPayment(ref: PaymentRef): Promise<CheckoutOutcome> {
 }
 
 /** Closes an unpaid checkout so it can no longer be paid. Errors are left to the re-check that follows. */
-async function closeCheckout(ref: PaymentRef): Promise<void> {
+export async function closeCheckout(ref: PaymentRef): Promise<void> {
   try {
     if (ref.provider === 'billplz') await deleteBill(ref.checkout_session_id);
     else await getStripe().checkout.sessions.expire(ref.checkout_session_id);
@@ -246,7 +277,7 @@ export async function syncCheckoutSession(sessionId: string): Promise<CheckoutOu
   }
 
   if (session.status === 'expired') {
-    await db.rpc('release_booking_hold', { p_booking_id: bookingId, p_payment_status: 'expired' });
+    await releaseAfterClosedCheckout(bookingId, session.id);
     return 'expired';
   }
   return 'open';

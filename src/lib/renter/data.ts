@@ -19,10 +19,16 @@ export async function getOwnedBooking(bookingId: string): Promise<{ user: Sessio
   return { user, booking: data as Booking };
 }
 
-/** Upcoming first (soonest on top); cancelled, returned and missed bookings count as past (latest on top). */
+/**
+ * Upcoming first (soonest on top); cancelled, returned and missed bookings count as past (latest on top), and so does a
+ * request that ended unbooked (declined, lapsed or not paid in time), unless a payment for it needs attention.
+ */
 export function splitBookings<T extends Booking>(bookings: T[]): { upcoming: T[]; past: T[] } {
   const now = Date.now();
   const isPast = (b: Booking) =>
-    b.status === 'cancelled' || b.rental_status === 'returned' || (b.rental_status === 'not_started' && new Date(b.ends_at).getTime() < now);
+    b.status === 'cancelled' ||
+    (b.status === 'expired' && b.payment_status !== 'needs_attention') ||
+    b.rental_status === 'returned' ||
+    (b.rental_status === 'not_started' && new Date(b.ends_at).getTime() < now);
   return { upcoming: bookings.filter((b) => !isPast(b)), past: bookings.filter(isPast).reverse() };
 }

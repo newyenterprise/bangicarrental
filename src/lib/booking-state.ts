@@ -5,6 +5,11 @@ export const REQUIRED_DOCUMENTS: DocumentKind[] = ['identity', 'licence'];
 
 export type NextAction =
   | 'payment_attention'
+  | 'request_waiting'
+  | 'request_accepted'
+  | 'request_declined'
+  | 'request_lapsed'
+  | 'request_unpaid'
   | 'unpaid'
   | 'cancelled'
   | 'details'
@@ -60,6 +65,54 @@ export function missingDocuments(driverId: string, documents: DocumentRow[]): Do
   return REQUIRED_DOCUMENTS.filter((kind) => !present.has(kind));
 }
 
+/**
+ * Where a request-first booking stands, until it is confirmed or cancelled (then it reads as any booking). Null for an
+ * instant booking. A request whose answer or payment time has passed reads as ended even before the scheduled task has
+ * marked it, so no page offers an answer or a payment that can no longer be made.
+ * - waiting: the host has not answered and still can;
+ * - accepted: the host accepted and the renter can still pay;
+ * - declined: the host declined;
+ * - lapsed: the host did not answer in time;
+ * - unpaid: the host accepted but the renter did not pay in time.
+ */
+export type RequestState = 'waiting' | 'accepted' | 'declined' | 'lapsed' | 'unpaid';
+
+export function requestState(
+  booking: Pick<Booking, 'status' | 'approval_status' | 'host_respond_by' | 'pay_by'>,
+  now: Date = new Date(),
+): RequestState | null {
+  if (booking.approval_status === 'not_required' || booking.status === 'confirmed' || booking.status === 'cancelled') return null;
+  const open = booking.status === 'pending_payment';
+  const before = (at: string | null) => !!at && new Date(at).getTime() > now.getTime();
+  switch (booking.approval_status) {
+    case 'pending':
+      return open && before(booking.host_respond_by) ? 'waiting' : 'lapsed';
+    case 'accepted':
+      return open && before(booking.pay_by) ? 'accepted' : 'unpaid';
+    case 'declined':
+      return 'declined';
+    case 'lapsed':
+      return 'lapsed';
+    default:
+      return null;
+  }
+}
+
+/** The key a booking's status is labelled by: its request's state while it is a request, else its status. */
+export function bookingStatusKey(
+  booking: Pick<Booking, 'status' | 'approval_status' | 'host_respond_by' | 'pay_by'>,
+  now: Date = new Date(),
+): string {
+  const request = requestState(booking, now);
+  return request ? `request_${request}` : booking.status;
+}
+
+/** Hours and minutes from now until `until` (0 when it has passed), for "time left" lines. */
+export function timeLeft(until: string | Date, now: Date = new Date()): { hours: number; minutes: number } {
+  const minutes = Math.max(0, Math.floor((new Date(until).getTime() - now.getTime()) / 60_000));
+  return { hours: Math.floor(minutes / 60), minutes: minutes % 60 };
+}
+
 export function isPaid(booking: Pick<Booking, 'payment_status'>): boolean {
   return booking.payment_status === 'paid' || booking.payment_status === 'partially_refunded';
 }
@@ -75,8 +128,9 @@ export function computeBookingState(input: {
   documents: DocumentRow[];
   /** The current (pending or signed) agreement, if any. */
   agreement: Pick<Agreement, 'status'> | null;
+  now?: Date;
 }): BookingState {
-  const { booking, drivers, documents, agreement } = input;
+  const { booking, drivers, documents, agreement, now = new Date() } = input;
   const allApproved = driversReady(booking, drivers);
   const driversComplete =
     drivers.length > 0 && drivers.every((d) => driverDetailsComplete(d) && missingDocuments(d.id, documents).length === 0);
@@ -86,6 +140,8 @@ export function computeBookingState(input: {
 
   if (booking.payment_status === 'needs_attention') return { ...base, next: 'payment_attention' };
   if (booking.status === 'cancelled') return { ...base, next: 'cancelled' };
+  const request = requestState(booking, now);
+  if (request) return { ...base, next: `request_${request}` };
   if (booking.status !== 'confirmed') return { ...base, next: 'unpaid' };
   if (booking.rental_status === 'returned') return { ...base, next: 'completed' };
   if (booking.rental_status === 'picked_up') return { ...base, next: 'active' };

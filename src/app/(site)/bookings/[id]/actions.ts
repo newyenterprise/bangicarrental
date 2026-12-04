@@ -5,9 +5,11 @@ import { redirect } from 'next/navigation';
 import { ensureAgreementCurrent } from '@/lib/agreements';
 import { audit } from '@/lib/audit';
 import { cancelBooking, previewCancellation } from '@/lib/cancellation';
+import { getSessionUser } from '@/lib/auth';
 import { MAX_BOOKING_DRIVERS } from '@/lib/drivers';
 import { enqueueEmail } from '@/lib/email/outbox';
 import { UUID, getOwnedBooking } from '@/lib/renter/data';
+import { PayRefused, payForAcceptedRequest } from '@/lib/requests';
 import { createServiceClient } from '@/lib/supabase/server';
 import { parseKlLocal } from '@/lib/time';
 
@@ -148,4 +150,30 @@ export async function cancelOwnBookingAction(_prev: CancelState, form: FormData)
   revalidatePath('/bookings');
   revalidatePath('/admin');
   redirect(`${page}?cancelled=1`);
+}
+
+/** Error keys of the "Pay now" form: d.bookingRequest[...] or d.errors[...]. */
+export type PayState = { error?: 'payClosed' | 'notPayable' | 'PAYMENT_UNAVAILABLE' | 'SIGN_IN_REQUIRED' };
+
+/**
+ * "Pay now" on an accepted request: sends the renter to the checkout for this booking (an open one is reused). Only
+ * the renter's own accepted request, while its payment window is open; payForAcceptedRequest checks it all.
+ */
+export async function payRequestAction(_prev: PayState, form: FormData): Promise<PayState> {
+  const user = await getSessionUser();
+  if (!user) return { error: 'SIGN_IN_REQUIRED' };
+  const bookingId = String(form.get('booking_id') ?? '');
+  let url: string;
+  try {
+    url = await payForAcceptedRequest(bookingId, user);
+  } catch (err) {
+    const code = err instanceof PayRefused ? err.code : 'PAYMENT_UNAVAILABLE';
+    // A payment was already made or is on its way: the status page shows where it stands.
+    if (code === 'PAYMENT_STARTED') redirect(`/book/status?b=${bookingId}`);
+    revalidatePath(`/bookings/${bookingId}`);
+    if (code === 'PAY_WINDOW_CLOSED') return { error: 'payClosed' };
+    if (code === 'NOT_FOUND' || code === 'NOT_PAYABLE') return { error: 'notPayable' };
+    return { error: 'PAYMENT_UNAVAILABLE' };
+  }
+  redirect(url);
 }

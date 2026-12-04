@@ -14,6 +14,7 @@ import { confirmHandover, readingsFromForm, saveHandoverReadings, settleUnattend
 import { isHandoverKind } from '@/lib/handover-rules';
 import { formatRM, parseRM } from '@/lib/money';
 import { isRefundPurpose, issueRefund, refundable } from '@/lib/refunds';
+import { answerRequest } from '@/lib/requests';
 import { createServiceClient } from '@/lib/supabase/server';
 import { formatDateTime, parseKlLocal } from '@/lib/time';
 
@@ -530,4 +531,17 @@ export async function markNoShowAction(_prev: FormState, form: FormData): Promis
 /** For a handover the host refused: cancels the booking and refunds everything. */
 export async function refundRefusedHandoverAction(_prev: FormState, form: FormData): Promise<FormState> {
   return settleUnattendedBy(form, 'admin_full', ['Tempahan dibatalkan dan semuanya dipulangkan.', 'The booking was cancelled and everything refunded.']);
+}
+
+/**
+ * An admin accepts or declines a request on any car (a suspended host cannot answer, so the admin must be able to).
+ * respond_to_request checks again that the actor is an admin and writes the audit entry.
+ */
+export async function answerRequestAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const actor = await admin();
+  if (!actor) return { error: FORBIDDEN };
+  const id = bookingId(form);
+  const answer = str(form, 'answer');
+  if (!id || (answer !== 'accept' && answer !== 'decline')) return { error: INVALID_INPUT };
+  return answerRequest(id, answer === 'accept', actor);
 }

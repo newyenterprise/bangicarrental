@@ -27,6 +27,8 @@ const saved = {
   lead_time_hours: 24,
   verification_deadline_hours: 12,
   hold_minutes: 30,
+  host_response_hours: 12,
+  payment_window_hours: 12,
   max_rental_days: 30,
   document_retention_days: 90,
   email_from: '',
@@ -95,5 +97,23 @@ describe('the business host follows the business settings', () => {
     );
     const result = await saveSettingsAction({}, form({ display_name: 'Bangi Kereta' }));
     expect(result.error?.[1]).toMatch(/business host/);
+  });
+});
+
+describe('the request-first times', () => {
+  it('saves the time to answer and the time to pay, each from 1 to 72 hours', async () => {
+    const fake = answerWith({ legal_name: 'Bangi Car Rental Sdn Bhd', display_name: 'Bangi Car Rental' });
+    expect((await saveSettingsAction({}, form({ host_response_hours: '24', payment_window_hours: '6' }))).ok).toEqual(['Tetapan disimpan.', 'Settings saved.']);
+    expect(fake.calls.find((c) => c.table === 'app_settings' && c.op === 'update')?.payload).toMatchObject({ host_response_hours: 24, payment_window_hours: 6 });
+  });
+
+  it('refuses either outside 1 to 72 hours, and saves nothing', async () => {
+    const cases: Record<string, string>[] = [{ host_response_hours: '0' }, { host_response_hours: '73' }, { payment_window_hours: '0' }, { payment_window_hours: '73' }, { payment_window_hours: '2.5' }];
+    for (const over of cases) {
+      const fake = answerWith({ legal_name: 'Bangi Car Rental Sdn Bhd', display_name: 'Bangi Car Rental' });
+      const result = await saveSettingsAction({}, form(over));
+      expect(result.error?.[1], JSON.stringify(over)).toBe(`Check these fields: ${Object.keys(over)[0]}`);
+      expect(fake.calls.filter((c) => c.op === 'update')).toEqual([]);
+    }
   });
 });

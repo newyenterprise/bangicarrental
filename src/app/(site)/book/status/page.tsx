@@ -1,12 +1,13 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { SiteHeader } from '@/components/SiteChrome';
+import { requestState, type RequestState } from '@/lib/booking-state';
 import { fmt } from '@/lib/i18n/config';
 import { getI18n } from '@/lib/i18n/server';
 import { redirectPairs, verifySignature } from '@/lib/billplz';
 import { resumeUrl as getResumeUrl, syncPayment, type PaymentRef } from '@/lib/payments';
 import { createServiceClient } from '@/lib/supabase/server';
-import { formatTime } from '@/lib/time';
+import { formatDateTime, formatTime } from '@/lib/time';
 import { AutoRefresh } from './AutoRefresh';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -14,7 +15,7 @@ export async function generateMetadata(): Promise<Metadata> {
   return { title: d.status.metaTitle, robots: { index: false } };
 }
 
-type View = 'paid' | 'processing' | 'open' | 'expired' | 'needs_attention' | 'cancelled' | 'not_found';
+type View = 'paid' | 'processing' | 'open' | 'expired' | 'needs_attention' | 'cancelled' | 'request' | 'not_found';
 
 /**
  * Where Stripe sends the customer back. The page never trusts the redirect
@@ -59,7 +60,13 @@ export default async function StatusPage({ searchParams }: PageProps<'/book/stat
 
   const load = async () =>
     bookingId
-      ? (await db.from('bookings').select('reference, customer_email, status, payment_status, hold_expires_at').eq('id', bookingId).maybeSingle()).data
+      ? (
+          await db
+            .from('bookings')
+            .select('reference, customer_email, status, payment_status, hold_expires_at, approval_status, host_respond_by, pay_by')
+            .eq('id', bookingId)
+            .maybeSingle()
+        ).data
       : null;
   let booking = await load();
 
@@ -75,10 +82,13 @@ export default async function StatusPage({ searchParams }: PageProps<'/book/stat
 
   let view: View = 'not_found';
   let resumeUrl: string | null = null;
+  // A request not accepted (waiting, declined or lapsed) was never meant to be paid here: it reads as a request, not as a payment.
+  const request: RequestState | null = booking ? requestState(booking) : null;
   if (booking) {
     if (booking.payment_status === 'needs_attention') view = 'needs_attention';
     else if (booking.status === 'confirmed') view = 'paid';
     else if (booking.status === 'cancelled') view = 'cancelled';
+    else if (request === 'waiting' || request === 'declined' || request === 'lapsed') view = 'request';
     else if (booking.status === 'expired') view = 'expired';
     else if (booking.payment_status === 'processing' || sessionId || billplzSaysPaid) view = 'processing';
     else view = 'open';
@@ -121,7 +131,10 @@ export default async function StatusPage({ searchParams }: PageProps<'/book/stat
               <span className="tag">{d.statuses.payment.unpaid}</span>
               <h1 className="h-display mt-3 text-3xl">{d.status.unpaidTitle}</h1>
               <p className="mt-3 leading-relaxed">
-                {fmt(d.status.unpaidBody, { time: booking.hold_expires_at ? formatTime(booking.hold_expires_at, locale) : '' })}
+                {fmt(d.status.unpaidBody, {
+                  // An accepted request is held until its payment window closes, which may be another day.
+                  time: booking.hold_expires_at ? (request ? formatDateTime(booking.hold_expires_at, locale) : formatTime(booking.hold_expires_at, locale)) : '',
+                })}
               </p>
               <div className="mt-5 flex flex-col gap-3 sm:flex-row">
                 {resumeUrl && <a href={resumeUrl} className="btn">{d.status.resume}</a>}
@@ -135,6 +148,17 @@ export default async function StatusPage({ searchParams }: PageProps<'/book/stat
               <h1 className="h-display mt-3 text-3xl">{d.status.expiredTitle}</h1>
               <p className="mt-3 leading-relaxed">{d.status.expiredBody}</p>
               <Link href="/" className="btn mt-5">{d.status.startAgain}</Link>
+            </>
+          )}
+          {view === 'request' && booking && request && (
+            <>
+              <span className={`tag ${request === 'waiting' ? 'tag-warn' : ''}`}>{d.bookingRequest.status[request]}</span>
+              <h1 className="h-display mt-3 text-3xl">{d.bookingRequest[`${request}Title`]}</h1>
+              <p className="mt-3 leading-relaxed">
+                {fmt(d.bookingRequest[`${request}Body`], { time: booking.host_respond_by ? formatDateTime(booking.host_respond_by, locale) : '' })}
+              </p>
+              {reference}
+              <Link href="/bookings" className="btn mt-5 w-full sm:w-auto">{d.status.openBookings}</Link>
             </>
           )}
           {view === 'needs_attention' && (

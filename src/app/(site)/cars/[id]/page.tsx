@@ -46,8 +46,8 @@ export default async function CarPage({ params, searchParams }: PageProps<'/cars
   ]
     .filter(Boolean)
     .join(' · ');
-  // The rule a booking of this car would be made under now: the car's preset with the settings' numbers.
-  const { data: preset } = await createServiceClient().from('vehicles').select('cancellation_preset').eq('id', car.id).maybeSingle();
+  // The rule a booking of this car would be made under now: the car's preset with the settings' numbers. And how it is booked.
+  const { data: preset } = await createServiceClient().from('vehicles').select('cancellation_preset, booking_mode').eq('id', car.id).maybeSingle();
   const presets = validatePresets(settings.cancellation_presets);
   const cancellation =
     presets && isPresetName(preset?.cancellation_preset) ? describePolicy(policyFor(preset.cancellation_preset, presets), locale) : [];
@@ -108,6 +108,9 @@ export default async function CarPage({ params, searchParams }: PageProps<'/cars
               </div>
             </dl>
             {extras && <p className="mt-2 text-sm text-muted" data-testid="car-price-extras">{extras}</p>}
+            {preset?.booking_mode === 'request' && (
+              <p className="notice mt-3 text-sm font-semibold" data-testid="car-request-first">{d.cars.requestFirst}</p>
+            )}
 
             {communityClosed ? (
               <div className="notice mt-4" data-testid="opening-soon">

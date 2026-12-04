@@ -1,29 +1,13 @@
 'use server';
 
 import { redirect } from 'next/navigation';
-import { z } from 'zod';
 import { audit } from '@/lib/audit';
-import { getSessionUser } from '@/lib/auth';
+import { readBookingForm, type CheckoutState } from '@/lib/booking-form';
 import { errorCode } from '@/lib/catalogue';
-import { isLocale } from '@/lib/i18n/config';
 import { createCheckout, reconcileExpiredHolds } from '@/lib/payments';
+import { sendRequest } from '@/lib/requests';
 import { getLaunchStatus, getSettings, localized } from '@/lib/settings';
 import { createServiceClient } from '@/lib/supabase/server';
-import { parseKlLocal } from '@/lib/time';
-
-export type CheckoutState = {
-  /** Field name -> error key in the dictionary (d.errors[key]). */
-  fieldErrors?: Partial<Record<'name' | 'email' | 'phone' | 'agree', string>>;
-  /** Form-level error key in the dictionary. */
-  error?: string;
-  /** Echoed back so the fields keep what was typed after a failed submit. */
-  values?: { name: string; email: string; phone: string };
-};
-
-const Contact = z.object({
-  name: z.string().trim().min(2).max(120),
-  phone: z.string().trim().regex(/^\+?\d[\d\s-]{7,17}$/),
-});
 
 /**
  * Starts checkout: validates on the server, secures a hold on one specific
@@ -31,28 +15,9 @@ const Contact = z.object({
  * trusted for price or availability; only the car, the dates and the contact details are read.
  */
 export async function startCheckout(_prev: CheckoutState, form: FormData): Promise<CheckoutState> {
-  const fieldErrors: CheckoutState['fieldErrors'] = {};
-  const user = await getSessionUser();
-  const values = {
-    name: String(form.get('name') ?? '').slice(0, 120),
-    email: user?.email ?? '',
-    phone: String(form.get('phone') ?? '').slice(0, 20),
-  };
-  // Customers must have an account; the booking is created for it and its verified email.
-  if (!user) return { error: 'SIGN_IN_REQUIRED', values };
-  const parsed = Contact.safeParse({ name: form.get('name'), phone: form.get('phone') });
-  if (!parsed.success) {
-    for (const issue of parsed.error.issues) fieldErrors[issue.path[0] as 'name' | 'phone'] = String(issue.path[0]);
-  }
-  if (form.get('agree') !== 'on') fieldErrors.agree = 'agree';
-  if (!parsed.success || Object.keys(fieldErrors).length > 0) return { fieldErrors, values };
-
-  const start = parseKlLocal(String(form.get('from') ?? ''));
-  const end = parseKlLocal(String(form.get('to') ?? ''));
-  const vehicleId = String(form.get('vehicle_id') ?? '');
-  if (!start || !end || !/^[0-9a-f-]{36}$/i.test(vehicleId)) return { error: 'INVALID_PERIOD', values };
-  const localeInput = form.get('locale');
-  const locale = isLocale(localeInput) ? localeInput : 'ms';
+  const read = await readBookingForm(form);
+  if (!read.ok) return read.state;
+  const { user, values, name, phone, vehicleId, start, end, locale } = read.input;
 
   const launch = await getLaunchStatus();
   if (launch.paymentMode === 'unconfigured') return { error: 'PAYMENT_UNAVAILABLE', values };
@@ -71,16 +36,16 @@ export async function startCheckout(_prev: CheckoutState, form: FormData): Promi
     p_vehicle_id: vehicleId,
     p_starts_at: start.toISOString(),
     p_ends_at: end.toISOString(),
-    p_name: parsed.data.name,
+    p_name: name,
     p_email: user.email,
-    p_phone: parsed.data.phone,
+    p_phone: phone,
     p_locale: locale,
     p_renter_id: user.id,
     p_cancellation_terms: localized(settings, 'cancellation_terms', locale),
   });
   if (error || !hold) return { error: errorCode(error?.message), values };
   // Remember the latest name and phone for next time.
-  await db.from('profiles').update({ full_name: parsed.data.name, phone: parsed.data.phone }).eq('id', user.id);
+  await db.from('profiles').update({ full_name: name, phone }).eq('id', user.id);
 
   const result = hold as {
     booking_id: string;
@@ -111,7 +76,7 @@ export async function startCheckout(_prev: CheckoutState, form: FormData): Promi
       starts_at: start.toISOString(),
       ends_at: end.toISOString(),
     },
-    customerName: parsed.data.name,
+    customerName: name,
     modelName: result.quote.model_name,
     locale,
     holdMinutes: result.hold_minutes,
@@ -147,4 +112,12 @@ export async function startCheckout(_prev: CheckoutState, form: FormData): Promi
     },
   });
   redirect(checkoutUrl);
+}
+
+/**
+ * Sends a request for a car that takes bookings by request: the same form and checks as a checkout, with no payment.
+ * The host answers; the renter pays only after the host accepts (see lib/requests.ts).
+ */
+export async function requestBooking(_prev: CheckoutState, form: FormData): Promise<CheckoutState> {
+  return sendRequest(form);
 }

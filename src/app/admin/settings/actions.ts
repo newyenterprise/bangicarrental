@@ -42,6 +42,9 @@ const Settings = z.object({
   lead_time_hours: int(0, 720),
   verification_deadline_hours: int(0, 720),
   hold_minutes: int(30, 120),
+  // Request-first cars: how long the host has to answer, and the renter to pay after an accept.
+  host_response_hours: int(1, 72),
+  payment_window_hours: int(1, 72),
   max_rental_days: int(1, 365),
   document_retention_days: int(0, 3650),
   email_from: sender,

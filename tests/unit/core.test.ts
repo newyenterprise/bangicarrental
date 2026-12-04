@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PDFDocument } from 'pdf-lib';
-import { computeBookingState, driverDetailsComplete, missingDocuments } from '@/lib/booking-state';
+import { bookingStatusKey, computeBookingState, driverDetailsComplete, missingDocuments, requestState, timeLeft } from '@/lib/booking-state';
 import { agreementIsCurrent, agreementMoneyValues, chooseTemplate, detailsHash, normalizeTemplateText, renderTemplate, type Loaded } from '@/lib/agreements';
 import { driverEditable, licenceCovers } from '@/lib/drivers';
 import { BOOKINGLESS_TEMPLATES, renderEmail, type EmailTemplate } from '@/lib/email/templates';
@@ -855,5 +855,135 @@ describe('document expiry', () => {
     expect(host.subject).toContain('WXY 1234');
     expect(host.text).toContain(locale === 'en' ? 'Insurance' : 'Insurans');
     expect(host.text).toMatch(/2027/);
+  });
+});
+
+describe('request-first emails', () => {
+  const REQUEST_TEMPLATES = ['host_request_received', 'request_accepted', 'request_declined', 'request_lapsed', 'host_request_lapsed'] as const;
+  // Asia/Kuala_Lumpur is UTC+8: 2031-01-02 06:30 UTC is 2:30 pm there.
+  const request = booking({
+    status: 'pending_payment',
+    payment_status: 'unpaid',
+    approval_status: 'accepted',
+    host_respond_by: '2031-01-01T22:00:00Z',
+    pay_by: '2031-01-02T06:30:00Z',
+    paid_at: null,
+    customer_phone: '0123456789',
+  });
+  const render = (template: EmailTemplate, locale: 'ms' | 'en', b = request) =>
+    renderEmail(template, { booking: b, modelName: 'Nissan Serena', settings, locale, data: {}, appUrl: 'https://x.test' });
+
+  it.each(['ms', 'en'] as const)('renders all five in %s with the reference and nothing left unfilled', (locale) => {
+    for (const template of REQUEST_TEMPLATES) {
+      const email = render(template, locale);
+      expect(email.subject, template).toContain('BCR-TEST22');
+      expect(email.html + email.text, template).not.toMatch(/\{\w+\}|undefined/);
+    }
+  });
+
+  it('tells the renter what to pay and by when, in Kuala Lumpur time, with a link to pay', () => {
+    const en = render('request_accepted', 'en');
+    expect(en.text).toContain('RM1,235');
+    expect(en.text).toContain(formatDateTime('2031-01-02T06:30:00Z', 'en'));
+    expect(formatDateTime('2031-01-02T06:30:00Z', 'en')).toMatch(/2:30/);
+    expect(en.text).toContain('Pay now: https://x.test/bookings/b1');
+    expect(en.text).toContain('Total to pay: RM1,235');
+    expect(en.text).not.toContain('Total paid');
+    const ms = render('request_accepted', 'ms');
+    expect(ms.subject).toBe('Permintaan anda diterima · BCR-TEST22');
+    expect(ms.text).toContain(formatDateTime('2031-01-02T06:30:00Z', 'ms'));
+  });
+
+  it('tells the host when to answer by and sends them to their booking page, with nothing about the renter', () => {
+    for (const template of ['host_request_received', 'host_request_lapsed'] as const) {
+      const email = render(template, 'en');
+      expect(email.html, template).toContain('https://x.test/host/bookings/b1');
+      expect(email.text, template).toContain(formatDateTime('2031-01-01T22:00:00Z', 'en'));
+      expect(email.html + email.text, template).not.toMatch(/Aina|aina@example|0123456789/);
+    }
+    expect(render('host_request_received', 'en').text).toContain('Your earnings once accepted and paid: RM700');
+  });
+
+  it("never gives the renter the host's or the car's private details, nor any bank or identity number", () => {
+    for (const template of ['request_accepted', 'request_declined', 'request_lapsed'] as const) {
+      for (const locale of ['ms', 'en'] as const) {
+        const email = render(template, locale);
+        expect(email.html + email.text, `${template} ${locale}`).not.toMatch(/host\/bookings|registration|pendaftaran|pickup address|alamat ambil|account number|nombor akaun|MyKad|\bIC\b|phone|telefon/i);
+      }
+    }
+  });
+
+  it('says a declined or lapsed request charged nothing, and offers other cars', () => {
+    for (const template of ['request_declined', 'request_lapsed'] as const) {
+      const email = render(template, 'en', { ...request, approval_status: template === 'request_declined' ? 'declined' : 'lapsed', status: 'expired' });
+      expect(email.text, template).toContain('Nothing was charged.');
+      expect(email.text, template).toContain('Find another car: https://x.test/#fleet');
+      expect(email.text, template).not.toMatch(/payment (failed|expired)/i);
+    }
+  });
+
+  it('tells a renter who paid for a request nobody accepted that a refund follows, not that a hold expired', () => {
+    const flagged = render('payment_attention', 'en', { ...request, approval_status: 'lapsed', status: 'expired', payment_status: 'needs_attention', attention_reason: 'request_not_accepted' });
+    expect(flagged.text).toContain('the owner had not accepted your request');
+    expect(flagged.text).not.toContain('hold had expired');
+    expect(render('payment_attention', 'en', { ...request, attention_reason: 'late_payment_unit_taken' }).text).toContain('hold had expired');
+  });
+});
+
+describe('where a request stands', () => {
+  const now = new Date('2031-01-01T00:00:00Z');
+  const later = '2031-01-01T05:00:00Z';
+  const earlier = '2030-12-31T23:00:00Z';
+  const req = (over: Partial<Booking>) =>
+    booking({ status: 'pending_payment', payment_status: 'unpaid', approval_status: 'pending', host_respond_by: later, pay_by: null, ...over });
+
+  it('reads each request state, and an answer or payment time that has passed as ended before the scheduled task marks it', () => {
+    expect(requestState(req({}), now)).toBe('waiting');
+    expect(requestState(req({ host_respond_by: earlier }), now)).toBe('lapsed');
+    expect(requestState(req({ status: 'expired' }), now)).toBe('lapsed');
+    expect(requestState(req({ approval_status: 'lapsed', status: 'expired' }), now)).toBe('lapsed');
+    expect(requestState(req({ approval_status: 'accepted', pay_by: later }), now)).toBe('accepted');
+    expect(requestState(req({ approval_status: 'accepted', pay_by: earlier }), now)).toBe('unpaid');
+    expect(requestState(req({ approval_status: 'accepted', pay_by: later, status: 'expired' }), now)).toBe('unpaid');
+    expect(requestState(req({ approval_status: 'declined', status: 'expired' }), now)).toBe('declined');
+    // Once confirmed or cancelled, or for an instant booking, it is a booking like any other.
+    expect(requestState(req({ approval_status: 'accepted', status: 'confirmed', payment_status: 'paid' }), now)).toBeNull();
+    expect(requestState(req({ approval_status: 'accepted', status: 'cancelled' }), now)).toBeNull();
+    expect(requestState(booking({ status: 'pending_payment', payment_status: 'unpaid' }), now)).toBeNull();
+  });
+
+  it('labels a request by its state and any other booking by its status', () => {
+    expect(bookingStatusKey(req({}), now)).toBe('request_waiting');
+    expect(bookingStatusKey(req({ approval_status: 'declined', status: 'expired' }), now)).toBe('request_declined');
+    expect(bookingStatusKey(booking({ status: 'expired' }), now)).toBe('expired');
+  });
+
+  it('makes the request the next step until it is confirmed, never a payment to make or one that expired', () => {
+    const next = (over: Partial<Booking>) => computeBookingState({ booking: req(over), drivers: [], documents: [], agreement: null, now }).next;
+    expect(next({})).toBe('request_waiting');
+    expect(next({ approval_status: 'accepted', pay_by: later })).toBe('request_accepted');
+    expect(next({ approval_status: 'declined', status: 'expired' })).toBe('request_declined');
+    expect(next({ approval_status: 'lapsed', status: 'expired' })).toBe('request_lapsed');
+    expect(next({ approval_status: 'accepted', pay_by: earlier, status: 'expired' })).toBe('request_unpaid');
+    // A payment that arrived for a request nobody accepted is the admin's to sort out.
+    expect(next({ approval_status: 'lapsed', status: 'expired', payment_status: 'needs_attention' })).toBe('payment_attention');
+  });
+
+  it('counts the time left in hours and minutes, and nothing once it has passed', () => {
+    expect(timeLeft('2031-01-01T03:25:30Z', now)).toEqual({ hours: 3, minutes: 25 });
+    expect(timeLeft(earlier, now)).toEqual({ hours: 0, minutes: 0 });
+  });
+});
+
+describe("the renter's list of bookings", () => {
+  it('lists a request that ended unbooked with the past ones, and keeps a waiting request and a payment needing attention upcoming', async () => {
+    const { splitBookings } = await import('@/lib/renter/data');
+    const ahead = { starts_at: '2099-01-03T02:00:00Z', ends_at: '2099-01-05T02:00:00Z' };
+    const waiting = booking({ ...ahead, id: 'w', status: 'pending_payment', payment_status: 'unpaid', approval_status: 'pending' });
+    const declined = booking({ ...ahead, id: 'd', status: 'expired', payment_status: 'unpaid', approval_status: 'declined' });
+    const flagged = booking({ ...ahead, id: 'f', status: 'expired', payment_status: 'needs_attention', approval_status: 'lapsed' });
+    const { upcoming, past } = splitBookings([waiting, declined, flagged]);
+    expect(upcoming.map((b) => b.id)).toEqual(['w', 'f']);
+    expect(past.map((b) => b.id)).toEqual(['d']);
   });
 });

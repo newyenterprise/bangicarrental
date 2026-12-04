@@ -160,6 +160,8 @@ export async function notifyListingSubmitted(vehicle: Vehicle, model: VehicleMod
 
 const Text = (max: number) => z.string().trim().max(max);
 
+const BOOKING_MODES = ['instant', 'request'] as const;
+
 const CarFields = z.object({
   model_id: z.string().uuid(),
   registration_no: z.string().trim().toUpperCase().max(20),
@@ -179,6 +181,8 @@ const CarFields = z.object({
   prep_buffer_minutes: z.coerce.number().int().min(0).max(2880),
   // Not a reviewed field: it only sets the rule later bookings are made under (see REVIEWED_FIELDS in rules.ts).
   cancellation_preset: z.enum(PRESET_NAMES),
+  // Not a reviewed field either: it only sets how later bookings are taken, instantly or by request.
+  booking_mode: z.enum(BOOKING_MODES),
   // Admin only: read here so they are checked, but only an admin's save keeps them (see `row` below).
   label: Text(60),
   notes: Text(500),
@@ -186,7 +190,7 @@ const CarFields = z.object({
 
 const FIELD_NAMES = [
   'model_id', 'registration_no', 'colour', 'description_ms', 'description_en', 'area', 'address', 'postcode',
-  'pickup_instructions_ms', 'pickup_instructions_en', 'prep_buffer_minutes', 'cancellation_preset', 'label', 'notes',
+  'pickup_instructions_ms', 'pickup_instructions_en', 'prep_buffer_minutes', 'cancellation_preset', 'booking_mode', 'label', 'notes',
 ] as const;
 
 /** A blank date is no date; anything else must be a real calendar date. */
@@ -221,6 +225,8 @@ export async function saveCar(input: {
     prep_buffer_minutes: str(form, 'prep_buffer_minutes') || '120',
     // A form without the choice keeps the car's rule (a new car starts on moderate).
     cancellation_preset: str(form, 'cancellation_preset') || existing?.cancellation_preset || 'moderate',
+    // Likewise, a form without the choice keeps how the car takes bookings (a new car starts instant).
+    booking_mode: str(form, 'booking_mode') || existing?.booking_mode || 'instant',
   });
   if (!parsed.success) {
     const names = [...new Set(parsed.error.issues.map((issue) => String(issue.path[0])))].join(', ');

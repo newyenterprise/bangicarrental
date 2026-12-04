@@ -6,6 +6,12 @@ export const BOOKING_STATUS: Record<string, Msg> = {
   confirmed: ['Disahkan', 'Confirmed'],
   cancelled: ['Dibatalkan', 'Cancelled'],
   expired: ['Tamat tempoh', 'Expired'],
+  // A request-first booking, until it is confirmed (see bookingStatusKey in lib/booking-state.ts).
+  request_waiting: ['Permintaan: menunggu jawapan hos', 'Request: waiting for the host'],
+  request_accepted: ['Diterima: menunggu bayaran', 'Accepted: awaiting payment'],
+  request_declined: ['Permintaan ditolak', 'Request declined'],
+  request_lapsed: ['Permintaan tamat: tiada jawapan', 'Request lapsed: no answer'],
+  request_unpaid: ['Diterima, tidak dibayar dalam masa', 'Accepted, not paid in time'],
 };
 
 export const PAYMENT_STATUS: Record<string, Msg> = {
@@ -135,12 +141,16 @@ export const ATTENTION_REASON: Record<string, Msg> = {
   late_payment_unit_taken: ['Bayaran lewat: kereta sudah diambil tempahan lain. Perlu bayaran balik.', 'Late payment: the car was taken by another booking. A refund is needed.'],
   paid_after_cancellation: ['Bayaran diterima selepas tempahan dibatalkan. Perlu bayaran balik.', 'Payment arrived after the booking was cancelled. A refund is needed.'],
   amount_mismatch: ['Jumlah dibayar tidak sama dengan jumlah sewa. Semak di Stripe.', 'The amount paid differs from the rental total. Check in Stripe.'],
+  request_not_accepted: [
+    'Bayaran diterima untuk permintaan yang tidak diterima oleh hos (belum dijawab, ditolak atau tamat). Tempahan tidak disahkan dan tarikh dilepaskan. Perlu bayaran balik.',
+    'A payment arrived for a request the host had not accepted (unanswered, declined or lapsed). The booking is not confirmed and its dates were released. A refund is needed.',
+  ],
 };
 
 export function tagClass(status: string): string {
   if (['paid', 'confirmed', 'approved', 'listed', 'signed', 'succeeded', 'settled', 'returned', 'collected'].includes(status)) return 'tag tag-live';
   if (['needs_attention', 'failed', 'correction_requested', 'cancelled', 'declined', 'rejected', 'suspended'].includes(status)) return 'tag tag-danger';
-  if (['processing', 'pending', 'pending_review', 'submitted', 'pending_signature', 'pending_payment', 'due', 'picked_up', 'partially_refunded'].includes(status)) return 'tag tag-warn';
+  if (['processing', 'pending', 'pending_review', 'submitted', 'pending_signature', 'pending_payment', 'due', 'picked_up', 'partially_refunded', 'request_waiting', 'request_accepted'].includes(status)) return 'tag tag-warn';
   return 'tag';
 }
 

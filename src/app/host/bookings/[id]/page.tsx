@@ -2,9 +2,11 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { HandoverPanel } from '@/components/HandoverPanel';
+import { RequestPanel } from '@/components/RequestPanel';
 import { AdminForm } from '@/components/admin/AdminForm';
 import { Row, Section, StatusTag } from '@/components/admin/ui';
 import { BOOKING_STATUS, PAYMENT_STATUS, RENTAL_STATUS } from '@/lib/admin/labels';
+import { bookingStatusKey } from '@/lib/booking-state';
 import { previewCancellation } from '@/lib/cancellation';
 import { canMarkNoShow, noShowFrom } from '@/lib/deadlines';
 import { PICKUP_BLOCKER_MESSAGE, expiredPapers } from '@/lib/handover-rules';
@@ -19,7 +21,7 @@ import { getSettings } from '@/lib/settings';
 import { createUserClient } from '@/lib/supabase/server';
 import { formatDateTime, klDateKey } from '@/lib/time';
 import type { Handover, Vehicle } from '@/lib/types';
-import { cancelAsHostAction, confirmHostHandoverAction, markNoShowAction, refuseHostHandoverAction, saveHostHandoverAction } from './actions';
+import { answerHostRequestAction, cancelAsHostAction, confirmHostHandoverAction, markNoShowAction, refuseHostHandoverAction, saveHostHandoverAction } from './actions';
 
 export async function generateMetadata(): Promise<Metadata> {
   const L = pick(await getLocale());
@@ -83,13 +85,19 @@ export default async function HostBookingPage({ params, searchParams }: PageProp
         </p>
       )}
 
+      {booking.approval_status !== 'not_required' && (
+        <Section id="request" title={L('Permintaan tempahan', 'Booking request')}>
+          <RequestPanel booking={booking} action={answerHostRequestAction} L={L} locale={locale} testId="host-request" />
+        </Section>
+      )}
+
       <Section id="booking" title={L('Tempahan', 'Booking')}>
         <dl>
           <Row label={L('Kereta', 'Car')}>{modelName}{vehicle?.registration_no ? ` · ${vehicle.registration_no}` : ''}</Row>
           <Row label={L('Ambil', 'Pickup')}>{formatDateTime(booking.starts_at, locale)}</Row>
           <Row label={L('Pulang', 'Return')}>{formatDateTime(booking.ends_at, locale)}</Row>
           <Row label={L('Tempoh', 'Duration')}>{booking.days} {L('hari', 'day(s)')}</Row>
-          <Row label={L('Tempahan', 'Booking')}><StatusTag status={booking.status} labels={BOOKING_STATUS} L={L} /></Row>
+          <Row label={L('Tempahan', 'Booking')}><StatusTag status={bookingStatusKey(booking)} labels={BOOKING_STATUS} L={L} /></Row>
           <Row label={L('Bayaran sewa', 'Rental payment')}><StatusTag status={booking.payment_status} labels={PAYMENT_STATUS} L={L} /></Row>
           <Row label={L('Sewaan', 'Rental')}><StatusTag status={booking.rental_status} labels={RENTAL_STATUS} L={L} /></Row>
           <Row label={L('Jumlah sewa', 'Rental total')}>{formatRM(booking.rental_total_sen)}</Row>
