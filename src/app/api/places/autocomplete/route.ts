@@ -1,0 +1,37 @@
+import { NextResponse } from 'next/server';
+import { autocomplete, mapsMode } from '@/lib/maps';
+import { takeToken } from '@/lib/rate-limit';
+
+export const dynamic = 'force-dynamic';
+
+const NO_STORE = { 'Cache-Control': 'no-store' };
+const TOKEN = /^[A-Za-z0-9_-]{8,64}$/;
+
+/**
+ * Address suggestions for the booking form: `GET ?q=&token=&locale=`. The
+ * Google key stays on the server; the browser only sees the suggestions.
+ * `unavailable: true` means "type the address later or pick another place",
+ * never an error, so the rest of the form keeps working.
+ */
+export async function GET(request: Request) {
+  const forwarded = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
+  // Counted before anything else, so a script sending bad requests is slowed too.
+  if (!takeToken(`places:${forwarded || 'unknown'}`, 30, 60_000)) {
+    return NextResponse.json({ error: 'TOO_MANY_REQUESTS' }, { status: 429, headers: { ...NO_STORE, 'Retry-After': '60' } });
+  }
+
+  const params = new URL(request.url).searchParams;
+  const q = (params.get('q') ?? '').trim();
+  const token = params.get('token') ?? '';
+  if (q.length < 3 || q.length > 120 || !TOKEN.test(token)) {
+    return NextResponse.json({ error: 'BAD_REQUEST' }, { status: 400, headers: NO_STORE });
+  }
+
+  if (mapsMode() === 'off') return NextResponse.json({ suggestions: [], unavailable: true }, { headers: NO_STORE });
+  try {
+    const suggestions = await autocomplete(q, token, params.get('locale') === 'ms' ? 'ms' : 'en');
+    return NextResponse.json({ suggestions }, { headers: NO_STORE });
+  } catch {
+    return NextResponse.json({ suggestions: [], unavailable: true }, { headers: NO_STORE });
+  }
+}

@@ -66,6 +66,7 @@ function startStack() {
     'BILLPLZ_SANDBOX=true',
     'EMAIL_DELIVERY=log',
     'CRON_SECRET=local-rehearsal-cron-secret-0123456789',
+    'MAPS_FAKE=1',
     '',
   ];
   writeFileSync(new URL(`../${ENV_FILE}`, import.meta.url), lines.join('\n'));

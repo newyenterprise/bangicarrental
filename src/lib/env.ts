@@ -54,6 +54,14 @@ export const env = {
   get cronSecret() {
     return process.env.CRON_SECRET || '';
   },
+  /** Google Maps Platform key (Places, Geocoding, Routes). Server only; never sent to the browser. */
+  get googleMapsApiKey() {
+    return process.env.GOOGLE_MAPS_API_KEY || '';
+  },
+  /** "1" makes the maps module answer from a fixed list of places, for local rehearsal and tests. Ignored when a key is set. */
+  get mapsFake() {
+    return process.env.MAPS_FAKE === '1';
+  },
 };
 
 export type PaymentMode = 'unconfigured' | 'test' | 'live';
