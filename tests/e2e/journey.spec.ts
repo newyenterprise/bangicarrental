@@ -113,6 +113,8 @@ test.describe('renter and admin journey', () => {
     }
     // Identity documents are stored under the account that owns the driver.
     for (const id of new Set(userIds)) await walk('renter-documents', id);
+    // A booking keeps its handover notes, so they go first.
+    if (bookingIds.length) await db.from('handover_notes').delete().in('booking_id', bookingIds);
     if (bookingIds.length) await db.from('bookings').delete().in('id', bookingIds);
     if (publishedForTest.length) await db.from('agreement_templates').update({ status: 'draft', published_at: null, published_by: null }).in('id', publishedForTest);
     for (const id of new Set(userIds)) await db.auth.admin.deleteUser(id);

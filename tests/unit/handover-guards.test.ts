@@ -8,7 +8,7 @@ vi.mock('@/lib/auth', () => ({ getSessionUser: async () => null }));
 vi.mock('@/lib/audit', () => ({ audit: vi.fn() }));
 vi.mock('@/lib/email/outbox', () => ({ enqueueEmail: vi.fn() }));
 
-const { confirmHandover, refuseHandover } = await import('@/lib/handover');
+const { confirmHandover, refuseHandover, saveHandoverReadings } = await import('@/lib/handover');
 
 const BOOKING = '22222222-2222-4222-8222-222222222222';
 const admin = { user: { id: 'admin-1', email: 'admin@example.test', role: 'admin' }, role: 'admin' } as const;
@@ -106,5 +106,54 @@ describe('the host earning on a confirmed return', () => {
     // The return was not undone: no handover was set back to unconfirmed.
     expect(fake.calls.filter((c) => c.table === 'handovers' && c.op === 'update').map((c) => c.payload)).not.toContainEqual({ completed_at: null });
     expect(vi.mocked(audit)).toHaveBeenCalledWith(expect.objectContaining({ action: 'host_earning.failed', bookingId: BOOKING, metadata: { code: 'XX000' } }));
+  });
+});
+
+describe('host notes are kept where the renter cannot read them', () => {
+  it('stores the reason a car could not be handed over in handover_notes, never on the booking', async () => {
+    const fake = setup(booking({ rental_status: 'not_started' }), (call) => {
+      if (call.table === 'handovers') return { data: [] };
+      if (call.table === 'bookings' && call.op === 'update') return { data: [{ id: BOOKING }] };
+      return undefined;
+    });
+    const result = await refuseHandover({ bookingId: BOOKING, note: '  Licence does not match  ' }, admin);
+    expect(result.ok?.[1]).toMatch(/^Recorded/);
+    expect(bookingUpdate(fake.calls)?.payload).not.toHaveProperty('handover_refused_note');
+    expect(fake.calls.filter((c) => c.table === 'handover_notes' && c.op === 'insert').map((c) => c.payload)).toEqual([
+      { booking_id: BOOKING, kind: 'refused', note: 'Licence does not match', created_by: 'admin-1' },
+    ]);
+  });
+
+  it('stores a return problem note in handover_notes, once for the same text, and never on the handover', async () => {
+    let latest: string | null = null;
+    const fake = setup(booking(), (call) => {
+      if (call.table === 'handovers' && call.op === 'select') return { data: [{ id: 'h-1', kind: 'return', completed_at: null, problem: false }] };
+      if (call.table === 'handovers' && call.op === 'update') return { data: [{ id: 'h-1' }] };
+      if (call.table === 'handover_notes' && call.op === 'select') return { data: latest ? [{ kind: 'problem', note: latest }] : [] };
+      if (call.table === 'handover_notes' && call.op === 'insert') latest = (call.payload as { note: string }).note;
+      return undefined;
+    });
+    const input = { bookingId: BOOKING, kind: 'return' as const, mileageKm: 100, fuelEighths: 8, notes: '', problem: true, problemNote: ' Dent on the door ' };
+    expect((await saveHandoverReadings(input, admin)).ok).toBeDefined();
+    expect((await saveHandoverReadings(input, admin)).ok).toBeDefined();
+    expect(fake.calls.filter((c) => c.table === 'handover_notes' && c.op === 'insert').map((c) => c.payload)).toEqual([
+      { booking_id: BOOKING, kind: 'problem', note: 'Dent on the door', created_by: 'admin-1' },
+    ]);
+    for (const update of fake.calls.filter((c) => c.table === 'handovers' && c.op === 'update')) expect(update.payload).not.toHaveProperty('problem_note');
+  });
+
+  it('tells the admin the latest problem note when the return is confirmed', async () => {
+    const { enqueueEmail } = await import('@/lib/email/outbox');
+    setup(booking(), (call) => {
+      if (call.table === 'handovers' && call.op === 'select') return { data: [{ id: 'h-1', kind: 'return', completed_at: null, problem: true }] };
+      if (call.table === 'handover_photos') return { count: 4 };
+      if (call.table === 'handovers' && call.op === 'update') return { data: [{ id: 'h-1' }] };
+      if (call.table === 'bookings' && call.op === 'update') return { data: [{ id: BOOKING }] };
+      if (call.table === 'handover_notes') return { data: [{ kind: 'problem', note: 'Second look: the bumper too' }, { kind: 'problem', note: 'Dent' }] };
+      if (call.table === 'record_host_earning') return { data: 'recorded' };
+      return undefined;
+    });
+    await confirmHandover({ bookingId: BOOKING, kind: 'return' }, admin);
+    expect(vi.mocked(enqueueEmail)).toHaveBeenCalledWith(expect.objectContaining({ template: 'admin_return_problem', data: { note: 'Second look: the bumper too' } }));
   });
 });

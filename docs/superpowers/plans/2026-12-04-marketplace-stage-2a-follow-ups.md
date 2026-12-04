@@ -50,5 +50,5 @@ Stage 2A (money) is merged to `main`. This file lists what the reviews found and
 
 ## Still open from stage 1
 
-- `handovers.problem_note` is readable by the renter through the API.
+- ~~`handovers.problem_note` is readable by the renter through the API.~~ Done in stage 2B (`handover_notes`).
 - The host review page shows a host's bank account number, as does the payouts page.

@@ -1,6 +1,7 @@
 import 'server-only';
 import { audit } from './audit';
 import { enqueueEmail } from './email/outbox';
+import { readHandoverNotes } from './handover-notes';
 import type { SessionUser } from './auth';
 import { issueRefund, refundable } from './refunds';
 import { createServiceClient } from './supabase/server';
@@ -41,10 +42,10 @@ export async function scheduleDepositRelease(bookingId: string, problem: boolean
   let change: Partial<Booking>;
   let reason: string | null = null;
   if (problem) {
-    const { data: handover, error } = await db.from('handovers').select('problem_note').eq('booking_id', bookingId).eq('kind', 'return').maybeSingle();
-    if (error) throw new Error(`return problem not read: ${error.code}`);
+    // The note is the latest problem note on the booking (handover_notes, which the renter cannot read).
+    const notes = await readHandoverNotes(bookingId, db);
     change = { deposit_hold: true };
-    reason = (handover?.problem_note ?? '').trim() || null;
+    reason = (notes.problem ?? '').trim() || null;
   } else {
     const { data: settings, error } = await db.from('app_settings').select('deposit_release_hours').eq('id', 1).single();
     if (error || !settings) throw new Error(`release hours not read: ${error?.code}`);

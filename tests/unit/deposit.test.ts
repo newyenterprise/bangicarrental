@@ -264,7 +264,8 @@ describe('scheduleDepositRelease', () => {
     audit.mockReset();
     const fake = fakeSupabase((call: FakeCall): FakeResult => {
       if (call.table === 'app_settings') return { data: { deposit_release_hours: 48 } };
-      if (call.table === 'handovers') return { data: { problem_note: '  Dent on the rear door  ' } };
+      // The latest problem note first, as readHandoverNotes orders them; never read from the handover the renter sees.
+      if (call.table === 'handover_notes') return { data: [{ kind: 'problem', note: '  Dent on the rear door  ' }, { kind: 'problem', note: 'Older note' }] };
       if (call.table === 'bookings' && call.op === 'update') return { data: [{ id: 'b1' }] };
       return {};
     });
@@ -291,6 +292,7 @@ describe('scheduleDepositRelease', () => {
     // The problem note is the hold's reason: in the audit entry only, never on the booking the renter reads.
     expect(update().payload).not.toHaveProperty('deposit_hold_reason');
     expect(audit).toHaveBeenCalledWith(expect.objectContaining({ action: 'deposit.held', bookingId: 'b1', metadata: { by: 'return_problem', reason: 'Dent on the rear door' } }));
+    expect(calls.some((c) => c.table === 'handovers')).toBe(false);
   });
 });
 

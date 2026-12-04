@@ -101,6 +101,8 @@ test.describe('refunds by bank transfer', () => {
       if (photos?.length) await db.storage.from('handover-photos').remove(photos.map((p) => p.storage_path as string));
     }
     // Refunds, payments, the deposit ledger and host earnings go with their booking; bank details go with the account.
+    // A booking keeps its handover notes, so they go first.
+    if (bookingIds.length) await db.from('handover_notes').delete().in('booking_id', bookingIds);
     if (bookingIds.length) await db.from('bookings').delete().in('id', bookingIds);
     // The community host's payouts go with the host, before the admin who recorded them.
     if (communityCar) await communityCar.remove();

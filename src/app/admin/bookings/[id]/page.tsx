@@ -27,6 +27,7 @@ import { previewCancellation, type CancellationPreview } from '@/lib/cancellatio
 import { describePolicy, type CancelBy } from '@/lib/cancellation-rules';
 import { canMarkNoShow, noShowFrom } from '@/lib/deadlines';
 import { depositLeft, readHoldReasons } from '@/lib/deposit';
+import { readHandoverNotes } from '@/lib/handover-notes';
 import { PICKUP_BLOCKER_MESSAGE, expiredPapers } from '@/lib/handover-rules';
 import { getLocale, pick } from '@/lib/i18n/server';
 import { formatRM } from '@/lib/money';
@@ -74,12 +75,14 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
   const { booking, model, vehicle, drivers, documents, agreements, currentAgreement, payments, refunds, requests, handovers, handoverPhotos, deposits, state } = bundle;
 
   const db = createServiceClient();
-  const [{ data: unitRows }, { data: hostRow }, { data: ledgerRows }, holdReasons] = await Promise.all([
+  const [{ data: unitRows }, { data: hostRow }, { data: ledgerRows }, holdReasons, handoverNotes] = await Promise.all([
     db.from('vehicles').select('*, vehicle_models(name)').eq('active', true).order('created_at'),
     db.from('hosts').select('id, is_business, display_name, legal_name').eq('id', booking.host_id).maybeSingle(),
     db.from('host_ledger').select('kind, amount_sen, idempotency_key, payout_id').eq('booking_id', booking.id),
     // Why the deposit is held back: in the hold's audit entry only, never on the booking (the renter reads it).
     booking.deposit_hold ? readHoldReasons([booking.id]).catch(() => null) : Promise.resolve(null),
+    // The host's notes on the handover: kept apart from the booking, whose every column the renter reads.
+    readHandoverNotes(booking.id, db).catch(() => ({ refused: null, problem: null })),
   ]);
   const holdReason = holdReasons?.get(booking.id)?.reason ?? null;
   const units = (unitRows ?? []) as (Vehicle & { vehicle_models: { name: string } | null })[];
@@ -687,7 +690,8 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
           canStartPickup={missing.length === 0}
           handovers={handovers}
           photos={handoverPhotos}
-          refusal={booking.handover_refused_at ? { at: booking.handover_refused_at, note: booking.handover_refused_note } : null}
+          refusal={booking.handover_refused_at ? { at: booking.handover_refused_at, note: handoverNotes.refused } : null}
+          problemNote={handoverNotes.problem}
           actions={{ save: saveHandoverAction, confirm: confirmHandoverAction }}
           recordedBy={who}
           L={L}

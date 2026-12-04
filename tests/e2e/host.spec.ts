@@ -391,6 +391,7 @@ test.describe('host handover', () => {
       if (photos?.length) await db.storage.from('handover-photos').remove(photos.map((p) => p.storage_path as string));
       await db.from('email_outbox').delete().eq('booking_id', bookingId);
       await db.from('audit_log').delete().eq('booking_id', bookingId);
+      await db.from('handover_notes').delete().eq('booking_id', bookingId);
       await db.from('bookings').delete().eq('id', bookingId);
     }
     if (car) await car.remove();

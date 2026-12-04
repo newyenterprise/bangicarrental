@@ -87,6 +87,8 @@ test.describe('cancelling under the car’s rule', () => {
 
   test.afterAll(async () => {
     if (!db) return;
+    // A booking keeps its handover notes, so they go first.
+    if (bookingIds.length) await db.from('handover_notes').delete().in('booking_id', bookingIds);
     if (bookingIds.length) await db.from('bookings').delete().in('id', bookingIds);
     if (car) await car.remove();
     if (noShowCar) await noShowCar.remove();
@@ -730,7 +732,11 @@ test.describe('cancelling under the car’s rule', () => {
     const first = await paidBooking(klLocal(4, 10), renterMail, renterId, noShowCar!.id);
     const second = await paidBooking(klLocal(7, 10), renterMail, renterId, noShowCar!.id);
     const a = await row(first.id);
-    const refuse = (id: string) => db.from('bookings').update({ handover_refused_at: new Date().toISOString(), handover_refused_note: 'Lesen tidak sepadan' }).eq('id', id);
+    // As refuseHandover records it: the time on the booking, the reason in handover_notes (which the renter cannot read).
+    const refuse = async (id: string) => {
+      await db.from('bookings').update({ handover_refused_at: new Date().toISOString() }).eq('id', id);
+      await db.from('handover_notes').insert({ booking_id: id, kind: 'refused', note: 'Lesen tidak sepadan' });
+    };
     await refuse(first.id);
     await refuse(second.id);
 
@@ -739,6 +745,8 @@ test.describe('cancelling under the car’s rule', () => {
     await host.goto(`/host/bookings/${second.id}`);
     await expect(host.locator('#no-show').getByTestId('host-no-show-waits')).toContainText('Admin akan memutuskan langkah seterusnya');
     await expect(host.getByRole('button', { name: 'Tandakan tidak hadir' })).toHaveCount(0);
+    // The host reads the reason through row level security on handover_notes.
+    await expect(host.getByTestId('handover-refused')).toContainText('Lesen tidak sepadan');
     await movePickup(second.id, 60 * 24 * 7);
 
     // --- The admin sees both ways with their amounts; a full refund returns all of it and the host earns nothing ---
@@ -840,6 +848,8 @@ test.describe('booking by request', () => {
     if (!db) return;
     await db.from('app_settings').update({ community_bookings_enabled: communityBefore }).eq('id', 1);
     if (bookingIds.length) await db.from('email_outbox').delete().in('booking_id', bookingIds);
+    // A booking keeps its handover notes, so they go first.
+    if (bookingIds.length) await db.from('handover_notes').delete().in('booking_id', bookingIds);
     if (bookingIds.length) await db.from('bookings').delete().in('id', bookingIds);
     if (car) await car.remove();
     await db.from('email_outbox').delete().in('to_email', emails);

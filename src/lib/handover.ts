@@ -9,6 +9,7 @@ import { cancelBooking, previewCancellation, type CancelResult } from './cancell
 import { canMarkNoShow, noShowFrom } from './deadlines';
 import { scheduleDepositRelease } from './deposit';
 import { enqueueEmail } from './email/outbox';
+import { readHandoverNotes, writeHandoverNote } from './handover-notes';
 import { recordReturnEarning } from './host/ledger';
 import {
   MIN_HANDOVER_PHOTOS,
@@ -111,6 +112,15 @@ async function afterReturn(bookingId: string, problem: boolean): Promise<void> {
   }
 }
 
+/** The latest problem note of a return, for the admin's email. A note that cannot be read leaves the email without it. */
+async function problemNoteOf(bookingId: string): Promise<string> {
+  try {
+    return (await readHandoverNotes(bookingId)).problem ?? '';
+  } catch {
+    return '';
+  }
+}
+
 async function queueReturnProblem(bookingId: string, note: string): Promise<void> {
   await enqueueEmail({
     dedupeKey: `return_problem:${bookingId}`,
@@ -157,19 +167,35 @@ export async function saveHandoverReadings(
   if (kind === 'return' && pickup?.mileage_km != null && mileageKm < pickup.mileage_km) {
     return { error: ['Odometer pulang tidak boleh kurang daripada semasa ambil.', 'The return odometer cannot be lower than at pickup.'] };
   }
+  // The problem note is kept in handover_notes, which the renter cannot read; the handover only says there is one.
   const record = {
     mileage_km: mileageKm,
     fuel_eighths: fuelEighths,
     notes: parsed.data.notes.trim().slice(0, 4000),
-    ...(kind === 'return' ? { problem, problem_note: problemNote } : {}),
+    ...(kind === 'return' ? { problem } : {}),
   };
   const metadata = { mileage_km: mileageKm, fuel_eighths: fuelEighths, problem, by: actor.role };
   const db = createServiceClient();
+  /** Stores the problem note when it is new or changed. Done before anything reads it (the admin's email, the deposit hold). */
+  const keepProblemNote = async (): Promise<FormState | null> => {
+    if (!problem) return null;
+    let latest: string | null;
+    try {
+      latest = (await readHandoverNotes(bookingId)).problem;
+    } catch {
+      return { error: GENERIC_ERROR };
+    }
+    if (latest === problemNote) return null;
+    const { error } = await writeHandoverNote({ bookingId, kind: 'problem', note: problemNote, by: actor.user.id });
+    return error ? { error: dbError(error) } : null;
+  };
 
   const existing = handovers.find((h) => h.kind === kind);
   if (existing) {
     const { error } = await db.from('handovers').update(record).eq('id', existing.id);
     if (error) return { error: dbError(error) };
+    const noteFailed = await keepProblemNote();
+    if (noteFailed) return noteFailed;
     await audit({ actor: actor.user, action: `handover.${kind}_updated`, bookingId, entityType: 'handover', entityId: existing.id, metadata });
     // A problem marked after the return was confirmed still reaches the admin (once). Newly marked, it also holds
     // the deposit; a later correction of the same record does not hold again a deposit the admin has released.
@@ -195,6 +221,8 @@ export async function saveHandoverReadings(
     .single();
   // A unique violation means someone else saved this record a moment ago.
   if (error || !created) return { error: error?.code === '23505' ? CHANGED : dbError(error) };
+  const noteFailed = await keepProblemNote();
+  if (noteFailed) return noteFailed;
   await audit({ actor: actor.user, action: `handover.${kind}_recorded`, bookingId, entityType: 'handover', entityId: created.id, metadata });
   refresh(bookingId);
   return {
@@ -274,7 +302,7 @@ export async function confirmHandover(input: { bookingId: string; kind: Handover
     metadata: { mileage_km: record.mileage_km, fuel_eighths: record.fuel_eighths, photos: count, problem: record.problem, by: actor.role },
   });
   if (kind === 'return') {
-    if (record.problem) await queueReturnProblem(bookingId, record.problem_note);
+    if (record.problem) await queueReturnProblem(bookingId, await problemNoteOf(bookingId));
     await afterReturn(bookingId, record.problem);
     // The host's earning is owed once the car is back, problem or not; a failure is caught up by the scheduled task.
     await recordReturnEarning(bookingId);
@@ -305,7 +333,7 @@ export async function refuseHandover(input: { bookingId: string; note: string },
   const db = createServiceClient();
   const { data: updated, error } = await db
     .from('bookings')
-    .update({ handover_refused_at: new Date().toISOString(), handover_refused_note: note, updated_at: new Date().toISOString() })
+    .update({ handover_refused_at: new Date().toISOString(), updated_at: new Date().toISOString() })
     .eq('id', booking.id)
     .eq('status', 'confirmed')
     .eq('rental_status', 'not_started')
@@ -317,6 +345,10 @@ export async function refuseHandover(input: { bookingId: string; note: string },
     const { data: current } = await db.from('bookings').select('handover_refused_at').eq('id', booking.id).maybeSingle();
     return current?.handover_refused_at ? already : notBeforePickup;
   }
+  // The reason is kept where the renter cannot read it. The refusal stands even if the note is not stored: the admin's
+  // email below carries it too.
+  const { error: noteError } = await writeHandoverNote({ bookingId: booking.id, kind: 'refused', note, by: actor.user.id });
+  if (noteError) console.error('[handover] refusal note not stored', booking.id, noteError.code);
   await audit({ actor: actor.user, action: 'handover.refused', bookingId: booking.id, entityType: 'booking', entityId: booking.id, metadata: { by: actor.role } });
   await enqueueEmail({
     dedupeKey: `handover_refused:${booking.id}`,

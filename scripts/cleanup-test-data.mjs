@@ -13,7 +13,7 @@
 //
 // For test accounts (*@example.test) it removes, in this order: the photos and papers
 // of their cars and their own host papers (files and rows), their bookings and every
-// other booking made with a test email, the admin blocks on their cars, their cars,
+// other booking made with a test email (with their handover notes), the admin blocks on their cars, their cars,
 // their host records, the identity documents stored under their account, the car
 // types made by the end-to-end tests (slug starting "e2e-"), their drivers (with the
 // drivers' document rows and review decisions), and the accounts. Bookings go before
@@ -76,6 +76,7 @@ const removed = {
   'host document files': 0,
   'host document rows': 0,
   'booking files': 0,
+  'handover notes': 0,
   bookings: 0,
   'refunds (with their bookings)': 0,
   'host earnings entries': 0,
@@ -224,12 +225,14 @@ removed['host document files'] += await removeFiles(BUCKET.hostDocuments, hostDo
 for (const hostId of testHostIds) removed['host document files'] += await emptyFolder(BUCKET.hostDocuments, hostId, 'remove host document files');
 removed['host document rows'] = await deleteIn('host_documents', 'id', hostDocuments.map((d) => d.id), 'delete host document rows');
 
-// 3. Bookings: their files, then the rows (payments, refunds, host earnings, occupancy, handovers, agreements... cascade).
+// 3. Bookings: their files, their handover notes (which keep their booking), then the rows (payments, refunds, host
+//    earnings, occupancy, handovers, agreements... cascade).
 for (const booking of bookings) {
   for (const bucket of [BUCKET.renterDocuments, BUCKET.agreements, BUCKET.handoverPhotos]) {
     removed['booking files'] += await emptyFolder(bucket, booking.id, `remove the files of booking ${booking.reference}`);
   }
 }
+removed['handover notes'] = await deleteIn('handover_notes', 'booking_id', bookingIds, 'delete the handover notes');
 removed.bookings = await deleteIn('bookings', 'id', bookingIds, 'delete bookings');
 removed['refunds (with their bookings)'] = refundRows.length;
 if (all) {

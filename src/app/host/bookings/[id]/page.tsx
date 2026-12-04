@@ -10,6 +10,7 @@ import { bookingStatusKey } from '@/lib/booking-state';
 import { previewCancellation } from '@/lib/cancellation';
 import { canMarkNoShow, noShowFrom } from '@/lib/deadlines';
 import { DATE_CHANGE_MESSAGE, DATE_CHANGE_REASON_MAX, DATE_CHANGE_REASON_MIN, dateChangeRefusal } from '@/lib/date-change-rules';
+import { readHandoverNotes } from '@/lib/handover-notes';
 import { PICKUP_BLOCKER_MESSAGE, expiredPapers } from '@/lib/handover-rules';
 import { requireHost } from '@/lib/host/auth';
 import { getHostBooking, getPendingDateChange } from '@/lib/host/data';
@@ -46,11 +47,13 @@ export default async function HostBookingPage({ params, searchParams }: PageProp
   if (!found) notFound();
   const { booking, drivers } = found;
   const supabase = await createUserClient();
-  const [{ data: vehicleRow }, { data: handoverRows }, { data: photoRows }, models] = await Promise.all([
+  const [{ data: vehicleRow }, { data: handoverRows }, { data: photoRows }, models, handoverNotes] = await Promise.all([
     supabase.from('vehicles').select('*').eq('id', booking.vehicle_id).maybeSingle(),
     supabase.from('handovers').select('*').eq('booking_id', id),
     supabase.from('handover_photos').select('id, handover_id').eq('booking_id', id).order('created_at'),
     getCarModels(),
+    // Read as the host: row level security gives the host the notes on their own bookings, and the renter none.
+    readHandoverNotes(id, supabase).catch(() => ({ refused: null, problem: null })),
   ]);
   const vehicle = vehicleRow as Vehicle | null;
   const handovers = (handoverRows ?? []) as Handover[];
@@ -190,7 +193,8 @@ export default async function HostBookingPage({ params, searchParams }: PageProp
           canStartPickup={booking.ready_for_pickup && papers.length === 0}
           handovers={handovers}
           photos={photoRows ?? []}
-          refusal={booking.handover_refused_at ? { at: booking.handover_refused_at, note: booking.handover_refused_note } : null}
+          refusal={booking.handover_refused_at ? { at: booking.handover_refused_at, note: handoverNotes.refused } : null}
+          problemNote={handoverNotes.problem}
           actions={{ save: saveHostHandoverAction, confirm: confirmHostHandoverAction, refuse: refuseHostHandoverAction }}
           L={L}
           locale={locale}

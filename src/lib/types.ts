@@ -191,6 +191,7 @@ export type HostBooking = {
   /** Confirmed, paid, every driver approved and licensed until the return, agreement signed. */
   ready_for_pickup: boolean;
   handover_refused_at: string | null;
+  /** No longer written (always null): the reason is in handover_notes. Kept because a view's columns stay. */
   handover_refused_note: string | null;
   /** The platform's commission on the rental, as quoted. */
   commission_sen: number;
@@ -304,6 +305,7 @@ export type Booking = {
   cancellation_reason: string | null;
   /** Set when the host (or an admin) recorded that the car could not be handed over. */
   handover_refused_at: string | null;
+  /** No longer written (always null): the renter reads this row, so the reason is in handover_notes. */
   handover_refused_note: string | null;
   created_at: string;
   updated_at: string;
@@ -444,6 +446,7 @@ export type Handover = {
   completed_at: string | null;
   /** A return the host or admin marked as having a problem (damage, fuel, late...). */
   problem: boolean;
+  /** No longer written (always ''): the renter reads this row, so the note is in handover_notes. */
   problem_note: string;
 };
 

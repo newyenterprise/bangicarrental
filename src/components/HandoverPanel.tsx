@@ -24,6 +24,7 @@ export function HandoverPanel({
   handovers,
   photos,
   refusal,
+  problemNote,
   actions,
   recordedBy,
   L,
@@ -37,6 +38,8 @@ export function HandoverPanel({
   handovers: Handover[];
   photos: { id: string; handover_id: string }[];
   refusal: { at: string; note: string | null } | null;
+  /** The latest problem note of the return (from handover_notes, which only admins and the car's host read). */
+  problemNote: string | null;
   /** refuse is left out where "cannot hand over" is not offered. */
   actions: { save: Action; confirm: Action; refuse?: Action };
   /** Who recorded a handover, when the page may show it. */
@@ -53,7 +56,7 @@ export function HandoverPanel({
     ...(kind === 'return'
       ? ([
           { name: 'problem', label: L('Ada masalah (kerosakan, bahan api, lewat…)', 'There is a problem (damage, fuel, late…)'), type: 'checkbox', defaultValue: record?.problem ? 'on' : undefined },
-          { name: 'problem_note', label: L('Terangkan masalah', 'Describe the problem'), type: 'textarea', defaultValue: record?.problem_note },
+          { name: 'problem_note', label: L('Terangkan masalah', 'Describe the problem'), type: 'textarea', defaultValue: record?.problem ? (problemNote ?? undefined) : undefined },
         ] satisfies Field[])
       : []),
   ];
@@ -95,7 +98,7 @@ export function HandoverPanel({
                   <Row label={L('Bahan api', 'Fuel')}>{fuel(record.fuel_eighths)}</Row>
                   <Row label={L('Nota', 'Notes')}>{record.notes || '-'}</Row>
                   {kind === 'return' && (
-                    <Row label={L('Masalah', 'Problem')}>{record.problem ? <span className="whitespace-pre-line">{L('Ya', 'Yes')}: {record.problem_note}</span> : L('Tiada', 'None')}</Row>
+                    <Row label={L('Masalah', 'Problem')}>{record.problem ? <span className="whitespace-pre-line">{L('Ya', 'Yes')}: {problemNote ?? ''}</span> : L('Tiada', 'None')}</Row>
                   )}
                   <Row label={L('Direkod', 'Recorded')}>
                     {recordedBy ? `${recordedBy(record.recorded_by)} · ` : ''}
