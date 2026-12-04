@@ -368,20 +368,84 @@ describe('request-first booking', () => {
     await expect(request(listedCar, at(30), at(31))).rejects.toThrow(/INSTANT_ONLY/);
   });
 
-  it('ends the answer deadline the lead time before pickup, and refuses a request with no time left to answer', async () => {
+  it('ends the answer deadline two hours before the lead time before pickup, and refuses a request with less than an hour left to answer', async () => {
     const near = (
       await one<{ r: RequestResult }>(
-        `select public.create_vehicle_request($1, now() + interval '14 hours', now() + interval '38 hours', 'Aina Test', 'near@example.test', '0123456789', 'ms', null) as r`,
+        `select public.create_vehicle_request($1, now() + interval '20 hours', now() + interval '21 hours', 'Aina Test', 'near@example.test', '0123456789', 'ms', null) as r`,
         [requestCar],
       )
     ).r;
-    expect((await one<{ capped: boolean }>("select host_respond_by = starts_at - interval '12 hours' as capped from bookings where id = $1", [near.booking_id])).capped).toBe(true);
+    expect((await one<{ capped: boolean }>("select host_respond_by = starts_at - interval '14 hours' as capped from bookings where id = $1", [near.booking_id])).capped).toBe(true);
     await expect(
       db.query(
         `select public.create_vehicle_request($1, now() + interval '12 hours', now() + interval '36 hours', 'Aina Test', 'edge@example.test', '0123456789', 'ms', null)`,
         [requestCar],
       ),
     ).rejects.toThrow(/TOO_LATE_TO_REQUEST/);
+  });
+
+  it('takes a request only with at least an hour left to answer', async () => {
+    // Lead time 12 hours: the answer is due 14 hours before pickup, so pickup 15 hours away leaves exactly an hour.
+    await expect(
+      db.query(
+        `select public.create_vehicle_request($1, now() + interval '14 hours 59 minutes', now() + interval '16 hours', 'Aina Test', 'short@example.test', '0123456789', 'ms', null)`,
+        [requestCar],
+      ),
+    ).rejects.toThrow(/TOO_LATE_TO_REQUEST/);
+    expect((await one('select count(*)::int as n from bookings where customer_email = $1', ['short@example.test'])).n).toBe(0);
+    const taken = (
+      await one<{ r: RequestResult }>(
+        `select public.create_vehicle_request($1, now() + interval '15 hours 1 minute', now() + interval '16 hours', 'Aina Test', 'enough@example.test', '0123456789', 'ms', null) as r`,
+        [requestCar],
+      )
+    ).r;
+    expect(
+      await one(
+        `select host_respond_by = starts_at - interval '14 hours' as capped, host_respond_by - created_at = interval '1 hour 1 minute' as left
+         from bookings where id = $1`,
+        [taken.booking_id],
+      ),
+    ).toEqual({ capped: true, left: true });
+  });
+
+  it('gives a renter accepted at the last moment of a capped request two hours to pay', async () => {
+    const c = (
+      await one<{ r: RequestResult }>(
+        `select public.create_vehicle_request($1, now() + interval '26 hours', now() + interval '27 hours', 'Aina Test', 'last-moment@example.test', '0123456789', 'ms', null) as r`,
+        [requestCar],
+      )
+    ).r;
+    // Time moves on until the answer is due in a minute; pickup is still the lead time and two hours after that.
+    await db.query(
+      `update bookings set starts_at = now() + interval '14 hours 1 minute', ends_at = now() + interval '15 hours',
+              host_respond_by = now() + interval '1 minute' where id = $1`,
+      [c.booking_id],
+    );
+    expect(await answer(c.booking_id, true, hostUser)).toBe('accepted');
+    expect(
+      await one(
+        `select pay_by = starts_at - interval '12 hours' as capped, pay_by - updated_at >= interval '2 hours' as two_hours
+         from bookings where id = $1`,
+        [c.booking_id],
+      ),
+    ).toEqual({ capped: true, two_hours: true });
+  });
+
+  it('refuses an accept that would leave no time to pay, when the lead time grew since the request', async () => {
+    const g = (
+      await one<{ r: RequestResult }>(
+        `select public.create_vehicle_request($1, now() + interval '34 hours', now() + interval '35 hours', 'Aina Test', 'grown@example.test', '0123456789', 'ms', null) as r`,
+        [requestCar],
+      )
+    ).r;
+    await db.query('update app_settings set lead_time_hours = 35');
+    try {
+      expect(await answer(g.booking_id, true, hostUser)).toBe('too_late');
+    } finally {
+      await db.query('update app_settings set lead_time_hours = 12');
+    }
+    expect(await one('select approval_status, pay_by from bookings where id = $1', [g.booking_id])).toEqual({ approval_status: 'pending', pay_by: null });
+    expect(await held(g.booking_id)).toBe(true);
   });
 
   it('counts requests with holds towards the two an email may have waiting', async () => {
@@ -498,17 +562,48 @@ describe('request-first booking', () => {
     await pastDeadline(lapsed);
     expect(await lapse()).toBe(1);
 
-    for (const [id, status] of [[pending, 'pending_payment'], [declined, 'expired'], [lapsed, 'expired']] as const) {
+    for (const id of [pending, declined, lapsed]) {
       expect(await pay(id), id).toBe('needs_attention');
       expect(await one('select status, payment_status, attention_reason from bookings where id = $1', [id])).toEqual({
-        status, payment_status: 'needs_attention', attention_reason: 'request_not_accepted',
+        status: 'expired', payment_status: 'needs_attention', attention_reason: 'request_not_accepted',
       });
       expect((await emails(id)).map((e) => e.template)).toContain('admin_payment_attention');
     }
-    // The pending request keeps only its hold; the others did not take the car back.
-    expect(await one("select kind from occupancy where booking_id = $1", [pending])).toEqual({ kind: 'hold' });
+    // The pending request's hold is released (nothing else would free it); the others did not take the car back.
+    expect(await held(pending)).toBe(false);
     expect(await held(declined)).toBe(false);
     expect(await held(lapsed)).toBe(false);
+    expect(await one("select payment_status from bookings where id = $1", [pending])).toEqual({ payment_status: 'needs_attention' });
+    expect(await one("select status from payments where booking_id = $1", [pending])).toEqual({ status: 'succeeded' });
+    expect((await request(requestCar, at(120), at(121), 'after-flagged@example.test')).booking_id).toBeTruthy();
+  });
+
+  it('keeps an accepted request\'s hold when the host accepts between the expiry\'s listing and its release', async () => {
+    const raced = (await request(requestCar, at(140), at(141), 'raced@example.test')).booking_id;
+    // The expiry lists the hold as past its time (its clock is a little ahead of the database's)...
+    await db.query("update occupancy set expires_at = now() - interval '1 second' where booking_id = $1", [raced]);
+    const listed = await db.query("select booking_id from occupancy where kind = 'hold' and expires_at < now() and booking_id = $1", [raced]);
+    expect(listed.rows).toHaveLength(1);
+    // ...the host accepts, which extends the hold to the payment window...
+    expect(await answer(raced, true, hostUser)).toBe('accepted');
+    // ...and the release that follows leaves it alone.
+    expect((await one<{ r: boolean }>("select public.release_hold_if_due($1, 'expired') as r", [raced])).r).toBe(false);
+    expect(await state(raced)).toEqual({ status: 'pending_payment', approval_status: 'accepted', payment_status: 'unpaid' });
+    expect(await one("select kind, expires_at > now() as open from occupancy where booking_id = $1", [raced])).toEqual({ kind: 'hold', open: true });
+  });
+
+  it('releases a hold that is still due, and nothing for a booking with no hold or no booking', async () => {
+    const due = (await request(requestCar, at(142), at(143), 'still-due@example.test')).booking_id;
+    await pastDeadline(due);
+    expect((await one<{ r: boolean }>("select public.release_hold_if_due($1, 'expired') as r", [due])).r).toBe(true);
+    expect(await state(due)).toEqual({ status: 'expired', approval_status: 'pending', payment_status: 'unpaid' });
+    expect(await held(due)).toBe(false);
+    expect((await one<{ r: boolean }>("select public.release_hold_if_due($1, 'expired') as r", [due])).r).toBe(false);
+    expect((await one<{ r: boolean }>("select public.release_hold_if_due(gen_random_uuid(), 'expired') as r")).r).toBe(false);
+    // A hold not yet due is kept.
+    const open = (await request(requestCar, at(144), at(145), 'not-due@example.test')).booking_id;
+    expect((await one<{ r: boolean }>("select public.release_hold_if_due($1, 'expired') as r", [open])).r).toBe(false);
+    expect(await held(open)).toBe(true);
   });
 
   it('confirms a payment for an accepted request inside its window', async () => {
@@ -533,6 +628,7 @@ describe('request-first booking', () => {
       'public.place_vehicle_booking(uuid, timestamptz, timestamptz, text, text, text, text, uuid, text, text)',
       'public.respond_to_request(uuid, boolean, uuid)',
       'public.lapse_requests()',
+      'public.release_hold_if_due(uuid, text)',
     ]) {
       const p = await one(
         `select has_function_privilege('anon', $1, 'execute') as anon, has_function_privilege('authenticated', $1, 'execute') as authed,

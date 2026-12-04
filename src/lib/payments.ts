@@ -281,9 +281,12 @@ export async function reconcileExpiredHolds(): Promise<{ checked: number; releas
         .maybeSingle();
 
       if (!payment?.checkout_session_id) {
-        // Checkout was never created (for example the visitor left first).
-        await db.rpc('release_booking_hold', { p_booking_id: hold.booking_id, p_payment_status: 'expired' });
-        result.released += 1;
+        // Checkout was never created (for example the visitor left first, or a request was never answered).
+        // Released only if the hold is still due under the booking's lock: a host who accepted the request
+        // since it was listed above has extended the hold, and that stands.
+        const { data: released, error } = await db.rpc('release_hold_if_due', { p_booking_id: hold.booking_id, p_payment_status: 'expired' });
+        if (error) throw new Error('release_hold_if_due failed');
+        if (released === true) result.released += 1;
         continue;
       }
 
