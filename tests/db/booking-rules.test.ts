@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
 import type { Quote } from '@/lib/types';
-import { createHost, createTestDb, createUser } from './harness';
+import { asUser, createHost, createTestDb, createUser } from './harness';
 
 let db: PGlite;
 let car: string;
@@ -17,6 +17,16 @@ async function hold(vehicle: string, start: string, end: string, email = 'aina@e
   return (
     await one<{ r: HoldResult }>('select public.create_vehicle_hold($1,$2,$3,$4,$5,$6,$7,$8) as r', [
       vehicle, start, end, 'Aina Test', email, '0123456789', 'ms', null,
+    ])
+  ).r;
+}
+
+type RequestResult = HoldResult & { host_respond_by: string; hold_expires_at: string };
+
+async function request(vehicle: string, start: string, end: string, email = 'request@example.test', renter: string | null = null) {
+  return (
+    await one<{ r: RequestResult }>('select public.create_vehicle_request($1,$2,$3,$4,$5,$6,$7,$8) as r', [
+      vehicle, start, end, 'Aina Test', email, '0123456789', 'ms', renter,
     ])
   ).r;
 }
@@ -227,6 +237,303 @@ describe('cancelling with an outcome', () => {
 
   it('keeps both functions to the server', async () => {
     for (const fn of ['public.mark_booking_cancelled(uuid, text, jsonb, text, uuid)', 'public.record_cancellation_earning(uuid, int)']) {
+      const p = await one(
+        `select has_function_privilege('anon', $1, 'execute') as anon, has_function_privilege('authenticated', $1, 'execute') as authed,
+                has_function_privilege('service_role', $1, 'execute') as service`,
+        [fn],
+      );
+      expect(p, fn).toEqual({ anon: false, authed: false, service: true });
+    }
+  });
+});
+
+describe('request-first booking', () => {
+  let listedCar: string;
+  let requestCar: string;
+  let businessCar: string;
+  let hostUser: string;
+  let renterA: string;
+  let renterB: string;
+  let admin: string;
+  let r: RequestResult;
+
+  const answer = async (bookingId: string, accept: boolean, actor: string | null) =>
+    (await one<{ r: string }>('select public.respond_to_request($1, $2, $3) as r', [bookingId, accept, actor])).r;
+  const lapse = async () => (await one<{ n: number }>('select public.lapse_requests() as n')).n;
+  const state = (bookingId: string) =>
+    one<{ status: string; approval_status: string; payment_status: string }>(
+      'select status, approval_status, payment_status from bookings where id = $1',
+      [bookingId],
+    );
+  const held = async (bookingId: string) => (await db.query('select 1 from occupancy where booking_id = $1', [bookingId])).rows.length > 0;
+  const emails = async (bookingId: string) =>
+    (
+      await db.query<{ dedupe_key: string; to_email: string; template: string }>(
+        'select dedupe_key, to_email, template from email_outbox where booking_id = $1 order by dedupe_key',
+        [bookingId],
+      )
+    ).rows;
+  const audits = async (bookingId: string, action: string) =>
+    (await db.query('select actor_id, actor_role, metadata from audit_log where booking_id = $1 and action = $2', [bookingId, action])).rows;
+  /** Moves a request's answer deadline, and the hold that ends with it, into the past. */
+  const pastDeadline = async (bookingId: string) => {
+    await db.query("update bookings set host_respond_by = now() - interval '1 minute', hold_expires_at = now() - interval '1 minute' where id = $1", [bookingId]);
+    await db.query("update occupancy set expires_at = now() - interval '1 minute' where booking_id = $1", [bookingId]);
+  };
+  /** What reconcileExpiredHolds does with an expired hold that never had a checkout. */
+  const releaseExpired = async (bookingId: string) =>
+    (await one<{ r: boolean }>("select public.release_booking_hold($1, 'expired') as r", [bookingId])).r;
+  const pay = async (bookingId: string) => {
+    const bill = `bill_${bookingId}`;
+    const { total_sen } = await one<{ total_sen: number }>('select total_sen from bookings where id = $1', [bookingId]);
+    await db.query("insert into payments (booking_id, provider, checkout_session_id, amount_sen, status) values ($1, 'billplz', $2, $3, 'open')", [bookingId, bill, total_sen]);
+    return (await one<{ r: string }>('select public.record_payment_success($1,$2,$3,$4) as r', [bookingId, bill, bill, total_sen])).r;
+  };
+
+  beforeAll(async () => {
+    listedCar = car;
+    const model = (await one<{ id: string }>("select id from vehicle_models where slug = 'nissan-serena'")).id;
+    hostUser = await createUser(db, 'request-host@example.test');
+    const host = await createHost(db, hostUser);
+    requestCar = (
+      await one<{ id: string }>(
+        `insert into vehicles (model_id, host_id, label, registration_no, listing_status, daily_rate_sen, deposit_sen, booking_mode)
+         values ($1, $2, 'R-REQUEST', 'REG R-REQUEST', 'listed', 10000, 15000, 'request') returning id`,
+        [model, host],
+      )
+    ).id;
+    businessCar = (await one<{ id: string }>('select v.id from vehicles v join hosts h on h.id = v.host_id where h.is_business and v.model_id = $1', [model])).id;
+    renterA = await createUser(db, 'a@example.test');
+    renterB = await createUser(db, 'b@example.test');
+    admin = await createUser(db, 'request-admin@example.test', true);
+  });
+
+  it('starts with 12 hours to answer and 12 to pay, each from 1 to 72, and every car instant', async () => {
+    expect(await one('select host_response_hours, payment_window_hours from app_settings')).toEqual({ host_response_hours: 12, payment_window_hours: 12 });
+    for (const sql of [
+      'update app_settings set host_response_hours = 0',
+      'update app_settings set host_response_hours = 73',
+      'update app_settings set payment_window_hours = 0',
+      'update app_settings set payment_window_hours = 73',
+    ]) {
+      await expect(db.query(sql)).rejects.toThrow(/check constraint/);
+    }
+    expect((await one<{ m: string }>('select booking_mode as m from vehicles where id = $1', [listedCar])).m).toBe('instant');
+    await expect(db.query("update vehicles set booking_mode = 'auction' where id = $1", [listedCar])).rejects.toThrow(/check constraint/);
+  });
+
+  it('quotes the car\'s booking mode, and an instant hold needs no approval', async () => {
+    const quote = async (v: string) => (await one<{ q: Quote }>('select public.quote_vehicle($1,$2,$3) as q', [v, at(20), at(22)])).q;
+    expect((await quote(listedCar)).booking_mode).toBe('instant');
+    expect((await quote(requestCar)).booking_mode).toBe('request');
+    const instant = await hold(listedCar, at(64), at(65), 'instant@example.test');
+    expect(await one('select approval_status, host_respond_by, pay_by from bookings where id = $1', [instant.booking_id])).toEqual({
+      approval_status: 'not_required', host_respond_by: null, pay_by: null,
+    });
+  });
+
+  it('holds the dates for a request without any payment', async () => {
+    r = await request(requestCar, at(20), at(22), 'a@example.test', renterA);
+    const b = await one('select status, approval_status, payment_status from bookings where id = $1', [r.booking_id]);
+    expect(b).toEqual({ status: 'pending_payment', approval_status: 'pending', payment_status: 'unpaid' });
+    await expect(request(requestCar, at(21), at(23), 'b@example.test', renterB)).rejects.toThrow(/UNAVAILABLE/);
+  });
+
+  it('stores a request as a hold is stored, holds the car until the answer is due, and tells the host', async () => {
+    const b = await one(
+      `select b.host_id, b.renter_id, b.cancellation_policy, b.total_sen, b.service_fee_sen, b.commission_sen, b.host_earnings_sen,
+              b.deposit_status, b.quote ->> 'cancellation_terms' as terms, b.pay_by,
+              b.host_respond_by = b.created_at + interval '12 hours' as twelve_hours,
+              b.hold_expires_at = b.host_respond_by as hold_ends, o.kind, o.expires_at = b.host_respond_by as occupancy_ends
+       from bookings b join occupancy o on o.booking_id = b.id where b.id = $1`,
+      [r.booking_id],
+    );
+    expect(b).toEqual({
+      host_id: r.quote.host_id, renter_id: renterA, cancellation_policy: r.quote.cancellation_policy, total_sen: r.quote.total_sen,
+      service_fee_sen: r.quote.service_fee_sen, commission_sen: r.quote.commission_sen, host_earnings_sen: r.quote.host_earnings_sen,
+      deposit_status: 'due', terms: '', pay_by: null, twelve_hours: true, hold_ends: true, kind: 'hold', occupancy_ends: true,
+    });
+    expect(r.hold_expires_at).toBe(r.host_respond_by);
+    expect(await emails(r.booking_id)).toEqual([
+      { dedupe_key: `host_request_received:${r.booking_id}`, to_email: 'host', template: 'host_request_received' },
+    ]);
+    expect(await audits(r.booking_id, 'request.created')).toMatchObject([{ actor_id: renterA, actor_role: 'renter' }]);
+    // The host sees the request and when it must be answered.
+    const seen = await asUser(db, hostUser, () => db.query('select approval_status, host_respond_by is not null as due, pay_by from host_bookings where id = $1', [r.booking_id]));
+    expect(seen.rows).toEqual([{ approval_status: 'pending', due: true, pay_by: null }]);
+  });
+
+  it('refuses an instant hold on a request car and a request on an instant car', async () => {
+    await expect(hold(requestCar, at(30), at(31))).rejects.toThrow(/REQUEST_ONLY/);
+    await expect(request(listedCar, at(30), at(31))).rejects.toThrow(/INSTANT_ONLY/);
+  });
+
+  it('ends the answer deadline the lead time before pickup, and refuses a request with no time left to answer', async () => {
+    const near = (
+      await one<{ r: RequestResult }>(
+        `select public.create_vehicle_request($1, now() + interval '14 hours', now() + interval '38 hours', 'Aina Test', 'near@example.test', '0123456789', 'ms', null) as r`,
+        [requestCar],
+      )
+    ).r;
+    expect((await one<{ capped: boolean }>("select host_respond_by = starts_at - interval '12 hours' as capped from bookings where id = $1", [near.booking_id])).capped).toBe(true);
+    await expect(
+      db.query(
+        `select public.create_vehicle_request($1, now() + interval '12 hours', now() + interval '36 hours', 'Aina Test', 'edge@example.test', '0123456789', 'ms', null)`,
+        [requestCar],
+      ),
+    ).rejects.toThrow(/TOO_LATE_TO_REQUEST/);
+  });
+
+  it('counts requests with holds towards the two an email may have waiting', async () => {
+    await hold(listedCar, at(60), at(61), 'busy@example.test');
+    await request(requestCar, at(60), at(61), 'busy@example.test');
+    await expect(request(requestCar, at(62), at(63), 'busy@example.test')).rejects.toThrow(/TOO_MANY_HOLDS/);
+  });
+
+  it('gives the renter a payment window when the host accepts, once', async () => {
+    expect((await one('select public.respond_to_request($1, true, $2) as r', [r.booking_id, hostUser])).r).toBe('accepted');
+    expect((await one('select public.respond_to_request($1, true, $2) as r', [r.booking_id, hostUser])).r).toBe('too_late');
+    const b = await one('select approval_status, pay_by > now() as open, hold_expires_at = pay_by as same from bookings where id = $1', [r.booking_id]);
+    expect(b).toEqual({ approval_status: 'accepted', open: true, same: true });
+    expect(
+      await one(
+        `select b.pay_by = least(b.updated_at + interval '12 hours', b.starts_at - interval '12 hours') as window, o.expires_at = b.pay_by as held_to
+         from bookings b join occupancy o on o.booking_id = b.id where b.id = $1`,
+        [r.booking_id],
+      ),
+    ).toEqual({ window: true, held_to: true });
+    expect(await answer(r.booking_id, false, hostUser)).toBe('too_late');
+    expect((await state(r.booking_id)).approval_status).toBe('accepted');
+    expect((await emails(r.booking_id)).map((e) => [e.dedupe_key, e.to_email])).toContainEqual([`request_accepted:${r.booking_id}`, 'a@example.test']);
+    expect(await audits(r.booking_id, 'request.accepted')).toMatchObject([{ actor_id: hostUser, actor_role: 'host' }]);
+  });
+
+  it('lets only the car\'s host or an admin answer', async () => {
+    const q = await request(requestCar, at(70), at(71), 'answer@example.test');
+    const stranger = await createUser(db, 'request-stranger@example.test');
+    const otherHost = (await one<{ u: string }>('select h.user_id as u from hosts h join vehicles v on v.host_id = h.id where v.id = $1', [listedCar])).u;
+    for (const actor of [stranger, otherHost, renterA, null]) {
+      await expect(answer(q.booking_id, true, actor)).rejects.toThrow(/NOT_ALLOWED/);
+    }
+    expect((await state(q.booking_id)).approval_status).toBe('pending');
+    expect(await answer(q.booking_id, false, admin)).toBe('declined');
+    expect(await audits(q.booking_id, 'request.declined')).toMatchObject([{ actor_id: admin, actor_role: 'admin' }]);
+  });
+
+  it('frees a declined request\'s dates at once for another renter', async () => {
+    const d = await request(requestCar, at(80), at(82), 'declined@example.test');
+    expect(await answer(d.booking_id, false, hostUser)).toBe('declined');
+    expect(await state(d.booking_id)).toEqual({ status: 'expired', approval_status: 'declined', payment_status: 'unpaid' });
+    expect(await held(d.booking_id)).toBe(false);
+    expect((await emails(d.booking_id)).map((e) => [e.dedupe_key, e.to_email])).toContainEqual([`request_declined:${d.booking_id}`, 'declined@example.test']);
+    // Straight after the decline, with no scheduled task in between.
+    expect((await request(requestCar, at(80), at(82), 'after-decline@example.test')).booking_id).toBeTruthy();
+    expect(await answer(d.booking_id, true, hostUser)).toBe('too_late');
+  });
+
+  it('leaves a declined request that has a checkout to the hold expiry, which closes the checkout first', async () => {
+    const d = await request(requestCar, at(84), at(85), 'declined-checkout@example.test');
+    await db.query("insert into payments (booking_id, provider, checkout_session_id, amount_sen, status) values ($1, 'billplz', $2, 100, 'open')", [d.booking_id, `bill_${d.booking_id}`]);
+    expect(await answer(d.booking_id, false, hostUser)).toBe('declined');
+    expect(await state(d.booking_id)).toEqual({ status: 'pending_payment', approval_status: 'declined', payment_status: 'unpaid' });
+    // The hold is due now, so reconcileExpiredHolds takes it on its next run.
+    expect((await one<{ due: boolean }>("select expires_at <= now() as due from occupancy where booking_id = $1 and kind = 'hold'", [d.booking_id])).due).toBe(true);
+    expect(await releaseExpired(d.booking_id)).toBe(true);
+    expect(await state(d.booking_id)).toEqual({ status: 'expired', approval_status: 'declined', payment_status: 'unpaid' });
+  });
+
+  it('lapses an unanswered request and refuses a late answer', async () => {
+    const late = await request(requestCar, at(90), at(91), 'late@example.test');
+    await db.query("update bookings set host_respond_by = now() - interval '1 minute' where id = $1", [late.booking_id]);
+    expect((await one('select public.lapse_requests() as n')).n).toBe(1);
+    expect((await one('select public.respond_to_request($1, true, $2) as r', [late.booking_id, hostUser])).r).toBe('too_late');
+    expect(await state(late.booking_id)).toEqual({ status: 'expired', approval_status: 'lapsed', payment_status: 'unpaid' });
+    expect(await held(late.booking_id)).toBe(false);
+    expect((await emails(late.booking_id)).map((e) => [e.dedupe_key, e.to_email])).toEqual([
+      [`host_request_lapsed:${late.booking_id}`, 'host'],
+      [`host_request_received:${late.booking_id}`, 'host'],
+      [`request_lapsed:${late.booking_id}`, 'late@example.test'],
+    ]);
+    expect(await audits(late.booking_id, 'request.lapsed')).toMatchObject([{ actor_role: 'system' }]);
+    expect(await lapse()).toBe(0);
+  });
+
+  it('ends an unanswered request as lapsed when the hold expiry runs first', async () => {
+    const x = await request(requestCar, at(100), at(101), 'expiry-first@example.test');
+    await pastDeadline(x.booking_id);
+    expect(await releaseExpired(x.booking_id)).toBe(true);
+    expect(await lapse()).toBe(1);
+    expect(await state(x.booking_id)).toEqual({ status: 'expired', approval_status: 'lapsed', payment_status: 'unpaid' });
+    expect((await emails(x.booking_id)).map((e) => e.template)).toEqual(['host_request_lapsed', 'host_request_received', 'request_lapsed']);
+  });
+
+  it('ends an unanswered request as lapsed when the lapse runs first, and frees the dates', async () => {
+    const y = await request(requestCar, at(102), at(103), 'lapse-first@example.test');
+    await pastDeadline(y.booking_id);
+    expect(await lapse()).toBe(1);
+    expect(await releaseExpired(y.booking_id)).toBe(false);
+    expect(await state(y.booking_id)).toEqual({ status: 'expired', approval_status: 'lapsed', payment_status: 'unpaid' });
+    expect(await held(y.booking_id)).toBe(false);
+    expect((await request(requestCar, at(102), at(103), 'after-lapse@example.test')).booking_id).toBeTruthy();
+  });
+
+  it('releases an accepted request not paid by pay_by like any unpaid hold, and keeps it accepted', async () => {
+    const a = await request(requestCar, at(110), at(111), 'unpaid@example.test');
+    expect(await answer(a.booking_id, true, hostUser)).toBe('accepted');
+    await db.query("update bookings set pay_by = now() - interval '1 minute', hold_expires_at = now() - interval '1 minute' where id = $1", [a.booking_id]);
+    await db.query("update occupancy set expires_at = now() - interval '1 minute' where booking_id = $1", [a.booking_id]);
+    // reconcileExpiredHolds picks up every hold past its time.
+    expect((await db.query("select 1 from occupancy where booking_id = $1 and kind = 'hold' and expires_at < now()", [a.booking_id])).rows).toHaveLength(1);
+    expect(await lapse()).toBe(0);
+    expect(await releaseExpired(a.booking_id)).toBe(true);
+    expect(await state(a.booking_id)).toEqual({ status: 'expired', approval_status: 'accepted', payment_status: 'unpaid' });
+    expect((await request(requestCar, at(110), at(111), 'after-unpaid@example.test')).booking_id).toBeTruthy();
+  });
+
+  it('never confirms a payment for a request the host has not accepted', async () => {
+    const pending = (await request(requestCar, at(120), at(121), 'pay-pending@example.test')).booking_id;
+    const declined = (await request(requestCar, at(122), at(123), 'pay-declined@example.test')).booking_id;
+    expect(await answer(declined, false, hostUser)).toBe('declined');
+    const lapsed = (await request(requestCar, at(124), at(125), 'pay-lapsed@example.test')).booking_id;
+    await pastDeadline(lapsed);
+    expect(await lapse()).toBe(1);
+
+    for (const [id, status] of [[pending, 'pending_payment'], [declined, 'expired'], [lapsed, 'expired']] as const) {
+      expect(await pay(id), id).toBe('needs_attention');
+      expect(await one('select status, payment_status, attention_reason from bookings where id = $1', [id])).toEqual({
+        status, payment_status: 'needs_attention', attention_reason: 'request_not_accepted',
+      });
+      expect((await emails(id)).map((e) => e.template)).toContain('admin_payment_attention');
+    }
+    // The pending request keeps only its hold; the others did not take the car back.
+    expect(await one("select kind from occupancy where booking_id = $1", [pending])).toEqual({ kind: 'hold' });
+    expect(await held(declined)).toBe(false);
+    expect(await held(lapsed)).toBe(false);
+  });
+
+  it('confirms a payment for an accepted request inside its window', async () => {
+    const ok = (await request(requestCar, at(126), at(127), 'pay-accepted@example.test')).booking_id;
+    expect(await answer(ok, true, hostUser)).toBe('accepted');
+    expect(await pay(ok)).toBe('paid');
+    expect(await state(ok)).toEqual({ status: 'confirmed', approval_status: 'accepted', payment_status: 'paid' });
+    expect(await one('select kind, expires_at from occupancy where booking_id = $1', [ok])).toEqual({ kind: 'booking', expires_at: null });
+  });
+
+  it('lets the business\'s own cars take requests too', async () => {
+    await db.query("update vehicles set booking_mode = 'request' where id = $1", [businessCar]);
+    const b = await request(businessCar, at(130), at(131), 'business-request@example.test');
+    expect((await emails(b.booking_id)).map((e) => [e.template, e.to_email])).toEqual([['host_request_received', 'host']]);
+    expect(await answer(b.booking_id, true, admin)).toBe('accepted');
+    await db.query("update vehicles set booking_mode = 'instant' where id = $1", [businessCar]);
+  });
+
+  it('keeps the new functions to the server', async () => {
+    for (const fn of [
+      'public.create_vehicle_request(uuid, timestamptz, timestamptz, text, text, text, text, uuid, text)',
+      'public.place_vehicle_booking(uuid, timestamptz, timestamptz, text, text, text, text, uuid, text, text)',
+      'public.respond_to_request(uuid, boolean, uuid)',
+      'public.lapse_requests()',
+    ]) {
       const p = await one(
         `select has_function_privilege('anon', $1, 'execute') as anon, has_function_privilege('authenticated', $1, 'execute') as authed,
                 has_function_privilege('service_role', $1, 'execute') as service`,

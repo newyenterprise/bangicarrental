@@ -11,6 +11,10 @@ export type DocumentKind = 'identity' | 'licence';
 export type AgreementStatus = 'pending_signature' | 'signed' | 'superseded';
 export type HostStatus = 'applied' | 'approved' | 'rejected' | 'suspended';
 export type ListingStatus = 'draft' | 'pending_review' | 'listed' | 'paused' | 'rejected' | 'suspended';
+/** How a car is booked: held and paid at once, or requested, answered by the host, then paid. */
+export type BookingMode = 'instant' | 'request';
+/** Where a request stands; 'not_required' on an instant booking. */
+export type ApprovalStatus = 'not_required' | 'pending' | 'accepted' | 'declined' | 'lapsed';
 
 export type Settings = {
   id: 1;
@@ -54,6 +58,10 @@ export type Settings = {
   host_cancel_flag_days: number;
   /** Minutes after pickup before a renter who has not come can be marked a no-show. */
   no_show_wait_minutes: number;
+  /** Hours a host has to answer a request (1 to 72), never later than the lead time before pickup. */
+  host_response_hours: number;
+  /** Hours a renter has to pay once a request is accepted (1 to 72), never later than the lead time before pickup. */
+  payment_window_hours: number;
   host_terms_version: number;
   host_terms_ms: string;
   host_terms_en: string;
@@ -95,6 +103,7 @@ export type Vehicle = {
   prep_buffer_minutes: number;
   /** The cancellation rule a booking of this car is made under. Not a reviewed field. */
   cancellation_preset: CancellationPresetName;
+  booking_mode: BookingMode;
   description_ms: string;
   description_en: string;
   area: string;
@@ -187,6 +196,11 @@ export type HostBooking = {
   commission_sen: number;
   /** What the host earns from the booking: the rental less the commission. */
   host_earnings_sen: number;
+  approval_status: ApprovalStatus;
+  /** When an unanswered request lapses. */
+  host_respond_by: string | null;
+  /** When an accepted request's payment window closes. */
+  pay_by: string | null;
 };
 
 /** A row of the host_booking_drivers view (added with account-level drivers): no ID number, only the licence tail. */
@@ -224,6 +238,8 @@ export type Quote = {
   total_sen: number;
   /** The car's cancellation rule with the settings' numbers at the time of the quote. */
   cancellation_policy: CancellationPolicy;
+  /** Whether the car is held and paid at once or requested first. */
+  booking_mode: BookingMode;
 };
 
 export type Booking = {
@@ -278,6 +294,11 @@ export type Booking = {
   refunded_sen: number;
   details_version: number;
   hold_expires_at: string | null;
+  approval_status: ApprovalStatus;
+  /** When an unanswered request lapses. */
+  host_respond_by: string | null;
+  /** When an accepted request's payment window closes. */
+  pay_by: string | null;
   paid_at: string | null;
   cancelled_at: string | null;
   cancellation_reason: string | null;

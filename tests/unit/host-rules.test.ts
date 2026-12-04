@@ -38,6 +38,7 @@ const emptyVehicle: Vehicle = {
   deposit_sen: 0,
   prep_buffer_minutes: 120,
   cancellation_preset: 'moderate',
+  booking_mode: 'instant',
   description_ms: '',
   description_en: '',
   area: '',
