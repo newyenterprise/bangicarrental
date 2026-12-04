@@ -63,11 +63,13 @@ export async function recordPayoutAction(_prev: FormState, form: FormData): Prom
   });
   if (error) {
     // Something was added to or taken off what the host is owed after the page was opened: nothing was recorded.
+    // The page is refreshed with the new amount, so the admin sees it without reloading by hand.
     if (error.message?.includes('AMOUNT_CHANGED')) {
+      refresh();
       return {
         error: [
-          'Jumlah yang perlu dibayar kepada hos ini telah berubah sejak halaman dibuka. Tiada bayaran direkodkan. Muat semula halaman dan semak jumlahnya sebelum membayar.',
-          'The amount owed to this host has changed since the page was opened. No payout was recorded. Reload the page and check the amount before paying.',
+          'Jumlah yang perlu dibayar kepada hos ini telah berubah sejak halaman dibuka. Tiada bayaran direkodkan. Halaman kini menunjukkan jumlah baharu: semak jumlahnya sebelum membayar.',
+          'The amount owed to this host has changed since the page was opened. No payout was recorded. The page now shows the new amount: check it before paying.',
         ],
         values,
       };

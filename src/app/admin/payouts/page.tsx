@@ -8,13 +8,12 @@ import { getLocale, pick } from '@/lib/i18n/server';
 import { formatRM } from '@/lib/money';
 import { createServiceClient } from '@/lib/supabase/server';
 import { formatDateTime } from '@/lib/time';
-import type { Host, HostPayout, LedgerEntry } from '@/lib/types';
+import type { Host, HostPayout } from '@/lib/types';
 import { recordLedgerEntryAction, recordPayoutAction } from './actions';
 
 type Joined<T> = T | T[] | null;
 const one = <T,>(value: Joined<T>): T | null => (Array.isArray(value) ? (value[0] ?? null) : value);
 
-type UnpaidEntry = Pick<LedgerEntry, 'id' | 'host_id' | 'kind' | 'amount_sen' | 'note' | 'created_at'> & { bookings: Joined<{ id: string; reference: string }> };
 type PastPayout = Pick<HostPayout, 'id' | 'amount_sen' | 'reference' | 'note' | 'paid_at'> & { hosts: Joined<Pick<Host, 'id' | 'display_name' | 'legal_name'>> };
 
 /**
@@ -27,23 +26,14 @@ export default async function AdminPayoutsPage() {
   const locale = await getLocale();
   const L = pick(locale);
   const db = createServiceClient();
+  // What is owed, and the entries that make it up, on the database's clock: the amount a payout is checked against.
   const payable = await listPayable();
   const hostName = (h: Pick<Host, 'display_name' | 'legal_name'>) => h.display_name || h.legal_name || '-';
 
-  const [{ data: entryRows }, { data: payoutRows }, { data: hostRows }] = await Promise.all([
-    payable.length
-      ? db
-          .from('host_ledger')
-          .select('id, host_id, kind, amount_sen, note, created_at, bookings(id, reference)')
-          .in('host_id', payable.map((p) => p.host.id))
-          .is('payout_id', null)
-          .lte('payable_at', new Date().toISOString())
-          .order('created_at')
-      : Promise.resolve({ data: [] }),
+  const [{ data: payoutRows }, { data: hostRows }] = await Promise.all([
     db.from('host_payouts').select('id, amount_sen, reference, note, paid_at, hosts(id, display_name, legal_name)').order('paid_at', { ascending: false }).limit(20),
     db.from('hosts').select('id, display_name, legal_name').eq('is_business', false).in('status', ['approved', 'suspended']).order('display_name'),
   ]);
-  const entries = (entryRows ?? []) as unknown as UnpaidEntry[];
   const payouts = (payoutRows ?? []) as unknown as PastPayout[];
   const hosts = (hostRows ?? []) as Pick<Host, 'id' | 'display_name' | 'legal_name'>[];
 
@@ -65,8 +55,7 @@ export default async function AdminPayoutsPage() {
         </Section>
       )}
 
-      {payable.map(({ host, balanceSen, entries: count }) => {
-        const own = entries.filter((e) => e.host_id === host.id);
+      {payable.map(({ host, balanceSen, entries: count, items: own }) => {
         const hasBank = !!host.bank_account_no;
         return (
           <Section key={host.id} id={`host-${host.id}`} title={`${hostName(host)} · ${formatRM(balanceSen)}`} aside={host.status === 'suspended' ? <span className="tag tag-warn">{L('Digantung', 'Suspended')}</span> : undefined}>
@@ -82,15 +71,14 @@ export default async function AdminPayoutsPage() {
               </dl>
               <Disclosure summary={L('Lihat catatan', 'See the entries')}>
                 {own.map((e) => {
-                  const booking = one(e.bookings);
                   return (
                     <div key={e.id} className="row-line text-sm">
                       <span>
                         {L(...(LEDGER_KIND[e.kind] ?? LEDGER_KIND.adjustment))}
-                        {booking && (
+                        {e.booking_id && e.booking_reference && (
                           <>
                             {' · '}
-                            <Link href={`/admin/bookings/${booking.id}`} className="underline">{booking.reference}</Link>
+                            <Link href={`/admin/bookings/${e.booking_id}`} className="underline">{e.booking_reference}</Link>
                           </>
                         )}
                         <span className="block text-muted">{[formatDateTime(e.created_at, locale), e.note].filter(Boolean).join(' · ')}</span>

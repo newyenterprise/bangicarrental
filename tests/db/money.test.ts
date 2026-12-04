@@ -1048,6 +1048,43 @@ describe('the host ledger', () => {
     expect((await one('select public.host_balance($1) as b', [hostC])).b).toBe(0);
   });
 
+  it('lists as payable, on the database clock, exactly what host_balance counts and a payout takes', async () => {
+    const userD = await createUser(db, 'ledger-d@example.test');
+    const hostD = await createHost(db, userD);
+    const carD = (
+      await one<{ id: string }>(
+        `insert into vehicles (model_id, host_id, label, registration_no, listing_status, daily_rate_sen, deposit_sen)
+         values ($1, $2, 'D-LISTED', 'REG D-LISTED', 'listed', 12000, 20000) returning id`,
+        [serena, hostD],
+      )
+    ).id;
+    const booking = await returned(76, carD);
+    await db.query('select public.record_host_earning($1)', [booking]);
+    await db.query(
+      "insert into host_ledger (host_id, kind, amount_sen, payable_at, note, idempotency_key) values ($1, 'adjustment', 500, now() + interval '1 hour', 'later', 'payable-later')",
+      [hostD],
+    );
+    await db.query("insert into host_ledger (host_id, kind, amount_sen, note, idempotency_key) values ($1, 'penalty', -1000, 'Late', 'payable-penalty')", [hostD]);
+    const listed = await db.query<{ kind: string; amount_sen: number; booking_reference: string | null }>(
+      'select kind, amount_sen, booking_reference from public.payable_host_entries() where host_id = $1 order by kind',
+      [hostD],
+    );
+    const reference = (await one<{ reference: string }>('select reference from bookings where id = $1', [booking])).reference;
+    expect(listed.rows).toEqual([
+      { kind: 'earning', amount_sen: 21600, booking_reference: reference },
+      { kind: 'penalty', amount_sen: -1000, booking_reference: null },
+    ]);
+    expect((await one('select public.host_balance($1) as b', [hostD])).b).toBe(20600);
+    await db.query("select public.record_host_payout($1, 'TRX-30', '', $2, 20600)", [hostD, admin]);
+    expect((await db.query('select 1 from public.payable_host_entries() where host_id = $1', [hostD])).rows).toEqual([]);
+    const p = await one(
+      `select has_function_privilege('anon', 'public.payable_host_entries()', 'execute') as anon,
+              has_function_privilege('authenticated', 'public.payable_host_entries()', 'execute') as authed,
+              has_function_privilege('service_role', 'public.payable_host_entries()', 'execute') as service`,
+    );
+    expect(p).toEqual({ anon: false, authed: false, service: true });
+  });
+
   it('leaves no four-argument payout function behind', async () => {
     const { rows } = await db.query<{ args: string }>(
       "select pg_get_function_identity_arguments(p.oid) as args from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = 'record_host_payout'",

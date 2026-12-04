@@ -497,12 +497,9 @@ test.describe('refunds by bank transfer', () => {
     expect(await earnings()).toEqual([{ kind: 'earning', amount_sen: 36000, payout_id: null }]);
     expect((await db.from('email_outbox').select('id').eq('template', 'host_payout_sent').eq('to_email', hostMail)).data).toEqual([]);
 
-    // Reloaded, the page shows RM361 owed, and that is recorded. The entry is payable from the database's clock,
-    // which can run a moment ahead of the app's, so the page may need another reload to count it.
-    await expect(async () => {
-      await admin.goto('/admin/payouts');
-      await expect(row.getByTestId('payable-balance')).toHaveText('RM361', { timeout: 2_000 });
-    }).toPass({ timeout: 30_000 });
+    // The page refreshes by itself after the refusal and shows RM361 owed (read on the database's clock, as the
+    // payout checks it), and that is recorded.
+    await expect(row.getByTestId('payable-balance')).toHaveText('RM361');
     await row.getByLabel('Rujukan pindahan bank').fill(transfer);
     await row.getByRole('button', { name: 'Rekod bayaran' }).click();
     await expect(admin.getByRole('dialog')).toContainText('RM361');

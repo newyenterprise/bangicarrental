@@ -58,24 +58,28 @@ export async function listHostPayouts(): Promise<HostPayoutView[]> {
   return (data ?? []) as HostPayoutView[];
 }
 
+/** An entry the admin's payouts page lists: not paid out yet and payable now, on the database's clock. */
+export type PayableEntry = Pick<LedgerEntry, 'id' | 'host_id' | 'booking_id' | 'kind' | 'amount_sen' | 'note' | 'created_at'> & {
+  booking_reference: string | null;
+};
+
 /**
- * Admin: every community host owed something now, with what they are owed and how many entries make it up, the
- * most owed first. The business host is paid directly and is never listed. The host rows carry the bank details.
+ * Admin: every community host owed something now, with what they are owed, the entries that make it up, and how
+ * many, the most owed first. The business host is paid directly and is never listed. The host rows carry the bank
+ * details. What is payable is decided by the database's clock (payable_host_entries), as host_balance and
+ * record_host_payout decide it, so the amount shown is the amount a payout checks against.
  */
-export async function listPayable(): Promise<{ host: Host; balanceSen: number; entries: number }[]> {
+export async function listPayable(): Promise<{ host: Host; balanceSen: number; entries: number; items: PayableEntry[] }[]> {
   await assertAdmin();
   const db = createServiceClient();
-  const { data, error } = await db
-    .from('host_ledger')
-    .select('host_id, amount_sen')
-    .is('payout_id', null)
-    .lte('payable_at', new Date().toISOString());
+  const { data, error } = await db.rpc('payable_host_entries');
   if (error) throw new Error('Could not load the ledger');
-  const totals = new Map<string, { balanceSen: number; entries: number }>();
-  for (const row of (data ?? []) as { host_id: string; amount_sen: number }[]) {
-    const total = totals.get(row.host_id) ?? { balanceSen: 0, entries: 0 };
+  const totals = new Map<string, { balanceSen: number; entries: number; items: PayableEntry[] }>();
+  for (const row of (data ?? []) as PayableEntry[]) {
+    const total = totals.get(row.host_id) ?? { balanceSen: 0, entries: 0, items: [] };
     total.balanceSen += row.amount_sen;
     total.entries += 1;
+    total.items.push(row);
     totals.set(row.host_id, total);
   }
   const owed = [...totals].filter(([, t]) => t.balanceSen > 0).map(([id]) => id);
