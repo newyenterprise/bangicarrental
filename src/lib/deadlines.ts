@@ -62,12 +62,21 @@ export async function enforceVerificationDeadlines(now: Date = new Date()): Prom
   if (bookings.length === 0) return result;
 
   const ids = bookings.map((b) => b.id);
-  const [driversByBooking, agreementRows, queued] = await Promise.all([
+  const [driversByBooking, agreementRows, movedAt] = await Promise.all([
     listDriversForBookings(ids),
     db.from('agreements').select('*').in('booking_id', ids).in('status', ['pending_signature', 'signed']),
-    db.from('email_outbox').select('dedupe_key').in('dedupe_key', ids.flatMap((id) => [alertKey(id), reminderKey(id)])),
+    lastMovedAt(ids),
   ]);
-  if (agreementRows.error || queued.error) throw new Error('agreements or queued emails not loaded');
+  if (agreementRows.error) throw new Error('agreements not loaded');
+  // Each booking's deadline follows its dates: a moved booking has a new deadline, and with it a new alert and reminder.
+  const deadlines = new Map(
+    bookings.map((b) => [b.id, verificationDeadline(new Date(b.starts_at), new Date(b.paid_at ?? b.created_at), hours, movedAt.get(b.id))] as const),
+  );
+  const queued = await db
+    .from('email_outbox')
+    .select('dedupe_key')
+    .in('dedupe_key', bookings.flatMap((b) => [alertKey(b.id, deadlines.get(b.id)!), reminderKey(b.id, deadlines.get(b.id)!)]));
+  if (queued.error) throw new Error('queued emails not loaded');
   const driverIds = [...new Set([...driversByBooking.values()].flat().map((d) => d.id))];
   const documentRows = driverIds.length ? await db.from('documents').select('*').in('driver_id', driverIds).eq('status', 'active') : { data: [], error: null };
   if (documentRows.error) throw new Error('documents not loaded');
@@ -83,7 +92,7 @@ export async function enforceVerificationDeadlines(now: Date = new Date()): Prom
         agreement: ((agreementRows.data ?? []) as Agreement[]).find((a) => a.booking_id === booking.id) ?? null,
       });
       if (state.readyForPickup) continue;
-      const deadline = verificationDeadline(new Date(booking.starts_at), new Date(booking.paid_at ?? booking.created_at), hours);
+      const deadline = deadlines.get(booking.id)!;
       // A payment problem is the admin's, not the renter's: that booking is never cancelled or reminded, only flagged to the admin.
       const owes = deadlineAppliesToRenter(state, drivers);
 
@@ -91,12 +100,12 @@ export async function enforceVerificationDeadlines(now: Date = new Date()): Prom
         if (owes) {
           const cancelled = await cancelBooking({ bookingId: booking.id, by: 'deadline', reason: DEADLINE_REASON, actor: null });
           if (cancelled.ok) result.cancelled += 1;
-        } else if (!alreadyQueued.has(alertKey(booking.id))) {
-          await enqueueEmail({ dedupeKey: alertKey(booking.id), to: 'admin', locale: 'ms', template: 'admin_verification_overdue', bookingId: booking.id, data: { deadline: deadline.toISOString() } });
+        } else if (!alreadyQueued.has(alertKey(booking.id, deadline))) {
+          await enqueueEmail({ dedupeKey: alertKey(booking.id, deadline), to: 'admin', locale: 'ms', template: 'admin_verification_overdue', bookingId: booking.id, data: { deadline: deadline.toISOString() } });
           result.alerted += 1;
         }
-      } else if (owes && deadline.getTime() - now.getTime() <= REMINDER_HOURS * HOUR_MS && !alreadyQueued.has(reminderKey(booking.id))) {
-        await enqueueEmail({ dedupeKey: reminderKey(booking.id), to: booking.customer_email, locale: booking.locale, template: 'verification_reminder', bookingId: booking.id, data: { deadline: deadline.toISOString() } });
+      } else if (owes && deadline.getTime() - now.getTime() <= REMINDER_HOURS * HOUR_MS && !alreadyQueued.has(reminderKey(booking.id, deadline))) {
+        await enqueueEmail({ dedupeKey: reminderKey(booking.id, deadline), to: booking.customer_email, locale: booking.locale, template: 'verification_reminder', bookingId: booking.id, data: { deadline: deadline.toISOString() } });
         result.reminded += 1;
       }
     } catch (err) {
@@ -106,8 +115,33 @@ export async function enforceVerificationDeadlines(now: Date = new Date()): Prom
   return result;
 }
 
-const alertKey = (bookingId: string) => `admin_verification_overdue:${bookingId}`;
-const reminderKey = (bookingId: string) => `verification_reminder:${bookingId}`;
+/**
+ * The alert and the reminder are queued once per deadline: a booking that never moves gets exactly one of each, and a
+ * booking moved to other dates has a new deadline and so gets its own.
+ */
+const alertKey = (bookingId: string, deadline: Date) => `admin_verification_overdue:${bookingId}:${deadline.toISOString()}`;
+const reminderKey = (bookingId: string, deadline: Date) => `verification_reminder:${bookingId}:${deadline.toISOString()}`;
+
+/**
+ * When each booking's dates were last moved: the latest `booking.moved` entry, which move_booking writes for every
+ * move (the admin's own move, an old request the admin approved, and a host's approval). A booking never moved has none.
+ */
+export async function lastMovedAt(bookingIds: string[]): Promise<Map<string, Date>> {
+  const moved = new Map<string, Date>();
+  if (bookingIds.length === 0) return moved;
+  const { data, error } = await createServiceClient()
+    .from('audit_log')
+    .select('booking_id, created_at')
+    .eq('action', 'booking.moved')
+    .in('booking_id', bookingIds)
+    .order('created_at', { ascending: false });
+  if (error) throw new Error(`moves not loaded: ${error.code ?? 'error'}`);
+  // Newest first: the first entry of a booking is its latest move.
+  for (const row of (data ?? []) as { booking_id: string; created_at: string }[]) {
+    if (!moved.has(row.booking_id)) moved.set(row.booking_id, new Date(row.created_at));
+  }
+  return moved;
+}
 
 type PaperBooking = Pick<Booking, 'id' | 'starts_at'> & { vehicles: Pick<Vehicle, 'road_tax_expiry' | 'insurance_expiry'> | Pick<Vehicle, 'road_tax_expiry' | 'insurance_expiry'>[] | null };
 

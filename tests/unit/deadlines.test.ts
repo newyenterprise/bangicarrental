@@ -72,6 +72,27 @@ describe('verificationDeadline', () => {
   });
 });
 
+describe('verificationDeadline after a move', () => {
+  const hoursBeforePickup = (h: number) => new Date(startsAt.getTime() - h * 3_600_000);
+
+  it('gives a booking moved 1 hour ago with a pickup in 14 hours 3 hours from the move, not a deadline already past', () => {
+    const now = hoursBeforePickup(14);
+    const movedAt = new Date(now.getTime() - 3_600_000);
+    const deadline = verificationDeadline(startsAt, hoursBeforePickup(24 * 7), 24, movedAt);
+    expect(deadline.getTime()).toBe(movedAt.getTime() + 3 * 3_600_000);
+    expect(deadline.getTime()).toBeGreaterThan(now.getTime());
+    // Without the move the same booking would be 10 hours past its deadline.
+    expect(verificationDeadline(startsAt, hoursBeforePickup(24 * 7), 24).getTime()).toBeLessThan(now.getTime());
+  });
+
+  it('keeps the normal deadline when it is later than 3 hours after the move, and ignores a move that came before the payment', () => {
+    expect(verificationDeadline(startsAt, hoursBeforePickup(24 * 7), 24, hoursBeforePickup(100)).toISOString()).toBe('2031-03-09T02:00:00.000Z');
+    const paidAt = hoursBeforePickup(26);
+    expect(verificationDeadline(startsAt, paidAt, 24, hoursBeforePickup(60)).getTime()).toBe(paidAt.getTime() + 3 * 3_600_000);
+    expect(verificationDeadline(startsAt, paidAt, 24, null).getTime()).toBe(paidAt.getTime() + 3 * 3_600_000);
+  });
+});
+
 describe('deadlineAppliesToRenter', () => {
   it('is true when the renter owes something and the payment is in order', () => {
     expect(deadlineAppliesToRenter({ next: 'details' }, [{ status: 'draft' }])).toBe(true);
@@ -129,7 +150,7 @@ const bookingRow = (id: string, pickupInHours: number) => ({
   customer_email: `${id}@example.test`, locale: 'en',
 });
 
-type World = { bookings: ReturnType<typeof bookingRow>[]; drivers: Record<string, ReturnType<typeof driverRow>>; signed?: string[]; pending?: string[]; queued?: string[] };
+type World = { bookings: ReturnType<typeof bookingRow>[]; drivers: Record<string, ReturnType<typeof driverRow>>; signed?: string[]; pending?: string[]; queued?: string[]; moved?: Record<string, string> };
 
 /**
  * With `filtered` the fake answers the bookings query as the database would for the equals and in filters, so a test can see
@@ -149,6 +170,8 @@ function deadlineWorld(world: World, filtered = false) {
     }
     if (call.table === 'documents') return { data: Object.values(world.drivers).flatMap((d) => (['identity', 'licence'] as const).map((kind) => ({ id: `${d.id}-${kind}`, driver_id: d.id, kind, status: 'active' }))) };
     if (call.table === 'email_outbox') return { data: (world.queued ?? []).map((dedupe_key) => ({ dedupe_key })) };
+    // The latest 'booking.moved' entry of each booking, newest first.
+    if (call.table === 'audit_log') return { data: Object.entries(world.moved ?? {}).map(([booking_id, created_at]) => ({ booking_id, created_at })) };
     return {};
   });
   state.client = fake.client;
@@ -188,11 +211,11 @@ describe('enforceVerificationDeadlines', () => {
     expect(cancelBooking).toHaveBeenCalledTimes(1);
     expect(cancelBooking).toHaveBeenCalledWith(expect.objectContaining({ bookingId: 'owes', by: 'deadline', actor: null }));
     expect(enqueueEmail).toHaveBeenCalledTimes(2);
-    expect(enqueueEmail).toHaveBeenCalledWith(expect.objectContaining({ dedupeKey: 'admin_verification_overdue:waiting', to: 'admin', template: 'admin_verification_overdue', bookingId: 'waiting' }));
+    expect(enqueueEmail).toHaveBeenCalledWith(expect.objectContaining({ dedupeKey: `admin_verification_overdue:waiting:${hoursFromNow(0)}`, to: 'admin', template: 'admin_verification_overdue', bookingId: 'waiting' }));
     expect(enqueueEmail).toHaveBeenCalledWith(
-      expect.objectContaining({ dedupeKey: 'verification_reminder:remind', to: 'remind@example.test', locale: 'en', template: 'verification_reminder', bookingId: 'remind' }),
+      expect.objectContaining({ dedupeKey: `verification_reminder:remind:${hoursFromNow(10)}`, to: 'remind@example.test', locale: 'en', template: 'verification_reminder', bookingId: 'remind' }),
     );
-    expect(ids(enqueueEmail.mock.calls)).not.toContain('verification_reminder:early');
+    expect(ids(enqueueEmail.mock.calls).join()).not.toContain('verification_reminder:early');
   });
 
   it('looks only at confirmed bookings not yet picked up, oldest pickup first, at most 50', async () => {
@@ -240,11 +263,11 @@ describe('enforceVerificationDeadlines', () => {
     expect(await enforceVerificationDeadlines(NOW)).toEqual({ cancelled: 0, alerted: 1, reminded: 0 });
     expect(cancelBooking).not.toHaveBeenCalled();
     expect(enqueueEmail).toHaveBeenCalledTimes(1);
-    expect(enqueueEmail).toHaveBeenCalledWith(expect.objectContaining({ dedupeKey: 'admin_verification_overdue:past', to: 'admin', template: 'admin_verification_overdue' }));
+    expect(enqueueEmail).toHaveBeenCalledWith(expect.objectContaining({ dedupeKey: `admin_verification_overdue:past:${hoursFromNow(0)}`, to: 'admin', template: 'admin_verification_overdue' }));
   });
 
   it('queues the alert and the reminder once: a booking already alerted or reminded gets nothing more', async () => {
-    deadlineWorld({ ...world(), queued: ['admin_verification_overdue:waiting', 'verification_reminder:remind'] });
+    deadlineWorld({ ...world(), queued: [`admin_verification_overdue:waiting:${hoursFromNow(0)}`, `verification_reminder:remind:${hoursFromNow(10)}`] });
     const result = await enforceVerificationDeadlines(NOW);
     expect(result).toEqual({ cancelled: 1, alerted: 0, reminded: 0 });
     expect(enqueueEmail).not.toHaveBeenCalled();
@@ -292,6 +315,43 @@ describe('enforceVerificationDeadlines', () => {
     expect(log).toHaveBeenCalledWith('[deadlines] verification deadline failed', 'owes', 'rpc failed');
     expect(JSON.stringify(log.mock.calls)).not.toMatch(/example\.test|Aina|900101/);
     log.mockRestore();
+  });
+
+  it('queues the alert and the reminder once per deadline: a reminder for another deadline does not silence the new one', async () => {
+    // 'remind' was reminded for its old deadline (a day later); its dates were moved, so the deadline it has now is a new one.
+    deadlineWorld({ bookings: [bookingRow('remind', 34)], drivers: { remind: driverRow({ id: 'd-remind', status: 'correction_requested' }) }, queued: [`verification_reminder:remind:${hoursFromNow(34)}`] });
+    expect(await enforceVerificationDeadlines(NOW)).toEqual({ cancelled: 0, alerted: 0, reminded: 1 });
+    expect(enqueueEmail).toHaveBeenCalledWith(expect.objectContaining({ dedupeKey: `verification_reminder:remind:${hoursFromNow(10)}` }));
+  });
+
+  it('does not cancel a booking just moved inside the verification window with papers owed, and reminds it for the new deadline', async () => {
+    // Paid a week ago, moved an hour ago to a pickup 14 hours away: the 24-hour deadline is already past, but the move gives 3 hours.
+    const moved = bookingRow('moved', 14);
+    const world = { bookings: [moved], drivers: { moved: driverRow({ id: 'd-moved', status: 'draft', licence_number: '' }) }, moved: { moved: hoursFromNow(-1) } };
+    deadlineWorld(world);
+    expect(await enforceVerificationDeadlines(NOW)).toEqual({ cancelled: 0, alerted: 0, reminded: 1 });
+    expect(cancelBooking).not.toHaveBeenCalled();
+    expect(enqueueEmail).toHaveBeenCalledWith(
+      expect.objectContaining({ dedupeKey: `verification_reminder:moved:${hoursFromNow(2)}`, template: 'verification_reminder', data: { deadline: hoursFromNow(2) } }),
+    );
+    // Once the 3 hours have run out the renter is cancelled as before.
+    vi.clearAllMocks();
+    cancelBooking.mockResolvedValue({ ok: true });
+    deadlineWorld(world);
+    expect((await enforceVerificationDeadlines(new Date(NOW.getTime() + 3 * 3_600_000))).cancelled).toBe(1);
+    // The same booking, never moved, would have been cancelled at once.
+    vi.clearAllMocks();
+    cancelBooking.mockResolvedValue({ ok: true });
+    deadlineWorld({ ...world, moved: {} });
+    expect((await enforceVerificationDeadlines(NOW)).cancelled).toBe(1);
+  });
+
+  it('reads the moves of the bookings it looks at, newest first', async () => {
+    const fake = deadlineWorld(world());
+    await enforceVerificationDeadlines(NOW);
+    const read = fake.calls.find((c) => c.table === 'audit_log')!;
+    expect(hasFilter(read, 'eq', 'action', 'booking.moved')).toBe(true);
+    expect(hasFilter(read, 'order', 'created_at', 'desc')).toBe(true);
   });
 
   it('does not count a booking that was already cancelled by someone else in the meantime', async () => {

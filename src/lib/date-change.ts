@@ -87,33 +87,53 @@ export async function decideDateChange(input: {
   const booking = bookingRow as Booking | null;
   if (!booking) return { error: INVALID_INPUT };
 
-  let agreement: AgreementResult = 'unchanged';
+  const start = request.requested_starts_at ? new Date(request.requested_starts_at) : null;
+  const end = request.requested_ends_at ? new Date(request.requested_ends_at) : null;
+  let vehicle = null as Pick<Vehicle, 'id' | 'prep_buffer_minutes' | 'road_tax_expiry' | 'insurance_expiry'> | null;
   if (decision === 'approved') {
-    const start = request.requested_starts_at ? new Date(request.requested_starts_at) : null;
-    const end = request.requested_ends_at ? new Date(request.requested_ends_at) : null;
     if (!start || !end) return { error: INVALID_INPUT };
     const { data: vehicleRow } = await db.from('vehicles').select('id, prep_buffer_minutes, road_tax_expiry, insurance_expiry').eq('id', booking.vehicle_id).maybeSingle();
-    const vehicle = vehicleRow as Pick<Vehicle, 'id' | 'prep_buffer_minutes' | 'road_tax_expiry' | 'insurance_expiry'> | null;
+    vehicle = vehicleRow as typeof vehicle;
     if (!vehicle) return { error: INVALID_INPUT };
 
     // The rules are checked again now, not as they were when the renter asked.
     const refusal = dateChangeRefusal({ booking, vehicle, start, end, now: new Date(), leadTimeHours: (await getSettings()).lead_time_hours });
     if (refusal) return { error: DATE_CHANGE_MESSAGE[refusal] };
-
-    const moved = await moveToRequestedDates({ bookingId, vehicleId: vehicle.id, prepBufferMinutes: vehicle.prep_buffer_minutes ?? 0, start, end, actor });
-    if (!moved.ok) return { error: moved.reason === 'conflict' ? DATE_CHANGE_MESSAGE.conflict : GENERIC_ERROR };
-    agreement = moved.agreement;
   }
 
-  // Only the first decision counts: a second one, made at the same moment, changes nothing.
-  const { data: decided, error } = await db
+  // Only the first decision counts, and it is claimed before anything moves: a decline that arrives while an approval
+  // is moving the booking finds the request taken and changes nothing, so the renter is never told two things.
+  const { data: claimed, error: claimError } = await db
     .from('booking_requests')
     .update({ status: decision, admin_response: decision === 'declined' ? reason : null, decided_by: actor.id, decided_at: new Date().toISOString() })
     .eq('id', request.id)
     .eq('status', 'pending')
     .select('id');
-  if (error) return { error: GENERIC_ERROR };
-  if (!decided?.length) return { warn: ALREADY_DECIDED };
+  if (claimError) return { error: GENERIC_ERROR };
+  if (!claimed?.length) return { warn: ALREADY_DECIDED };
+
+  let agreement: AgreementResult = 'unchanged';
+  if (decision === 'approved' && vehicle && start && end) {
+    // A move that is refused or fails gives the request back, still pending, so the host can decline it or try again.
+    const release = () =>
+      db
+        .from('booking_requests')
+        .update({ status: 'pending', admin_response: null, decided_by: null, decided_at: null })
+        .eq('id', request.id)
+        .eq('status', 'approved');
+    let moved: MoveResult;
+    try {
+      moved = await moveToRequestedDates({ bookingId, vehicleId: vehicle.id, prepBufferMinutes: vehicle.prep_buffer_minutes ?? 0, start, end, actor });
+    } catch (err) {
+      await release();
+      throw err;
+    }
+    if (!moved.ok) {
+      await release();
+      return { error: moved.reason === 'conflict' ? DATE_CHANGE_MESSAGE.conflict : GENERIC_ERROR };
+    }
+    agreement = moved.agreement;
+  }
 
   await audit({
     actor,

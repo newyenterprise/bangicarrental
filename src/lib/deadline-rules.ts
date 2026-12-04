@@ -4,7 +4,7 @@ import type { Booking, Driver } from './types';
 const MINUTE_MS = 60_000;
 const HOUR_MS = 3_600_000;
 
-/** A booking paid late still gets this long, from the payment, to finish verification. */
+/** A booking paid late, or moved late, still gets this long, from the payment or the move, to finish verification. */
 const MIN_HOURS_AFTER_PAYMENT = 3;
 
 /** The moment a renter who has not come for the car may be marked a no-show: the pickup time plus the wait. */
@@ -26,10 +26,13 @@ export function canMarkNoShow(booking: Pick<Booking, 'status' | 'rental_status'>
 /**
  * When the renter must have finished verification (drivers approved, agreement signed): the setting's hours before
  * pickup, but never sooner than 3 hours after the payment, so a booking paid late is not cancelled before the renter
- * had a fair chance.
+ * had a fair chance. A booking whose dates were moved after that (`movedAt`, the latest move) gets the same grace
+ * from the move: a move can ask the renter to sign a new agreement, and the new pickup may be closer than the
+ * setting's hours, so without it the deadline could be past the moment the host approves.
  */
-export function verificationDeadline(startsAt: Date, paidAt: Date, deadlineHours: number): Date {
-  return new Date(Math.max(startsAt.getTime() - deadlineHours * HOUR_MS, paidAt.getTime() + MIN_HOURS_AFTER_PAYMENT * HOUR_MS));
+export function verificationDeadline(startsAt: Date, paidAt: Date, deadlineHours: number, movedAt?: Date | null): Date {
+  const since = movedAt && movedAt.getTime() > paidAt.getTime() ? movedAt : paidAt;
+  return new Date(Math.max(startsAt.getTime() - deadlineHours * HOUR_MS, since.getTime() + MIN_HOURS_AFTER_PAYMENT * HOUR_MS));
 }
 
 /**
