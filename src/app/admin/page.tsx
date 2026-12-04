@@ -394,8 +394,15 @@ export default async function AdminTodayPage() {
         )}
       </Section>
 
-      <Section id="unsettled-cancellations" title={`${L('Pembatalan belum selesai', 'Cancellations not settled')} (${unsettled.data?.length ?? 0})`}>
-        {(unsettled.data ?? []).length === 0 && <Empty>{L('Semua pembatalan telah diselesaikan.', 'Every cancellation is settled.')}</Empty>}
+      <Section id="unsettled-cancellations" title={`${L('Pembatalan belum selesai', 'Cancellations not settled')} (${unsettled.error ? '?' : (unsettled.data?.length ?? 0)})`}>
+        {/* A failed read is never taken for "all settled". */}
+        {unsettled.error ? (
+          <p role="alert" className="notice notice-danger text-sm" data-testid="unsettled-cancellations-error">
+            {L('Pembatalan yang belum selesai tidak dapat dimuatkan. Cuba muat semula.', 'The cancellations not settled could not be loaded. Try reloading.')}
+          </p>
+        ) : (
+          (unsettled.data ?? []).length === 0 && <Empty>{L('Semua pembatalan telah diselesaikan.', 'Every cancellation is settled.')}</Empty>
+        )}
         {((unsettled.data ?? []) as (Ref & { cancelled_at: string | null })[]).map((b) => (
           <BookingLink
             key={b.id}

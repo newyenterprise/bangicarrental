@@ -388,11 +388,25 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
       ]);
     // A cancelled booking whose settlement stopped at a step the scheduled task may not get past by itself.
     case 'admin_cancellation_unsettled': {
-      const steps = Array.isArray(data.steps) ? (data.steps as unknown[]).map((step) => SETTLEMENT_STEP[String(step)] ?? String(step)) : [];
+      const raw = Array.isArray(data.steps) ? (data.steps as unknown[]).map(String) : [];
+      const steps = raw.map((step) => SETTLEMENT_STEP[step] ?? step);
+      // A refund the payment provider refused is never tried again (its key returns the same failed refund).
+      const refused = Array.isArray(data.refunds_failed) ? (data.refunds_failed as unknown[]).map(String) : [];
+      const retried = raw.filter((step) => !refused.includes(step));
+      const paragraphs = refused.length
+        ? [
+            {
+              p: `Tempahan ini telah dibatalkan, tetapi bayaran balik gagal di pihak penyedia pembayaran (${refused.map((step) => SETTLEMENT_STEP[step] ?? step).join(', ')}). Bayaran balik yang gagal tidak dicuba semula: ia mesti dibayar secara manual dengan borang Bayaran balik di halaman tempahan ini. Penyelesaian selesai dengan sendirinya selepas itu. / This booking was cancelled, but the refund failed at the payment provider. A failed refund is not tried again: it must be paid by hand with the Refund form on this booking's page. The settlement then finishes on its own.`,
+            },
+            ...(retried.length ? [{ p: 'Langkah lain yang gagal dicuba semula setiap minit. / The other failed steps are tried again every minute.' }] : []),
+          ]
+        : [
+            {
+              p: 'Tempahan ini telah dibatalkan, tetapi satu langkah penyelesaian wangnya gagal. Ia dicuba semula setiap minit. Jika bayaran balik gagal, ia mungkin perlu dibuat secara manual melalui borang Bayaran balik. / This booking was cancelled, but a step settling its money failed. It is tried again every minute. If a refund failed, it may need to be made by hand with the Refund form.',
+            },
+          ];
       return done(`Pembatalan belum selesai / Cancellation not settled · ${reference}`, [
-        {
-          p: 'Tempahan ini telah dibatalkan, tetapi satu langkah penyelesaian wangnya gagal. Ia dicuba semula setiap minit. Jika bayaran balik gagal, ia mungkin perlu dibuat secara manual melalui borang Bayaran balik. / This booking was cancelled, but a step settling its money failed. It is tried again every minute. If a refund failed, it may need to be made by hand with the Refund form.',
-        },
+        ...paragraphs,
         { rows: [['Langkah gagal / Failed step', steps.join(', ') || '-']] },
         summary,
         { button: ['Buka tempahan / Open booking', adminUrl] },

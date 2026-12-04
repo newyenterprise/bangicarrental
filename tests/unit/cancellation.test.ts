@@ -172,7 +172,26 @@ describe('cancelBooking', () => {
     expect(await cancelBooking({ bookingId: 'b1', by: 'host', reason: 'Car broke down', actor: renter })).toMatchObject({ ok: true, settled: false });
     expect(booking.cancellation_settled_at).toBeNull();
     expect(enqueueEmail.mock.calls.map(([e]) => e.dedupeKey)).toEqual(['booking_cancelled:b1', 'host_booking_cancelled:b1', 'admin_cancellation_unsettled:b1']);
-    expect(enqueueEmail).toHaveBeenCalledWith(expect.objectContaining({ template: 'admin_cancellation_unsettled', data: { steps: ['rental', 'service_fee'] } }));
+    // Both refunds were refused by the provider: the admin's email says they are not tried again.
+    expect(enqueueEmail).toHaveBeenCalledWith(
+      expect.objectContaining({ template: 'admin_cancellation_unsettled', data: { steps: ['rental', 'service_fee'], refunds_failed: ['rental', 'service_fee'] } }),
+    );
+  });
+
+  it('sends the host no "what you earn" email when the car is the business’s own: nothing is recorded for it', async () => {
+    business = true;
+    const result = await cancelBooking({ bookingId: 'b1', by: 'renter', reason: 'Plans changed', actor: renter });
+    expect(result).toMatchObject({ ok: true, settled: true });
+    expect(enqueueEmail.mock.calls.map(([e]) => e.template)).toEqual(['booking_cancelled']);
+  });
+
+  it('marks only the refunds the provider refused as not tried again, not a refund that failed for another reason', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    issueRefund.mockResolvedValueOnce({ ok: false, code: 'NOT_REFUNDABLE' } satisfies RefundResult).mockResolvedValueOnce({ ok: true, duplicate: true, status: 'failed' } satisfies RefundResult);
+    expect(await cancelBooking({ bookingId: 'b1', by: 'host', reason: 'Car broke down', actor: renter })).toMatchObject({ ok: true, settled: false });
+    expect(enqueueEmail).toHaveBeenCalledWith(
+      expect.objectContaining({ template: 'admin_cancellation_unsettled', data: { steps: ['rental', 'service_fee'], refunds_failed: ['service_fee'] } }),
+    );
   });
 
   it('refunds everything when the host cancels and charges the penalty under its own key', async () => {
@@ -407,7 +426,7 @@ describe('settleCancellation', () => {
     issueRefund.mockResolvedValueOnce({ ok: false, code: 'PROVIDER_FAILED' } satisfies RefundResult);
     expect(await settleCancellation('b1')).toBe(false);
     expect(rpcs('record_cancellation_earning')).toHaveLength(0);
-    expect(enqueueEmail).toHaveBeenCalledWith(expect.objectContaining({ template: 'admin_cancellation_unsettled', data: { steps: ['rental', 'earning'] } }));
+    expect(enqueueEmail).toHaveBeenCalledWith(expect.objectContaining({ template: 'admin_cancellation_unsettled', data: { steps: ['rental', 'earning'], refunds_failed: ['rental'] } }));
   });
 
   it('leaves a deposit release already under way alone', async () => {

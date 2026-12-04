@@ -88,6 +88,8 @@ export type CancellationPreview = {
   outcome: CancellationOutcome;
   refunds: RefundLines;
   method: RefundMethod;
+  /** The car is the business's own: nothing is recorded for its host, who is the admin. */
+  hostIsBusiness: boolean;
 };
 
 /**
@@ -119,6 +121,7 @@ export async function previewCancellation(bookingId: string, by: CancelBy, now: 
   const paid = !!payment;
 
   const policy = booking.cancellation_policy ?? policyFor('moderate', validatePresets(settings.cancellation_presets) ?? DEFAULT_PRESETS);
+  const hostIsBusiness = !!(hostRead.data as { is_business: boolean }).is_business;
   const outcome = cancellationOutcome({
     by,
     policy,
@@ -129,11 +132,11 @@ export async function previewCancellation(bookingId: string, by: CancelBy, now: 
     // A deposit taken at pickup was never paid, so there is none to give back.
     depositSen: paid && booking.deposit_online ? booking.deposit_sen : 0,
     commissionPct: Number(booking.commission_pct),
-    hostIsBusiness: !!(hostRead.data as { is_business: boolean }).is_business,
+    hostIsBusiness,
     penaltySen: paid ? settings.host_cancel_penalty_sen : 0,
   });
   const left = refundable(booking, (refundsRead.data ?? []) as RefundRow[], (depositsRead.data ?? []) as Pick<DepositTransaction, 'kind' | 'amount_sen' | 'idempotency_key'>[]);
-  return { ok: true, booking, policy, outcome, refunds: refundLines(booking, outcome, left), method: payment?.provider === 'stripe' ? 'card' : 'transfer' };
+  return { ok: true, booking, policy, outcome, refunds: refundLines(booking, outcome, left), method: payment?.provider === 'stripe' ? 'card' : 'transfer', hostIsBusiness };
 }
 
 /**
@@ -149,7 +152,7 @@ export async function cancelBooking(input: { bookingId: string; by: CancelBy; re
   const db = createServiceClient();
   const preview = await previewCancellation(bookingId, by);
   if (!preview.ok) return preview;
-  const { booking, outcome, refunds, method } = preview;
+  const { booking, outcome, refunds, method, hostIsBusiness } = preview;
 
   const { data: marked, error: markError } = await db.rpc('mark_booking_cancelled', {
     p_booking_id: bookingId,
@@ -179,14 +182,18 @@ export async function cancelBooking(input: { bookingId: string; by: CancelBy; re
       method,
     },
   });
-  await enqueueEmail({
-    dedupeKey: `host_booking_cancelled:${bookingId}`,
-    to: 'host',
-    locale: await hostLocale(booking.host_id),
-    template: 'host_booking_cancelled',
-    bookingId,
-    data: { by, host_earning_sen: outcome.hostEarningSen, host_penalty_sen: outcome.hostPenaltySen },
-  });
+  // A community host is told what they earn or pay. The business's own car records nothing for its host (the admin),
+  // so it gets no such email.
+  if (!hostIsBusiness) {
+    await enqueueEmail({
+      dedupeKey: `host_booking_cancelled:${bookingId}`,
+      to: 'host',
+      locale: await hostLocale(booking.host_id),
+      template: 'host_booking_cancelled',
+      bookingId,
+      data: { by, host_earning_sen: outcome.hostEarningSen, host_penalty_sen: outcome.hostPenaltySen },
+    });
+  }
 
   let settled = false;
   try {
@@ -232,7 +239,8 @@ export type SettlementStep = 'rental' | 'service_fee' | 'deposit' | 'earning' | 
  *   is never credited money that went back to the renter. Left for a later run while the rental refund has failed.
  * - the penalty (key cancel:{id}:penalty).
  * Every step is tried; when any failed the booking is left unsettled, for the scheduled task to try again, the admin
- * is emailed once (a refund that failed may need doing by hand), and false is returned.
+ * is emailed once, and false is returned. A refund the provider refused is not made by trying again (its key returns
+ * the same failed refund): the email says so, and the admin makes it by hand; the settlement then finishes on its own.
  */
 export async function settleCancellation(bookingId: string): Promise<boolean> {
   const db = createServiceClient();
@@ -250,6 +258,8 @@ export async function settleCancellation(bookingId: string): Promise<boolean> {
   const left = refundable(booking, refunds, (depositsRead.data ?? []) as Pick<DepositTransaction, 'kind' | 'amount_sen' | 'idempotency_key'>[]);
 
   const failedSteps: SettlementStep[] = [];
+  // Refunds the provider refused: trying again with the same key only returns the same failed refund.
+  const refundsFailed: SettlementStep[] = [];
   const stepFailed = (step: SettlementStep, code: string) => {
     console.error('[cancellation] settlement step failed', bookingId, step, code);
     failedSteps.push(step);
@@ -263,8 +273,11 @@ export async function settleCancellation(bookingId: string): Promise<boolean> {
   for (const [purpose, amountSen] of parts) {
     if (amountSen <= 0) continue;
     const result = await issueRefund({ bookingId, purpose, amountSen, reason: REFUND_REASON, idempotencyKey: `cancel:${bookingId}:${purpose}`, actor: null });
+    // The provider refused it now (PROVIDER_FAILED, the refund marked failed), or earlier (the same failed refund back).
+    const refused = result.ok ? result.status === 'failed' : result.code === 'PROVIDER_FAILED';
     if (!result.ok) stepFailed(purpose, result.code);
     else if (result.status === 'failed') stepFailed(purpose, 'PROVIDER_FAILED');
+    if (refused) refundsFailed.push(purpose);
   }
 
   // Once: a release already set (or done, or failed, which the release and its catch-up deal with) is left alone.
@@ -307,7 +320,7 @@ export async function settleCancellation(bookingId: string): Promise<boolean> {
       locale: 'ms',
       template: 'admin_cancellation_unsettled',
       bookingId,
-      data: { steps: failedSteps },
+      data: refundsFailed.length ? { steps: failedSteps, refunds_failed: refundsFailed } : { steps: failedSteps },
     });
     return false;
   }

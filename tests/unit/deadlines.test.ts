@@ -10,7 +10,7 @@ vi.mock('@/lib/cancellation', () => ({ cancelBooking }));
 vi.mock('@/lib/email/outbox', () => ({ enqueueEmail }));
 vi.mock('@/lib/settings', () => ({ getSettings: async () => ({ verification_deadline_hours: 24 }) }));
 
-const { canMarkNoShow, cancelForExpiredPapers, deadlineAppliesToRenter, enforceVerificationDeadlines, noShowFrom, renterOwes, renterTurnSince, verificationDeadline } = await import('@/lib/deadlines');
+const { canMarkNoShow, cancelForExpiredPapers, deadlineAppliesToRenter, enforceVerificationDeadlines, lastMoveOf, noShowFrom, renterOwes, renterTurnSince, verificationDeadline } = await import('@/lib/deadlines');
 
 const startsAt = new Date('2031-03-10T02:00:00Z');
 const minutesAfter = (m: number) => new Date(startsAt.getTime() + m * 60_000);
@@ -532,6 +532,22 @@ describe('enforceVerificationDeadlines', () => {
     deadlineWorld({ bookings: [], drivers: {} });
     expect(await enforceVerificationDeadlines(NOW)).toEqual({ cancelled: 0, alerted: 0, reminded: 0 });
     expect(cancelBooking).not.toHaveBeenCalled();
+  });
+});
+
+describe('lastMoveOf, for the renter’s booking page', () => {
+  it('is the latest move, or null for a booking never moved', async () => {
+    state.client = fakeSupabase((call) => (call.table === 'audit_log' && hasFilter(call, 'in', 'booking_id') ? { data: [{ booking_id: 'b1', created_at: '2031-03-07T01:00:00Z' }] } : {})).client;
+    expect((await lastMoveOf('b1'))?.toISOString()).toBe('2031-03-07T01:00:00.000Z');
+    expect(await lastMoveOf('b2')).toBeNull();
+  });
+
+  it('counts a move that cannot be read as none, so the page still shows, and logs it without anything personal', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    state.client = fakeSupabase(() => ({ error: { code: '57014', message: 'canceling statement due to statement timeout' } })).client;
+    expect(await lastMoveOf('b1')).toBeNull();
+    expect(log).toHaveBeenCalledWith('[deadlines] last move failed', 'b1', 'moves not loaded: 57014');
+    log.mockRestore();
   });
 });
 

@@ -333,6 +333,22 @@ describe('emails', () => {
     expect(email.text).toContain('by hand');
   });
 
+  it('says a refund the payment provider refused is not tried again and must be paid by hand, in both languages', () => {
+    const unsettled = (data: Record<string, unknown>) =>
+      renderEmail('admin_cancellation_unsettled', { booking: booking(), modelName: 'Nissan Serena', settings, locale: 'ms', data, appUrl: 'https://x.test' });
+    const refused = unsettled({ steps: ['rental'], refunds_failed: ['rental'] });
+    expect(refused.text).toContain('bayaran balik gagal di pihak penyedia pembayaran (Bayaran balik sewa / Rental refund)');
+    expect(refused.text).toContain('the refund failed at the payment provider');
+    expect(refused.text).toContain('A failed refund is not tried again: it must be paid by hand with the Refund form');
+    expect(refused.text).toContain('dibayar secara manual dengan borang Bayaran balik');
+    expect(refused.text).not.toContain('every minute');
+    expect(refused.text).not.toContain('setiap minit');
+    // With another step that did fail on its own, that one is said to be tried again.
+    const mixed = unsettled({ steps: ['rental', 'deposit'], refunds_failed: ['rental'] });
+    expect(mixed.text).toContain('The other failed steps are tried again every minute.');
+    expect(mixed.text).toContain('Bayaran balik sewa / Rental refund, Pemulangan deposit / Deposit return');
+  });
+
   describe('the booking cancelled email', () => {
     const refund = { rental_sen: 12000, service_fee_sen: 0, deposit_sen: 30000, total_sen: 42000 };
     const cancelled = (locale: 'ms' | 'en', data: Record<string, unknown>) =>

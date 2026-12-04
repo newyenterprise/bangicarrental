@@ -162,6 +162,19 @@ export async function lastMovedAt(bookingIds: string[]): Promise<Map<string, Dat
   return moved;
 }
 
+/**
+ * When one booking was last moved, for a page that shows its deadline: null when it was never moved, and null too
+ * when the moves cannot be read (logged with the booking's id only), so the page still shows, as for a booking not moved.
+ */
+export async function lastMoveOf(bookingId: string): Promise<Date | null> {
+  try {
+    return (await lastMovedAt([bookingId])).get(bookingId) ?? null;
+  } catch (err) {
+    failure('last move', bookingId, err);
+    return null;
+  }
+}
+
 type PaperBooking = Pick<Booking, 'id' | 'starts_at'> & { vehicles: Pick<Vehicle, 'road_tax_expiry' | 'insurance_expiry'> | Pick<Vehicle, 'road_tax_expiry' | 'insurance_expiry'>[] | null };
 
 /**
