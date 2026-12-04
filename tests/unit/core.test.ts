@@ -413,6 +413,26 @@ describe('emails', () => {
       expect(ms_.text).toContain('Anda membatalkan tempahan ini.');
       expect(ms_.text).not.toContain('Pendapatan anda');
     });
+
+    it.each([
+      ['ms', 'Penyewa membatalkan', 'Pendapatan anda', 'Penalti pembatalan'],
+      ['en', 'The renter cancelled this booking.', 'What you earn', 'penalty'],
+    ] as const)('tells the business’s host who cancelled, with no earning or penalty lines (%s)', (locale, who, earning, penalty) => {
+      const mail = hostMail(locale, { by: 'renter', host_is_business: true });
+      expect(mail.text).toContain(who);
+      expect(mail.text).not.toContain(earning);
+      expect(mail.text).not.toContain(penalty);
+      expect(mail.text).not.toContain('RM');
+      // Even an email that carried amounts for the business shows none of them.
+      expect(hostMail(locale, { by: 'renter', host_is_business: true, host_earning_sen: 9000, host_penalty_sen: 5000 }).text).not.toContain(earning);
+    });
+
+    it.each([
+      ['ms', 'Pendapatan anda daripadanya: RM90'],
+      ['en', 'What you earn from it: RM90'],
+    ] as const)('shows a community host the earning lines (%s)', (locale, line) => {
+      expect(hostMail(locale, { by: 'renter', host_earning_sen: 9000, host_penalty_sen: 0 }).text).toContain(line);
+    });
   });
 
   describe('the refund issued email', () => {

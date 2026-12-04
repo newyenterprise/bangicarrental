@@ -470,8 +470,10 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
       const by = str('by');
       const who = by === 'host' || by === 'expired_papers' || by === 'no_show' || by === 'deadline' ? by : by.startsWith('admin') ? 'admin' : 'renter';
       const rows: [string, string][] = [];
-      if (typeof data.host_earning_sen === 'number' && data.host_earning_sen > 0) rows.push([e.hostCancelledEarning, formatRM(data.host_earning_sen)]);
-      if (typeof data.host_penalty_sen === 'number' && data.host_penalty_sen > 0) rows.push([e.hostCancelledPenalty, formatRM(data.host_penalty_sen)]);
+      // The business's own car records no earning or penalty for its host (the admin): no such lines.
+      const business = data.host_is_business === true;
+      if (!business && typeof data.host_earning_sen === 'number' && data.host_earning_sen > 0) rows.push([e.hostCancelledEarning, formatRM(data.host_earning_sen)]);
+      if (!business && typeof data.host_penalty_sen === 'number' && data.host_penalty_sen > 0) rows.push([e.hostCancelledPenalty, formatRM(data.host_penalty_sen)]);
       return done(fmt(e.hostBookingCancelledSubject, { reference }), [
         { p: e.hostBookingCancelledBody },
         { p: e.hostCancelledBy[who] },

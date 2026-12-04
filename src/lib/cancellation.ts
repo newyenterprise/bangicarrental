@@ -182,18 +182,16 @@ export async function cancelBooking(input: { bookingId: string; by: CancelBy; re
       method,
     },
   });
-  // A community host is told what they earn or pay. The business's own car records nothing for its host (the admin),
-  // so it gets no such email.
-  if (!hostIsBusiness) {
-    await enqueueEmail({
-      dedupeKey: `host_booking_cancelled:${bookingId}`,
-      to: 'host',
-      locale: await hostLocale(booking.host_id),
-      template: 'host_booking_cancelled',
-      bookingId,
-      data: { by, host_earning_sen: outcome.hostEarningSen, host_penalty_sen: outcome.hostPenaltySen },
-    });
-  }
+  // The host is told (the business's own car resolves to the admin, who has no other notice of it). A community host
+  // is also told what they earn or pay; nothing is recorded for the business, so its email has no such lines.
+  await enqueueEmail({
+    dedupeKey: `host_booking_cancelled:${bookingId}`,
+    to: 'host',
+    locale: await hostLocale(booking.host_id),
+    template: 'host_booking_cancelled',
+    bookingId,
+    data: hostIsBusiness ? { by, host_is_business: true } : { by, host_earning_sen: outcome.hostEarningSen, host_penalty_sen: outcome.hostPenaltySen },
+  });
 
   let settled = false;
   try {

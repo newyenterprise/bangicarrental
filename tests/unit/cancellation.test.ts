@@ -178,11 +178,21 @@ describe('cancelBooking', () => {
     );
   });
 
-  it('sends the host no "what you earn" email when the car is the business’s own: nothing is recorded for it', async () => {
+  it('still tells the business’s host (the admin) when its own car’s booking is cancelled, without the earning or penalty', async () => {
     business = true;
     const result = await cancelBooking({ bookingId: 'b1', by: 'renter', reason: 'Plans changed', actor: renter });
     expect(result).toMatchObject({ ok: true, settled: true });
-    expect(enqueueEmail.mock.calls.map(([e]) => e.template)).toEqual(['booking_cancelled']);
+    expect(enqueueEmail.mock.calls.map(([e]) => e.template)).toEqual(['booking_cancelled', 'host_booking_cancelled']);
+    expect(enqueueEmail).toHaveBeenCalledWith(
+      expect.objectContaining({ dedupeKey: 'host_booking_cancelled:b1', to: 'host', template: 'host_booking_cancelled', data: { by: 'renter', host_is_business: true } }),
+    );
+  });
+
+  it('tells a community host what they earn from the cancellation', async () => {
+    await cancelBooking({ bookingId: 'b1', by: 'renter', reason: 'Plans changed', actor: renter });
+    expect(enqueueEmail).toHaveBeenCalledWith(
+      expect.objectContaining({ template: 'host_booking_cancelled', data: { by: 'renter', host_earning_sen: 10800, host_penalty_sen: 0 } }),
+    );
   });
 
   it('marks only the refunds the provider refused as not tried again, not a refund that failed for another reason', async () => {
