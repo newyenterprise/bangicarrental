@@ -428,6 +428,9 @@ export type BookingRequest = {
   created_at: string;
 };
 
+/** A pending date change as the host sees it (the host_date_change_requests view): no renter details. */
+export type HostDateChangeRequest = Pick<BookingRequest, 'id' | 'booking_id' | 'requested_starts_at' | 'requested_ends_at' | 'message' | 'status' | 'created_at'>;
+
 export type Handover = {
   id: string;
   booking_id: string;

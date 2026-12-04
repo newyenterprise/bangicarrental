@@ -9,9 +9,10 @@ import { BOOKING_STATUS, PAYMENT_STATUS, RENTAL_STATUS } from '@/lib/admin/label
 import { bookingStatusKey } from '@/lib/booking-state';
 import { previewCancellation } from '@/lib/cancellation';
 import { canMarkNoShow, noShowFrom } from '@/lib/deadlines';
+import { DATE_CHANGE_MESSAGE, DATE_CHANGE_REASON_MAX, DATE_CHANGE_REASON_MIN, dateChangeRefusal } from '@/lib/date-change-rules';
 import { PICKUP_BLOCKER_MESSAGE, expiredPapers } from '@/lib/handover-rules';
 import { requireHost } from '@/lib/host/auth';
-import { getHostBooking } from '@/lib/host/data';
+import { getHostBooking, getPendingDateChange } from '@/lib/host/data';
 import { getCarModels } from '@/lib/host/listings';
 import { HOST_CANCEL_REASON_MAX, HOST_CANCEL_REASON_MIN } from '@/lib/host/rules';
 import { getLocale, pick } from '@/lib/i18n/server';
@@ -21,7 +22,7 @@ import { getSettings } from '@/lib/settings';
 import { createUserClient } from '@/lib/supabase/server';
 import { formatDateTime, klDateKey } from '@/lib/time';
 import type { Handover, Vehicle } from '@/lib/types';
-import { answerHostRequestAction, cancelAsHostAction, confirmHostHandoverAction, markNoShowAction, refuseHostHandoverAction, saveHostHandoverAction } from './actions';
+import { answerHostRequestAction, cancelAsHostAction, confirmHostHandoverAction, decideDateChangeAction, markNoShowAction, refuseHostHandoverAction, saveHostHandoverAction } from './actions';
 
 export async function generateMetadata(): Promise<Metadata> {
   const L = pick(await getLocale());
@@ -63,6 +64,19 @@ export default async function HostBookingPage({ params, searchParams }: PageProp
   const waitMinutes = beforePickup ? (await getSettings()).no_show_wait_minutes : 0;
   const noShowOpen = beforePickup && !booking.handover_refused_at && canMarkNoShow(booking, new Date(), waitMinutes);
   const noShowPreview = noShowOpen ? await previewCancellation(booking.id, 'no_show') : null;
+  // A renter's request to move to other dates of the same length. The rules are shown now and checked again when the host decides.
+  const dateChange = beforePickup ? await getPendingDateChange(booking.id) : null;
+  const dateChangeBlocker =
+    dateChange?.requested_starts_at && dateChange.requested_ends_at && vehicle
+      ? dateChangeRefusal({
+          booking,
+          vehicle,
+          start: new Date(dateChange.requested_starts_at),
+          end: new Date(dateChange.requested_ends_at),
+          now: new Date(),
+          leadTimeHours: (await getSettings()).lead_time_hours,
+        })
+      : null;
 
   return (
     <>
@@ -88,6 +102,19 @@ export default async function HostBookingPage({ params, searchParams }: PageProp
       {booking.approval_status !== 'not_required' && (
         <Section id="request" title={L('Permintaan tempahan', 'Booking request')}>
           <RequestPanel booking={booking} action={answerHostRequestAction} L={L} locale={locale} testId="host-request" />
+        </Section>
+      )}
+
+      {dateChange?.requested_starts_at && dateChange.requested_ends_at && (
+        <Section id="date-change" title={L('Permintaan tukar tarikh', 'Date change request')}>
+          <HostDateChange
+            bookingId={booking.id}
+            request={{ id: dateChange.id, message: dateChange.message, startsAt: dateChange.requested_starts_at, endsAt: dateChange.requested_ends_at }}
+            current={{ startsAt: booking.starts_at, endsAt: booking.ends_at, days: booking.days }}
+            blocker={dateChangeBlocker}
+            L={L}
+            locale={locale}
+          />
         </Section>
       )}
 
@@ -306,5 +333,97 @@ function HostNoShow({ bookingId, refundSen, earningSen, refundPct, L }: { bookin
         />
       </div>
     </>
+  );
+}
+
+/**
+ * A renter's request to move the booking to other dates of the same number of days. The old and the new period are shown
+ * in Kuala Lumpur time, with what stays the same (the price, so your earnings). Approving asks to confirm; declining
+ * asks for a reason first (the page says how long it may be) and the renter reads it in the outcome email. A request that
+ * can no longer be approved says why and keeps only the decline.
+ */
+function HostDateChange({
+  bookingId,
+  request,
+  current,
+  blocker,
+  L,
+  locale,
+}: {
+  bookingId: string;
+  request: { id: string; message: string; startsAt: string; endsAt: string };
+  current: { startsAt: string; endsAt: string; days: number };
+  blocker: ReturnType<typeof dateChangeRefusal>;
+  L: (ms: string, en: string) => string;
+  locale: 'ms' | 'en';
+}) {
+  const hidden = (decision: string) => ({ booking_id: bookingId, request_id: request.id, decision, form_id: `host-date-change-${decision}-` });
+  return (
+    <div data-testid="host-date-change">
+      <p className="mb-3 text-sm text-muted">
+        {L(
+          'Penyewa meminta tarikh lain dengan bilangan hari yang sama. Harga tidak berubah, jadi pendapatan anda sama. Tarikh asal kekal sehingga anda meluluskan.',
+          'The renter asks for other dates with the same number of days. The price does not change, so your earnings stay the same. The original dates stay until you approve.',
+        )}
+      </p>
+      <dl>
+        <Row label={L('Tarikh sekarang', 'Current dates')}>
+          <span data-testid="host-date-change-current">{formatDateTime(current.startsAt, locale)} – {formatDateTime(current.endsAt, locale)}</span>
+          <span className="block text-sm text-muted">{current.days} {L('hari', 'day(s)')}</span>
+        </Row>
+        <Row label={L('Tarikh diminta', 'Requested dates')}>
+          <span data-testid="host-date-change-requested">{formatDateTime(request.startsAt, locale)} – {formatDateTime(request.endsAt, locale)}</span>
+        </Row>
+        {request.message && (
+          <Row label={L('Mesej penyewa', 'Renter’s message')}>
+            <span className="whitespace-pre-line">{request.message}</span>
+          </Row>
+        )}
+      </dl>
+      {blocker && (
+        <p role="alert" className="notice notice-warn my-3 text-sm" data-testid="host-date-change-blocker">
+          {L(...DATE_CHANGE_MESSAGE[blocker])}
+        </p>
+      )}
+      <div className="mt-3 grid gap-4 sm:grid-cols-2">
+        <div>
+          <AdminForm
+            action={decideDateChangeAction}
+            hidden={hidden('approved')}
+            fields={[]}
+            compact
+            disabled={blocker !== null}
+            submitLabel={L('Luluskan tukar tarikh', 'Approve the change')}
+            confirm={L(
+              `Pindahkan tempahan ini ke ${formatDateTime(request.startsAt, 'ms')} – ${formatDateTime(request.endsAt, 'ms')}? Penyewa akan dimaklumkan dan perlu menandatangani perjanjian baharu.`,
+              `Move this booking to ${formatDateTime(request.startsAt, 'en')} – ${formatDateTime(request.endsAt, 'en')}? The renter is told and must sign a new agreement.`,
+            )}
+          />
+        </div>
+        <div>
+          <AdminForm
+            action={decideDateChangeAction}
+            hidden={hidden('declined')}
+            compact
+            danger
+            submitLabel={L('Tolak tukar tarikh', 'Decline the change')}
+            confirm={L('Tolak permintaan ini? Penyewa membaca sebab anda dalam emel.', 'Decline this request? The renter reads your reason in an email.')}
+            fields={[
+              {
+                name: 'reason',
+                label: L('Sebab menolak', 'Reason for declining'),
+                type: 'textarea',
+                required: true,
+                rows: 3,
+                hint: L(
+                  `Sekurang-kurangnya ${DATE_CHANGE_REASON_MIN} dan paling banyak ${DATE_CHANGE_REASON_MAX} aksara. Penyewa membacanya dalam emel keputusan.`,
+                  `At least ${DATE_CHANGE_REASON_MIN} and at most ${DATE_CHANGE_REASON_MAX} characters. The renter reads it in the outcome email.`,
+                ),
+              },
+            ]}
+          />
+        </div>
+      </div>
+    </div>
   );
 }

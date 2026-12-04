@@ -47,7 +47,8 @@ export type EmailTemplate =
   | 'request_accepted'
   | 'request_declined'
   | 'request_lapsed'
-  | 'host_request_lapsed';
+  | 'host_request_lapsed'
+  | 'host_date_change_requested';
 
 /**
  * Emails that are not about one booking: about a driver on the renter's account, about a host
@@ -405,6 +406,15 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
       return done(fmt(e.requestDeclinedSubject, { reference }), [greeting, { p: e.requestDeclinedBody }, summary, { button: [e.requestFindCta, `${appUrl}/#fleet`] }]);
     case 'request_lapsed':
       return done(fmt(e.requestLapsedSubject, { reference }), [greeting, { p: e.requestLapsedBody }, summary, { button: [e.requestFindCta, `${appUrl}/#fleet`] }]);
+    // The host is told of a renter's date change request: the old and the new dates in Kuala Lumpur time, nothing about the renter.
+    case 'host_date_change_requested': {
+      const period = (from: string, to: string) => (from && to ? `${formatDateTime(from, locale)} – ${formatDateTime(to, locale)}` : '-');
+      return done(fmt(e.hostDateChangeSubject, { reference }), [
+        { p: e.hostDateChangeBody },
+        { rows: [[e.reference, reference], [e.vehicle, modelName], [e.hostDateChangeCurrent, period(str('old_starts_at'), str('old_ends_at'))], [e.hostDateChangeRequested, period(str('new_starts_at'), str('new_ends_at'))]] },
+        { button: [e.hostDateChangeCta, hostUrl] },
+      ]);
+    }
     case 'host_request_lapsed':
       return done(fmt(e.hostRequestLapsedSubject, { reference }), [
         { p: fmt(e.hostRequestLapsedBody, { time: booking.host_respond_by ? formatDateTime(booking.host_respond_by, locale) : '-' }) },

@@ -4,7 +4,8 @@ import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { ensureAgreementCurrent } from '@/lib/agreements';
 import { audit } from '@/lib/audit';
-import { cancelBooking, previewCancellation } from '@/lib/cancellation';
+import { cancelBooking, hostLocale, previewCancellation } from '@/lib/cancellation';
+import { sameRentalDays } from '@/lib/date-change-rules';
 import { getSessionUser } from '@/lib/auth';
 import { MAX_BOOKING_DRIVERS } from '@/lib/drivers';
 import { enqueueEmail } from '@/lib/email/outbox';
@@ -68,14 +69,16 @@ export async function setBookingDrivers(bookingId: string, driverIds: string[]):
 export type RequestState = {
   ok?: boolean;
   /** Key in d.request */
-  error?: 'errDates' | 'errPending';
+  error?: 'errDates' | 'errPending' | 'errLength';
   generic?: boolean;
   values?: { message: string; from: string; to: string };
 };
 
 /**
- * A renter's date-change request is only a message to the owner. It never changes the booking dates, the unit's
- * occupancy or any money; an admin decision does. (A renter cancels on their own: cancelOwnBookingAction.)
+ * A renter's date-change request is only a message to the car's host. It never changes the booking dates, the car's
+ * occupancy or any money; the host's decision does. The new period must have the same number of rental days as the
+ * booking has now (checked here and again when the host or an admin approves); for another length the renter cancels
+ * and books again. (A renter cancels on their own: cancelOwnBookingAction.)
  */
 export async function submitRequest(_prev: RequestState, form: FormData): Promise<RequestState> {
   const values = {
@@ -91,6 +94,7 @@ export async function submitRequest(_prev: RequestState, form: FormData): Promis
   const start = parseKlLocal(values.from);
   const end = parseKlLocal(values.to);
   if (!start || !end || start.getTime() <= Date.now() || end <= start) return { error: 'errDates', values };
+  if (!sameRentalDays(new Date(booking.starts_at), new Date(booking.ends_at), start, end)) return { error: 'errLength', values };
 
   const db = createServiceClient();
   const { data, error } = await db
@@ -107,7 +111,15 @@ export async function submitRequest(_prev: RequestState, form: FormData): Promis
     .single();
   if (error || !data) return error?.code === '23505' ? { error: 'errPending', values } : { generic: true, values };
 
-  await enqueueEmail({ dedupeKey: `request_received:${data.id}`, to: 'admin', locale: 'ms', template: 'admin_request_received', bookingId: booking.id, data: { kind: 'date_change' } });
+  // The host decides, so the host is told (the business's own cars resolve to the admin address); the admin is not.
+  await enqueueEmail({
+    dedupeKey: `date_change_requested:${data.id}`,
+    to: 'host',
+    locale: await hostLocale(booking.host_id),
+    template: 'host_date_change_requested',
+    bookingId: booking.id,
+    data: { old_starts_at: booking.starts_at, old_ends_at: booking.ends_at, new_starts_at: start.toISOString(), new_ends_at: end.toISOString() },
+  });
   await audit({ actor: user, action: 'request.created', bookingId: booking.id, entityType: 'booking_request', entityId: data.id, metadata: { kind: 'date_change' } });
   revalidatePath(`/bookings/${booking.id}`);
   return { ok: true };

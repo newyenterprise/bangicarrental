@@ -11,7 +11,7 @@ function DateChangeForm({ bookingId, min, from, to }: { bookingId: string; min: 
   const error = state.error ? d.request[state.error] : state.generic ? d.errors.generic : null;
 
   return (
-    <details className="rounded-xl border border-line bg-white">
+    <details className="rounded-xl border border-line bg-white" data-testid="date-change-form">
       <summary className="flex min-h-12 cursor-pointer items-center px-4 font-bold">{d.bookings.requestChange}</summary>
       <div className="border-t border-line-soft p-4">
         {state.ok ? (

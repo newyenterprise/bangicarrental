@@ -12,6 +12,7 @@ import { formatRM, parseRM } from '@/lib/money';
 import { renderAgreementPdf } from '@/lib/pdf';
 import { retentionReason, type RetentionDriver } from '@/lib/retention';
 import { sniffFile } from '@/lib/storage';
+import { DATE_CHANGE_MESSAGE, DATE_CHANGE_REASON_MAX, DATE_CHANGE_REASON_MIN, dateChangeRefusal, sameRentalDays } from '@/lib/date-change-rules';
 import { formatDateTime, klDateKey, parseKlLocal, rentalDays, toKlLocal } from '@/lib/time';
 import { parseRange, type Booking, type DocumentRow, type Driver, type Settings } from '@/lib/types';
 
@@ -989,5 +990,79 @@ describe("the renter's list of bookings", () => {
     const { upcoming, past } = splitBookings([waiting, declined, flagged]);
     expect(upcoming.map((b) => b.id)).toEqual(['w', 'f']);
     expect(past.map((b) => b.id)).toEqual(['d']);
+  });
+});
+
+describe('date changes of the same length', () => {
+  const at = (local: string) => parseKlLocal(local)!;
+  const now = at('2031-01-01T09:00');
+  const confirmed = { status: 'confirmed', rental_status: 'not_started', approval_status: 'accepted', starts_at: '2031-01-10T02:00:00Z', ends_at: '2031-01-12T02:00:00Z' } as const;
+  const papers = { road_tax_expiry: '2031-12-31', insurance_expiry: '2031-12-31' };
+  const check = (over: Partial<Parameters<typeof dateChangeRefusal>[0]>) =>
+    dateChangeRefusal({ booking: confirmed, vehicle: papers, start: at('2031-01-20T10:00'), end: at('2031-01-22T10:00'), now, leadTimeHours: 2, ...over });
+
+  it('counts the days of the old and the new period with the same function the quote uses', () => {
+    expect(sameRentalDays(at('2031-01-10T10:00'), at('2031-01-12T10:00'), at('2031-01-20T08:00'), at('2031-01-22T08:00'))).toBe(true);
+    // A partial day rounds up: 2 days and 1 hour is 3 days.
+    expect(sameRentalDays(at('2031-01-10T10:00'), at('2031-01-12T10:00'), at('2031-01-20T10:00'), at('2031-01-22T11:00'))).toBe(false);
+    expect(sameRentalDays(at('2031-01-10T10:00'), at('2031-01-12T10:00'), at('2031-01-20T10:00'), at('2031-01-21T10:00'))).toBe(false);
+    expect(sameRentalDays(at('2031-01-10T10:00'), at('2031-01-11T10:00'), at('2031-01-20T10:00'), at('2031-01-20T12:00'))).toBe(true);
+  });
+
+  it('allows a later period of the same length', () => {
+    expect(check({})).toBeNull();
+  });
+
+  it('refuses a period of another length, in the order the renter would fix them', () => {
+    expect(check({ end: at('2031-01-23T10:00') })).toBe('length');
+    expect(check({ end: at('2031-01-21T10:00') })).toBe('length');
+  });
+
+  it('refuses a booking that is cancelled, picked up or still a request', () => {
+    expect(check({ booking: { ...confirmed, status: 'cancelled' } })).toBe('not_open');
+    expect(check({ booking: { ...confirmed, rental_status: 'picked_up' } })).toBe('not_open');
+    expect(check({ booking: { ...confirmed, status: 'pending_payment', approval_status: 'pending' } })).toBe('not_open');
+  });
+
+  it('refuses dates that have passed, and a pickup inside the lead time', () => {
+    expect(check({ start: at('2030-12-31T10:00'), end: at('2031-01-02T10:00') })).toBe('passed');
+    expect(check({ start: at('2031-01-01T10:30'), end: at('2031-01-03T10:30') })).toBe('lead_time');
+    expect(check({ start: at('2031-01-01T11:00'), end: at('2031-01-03T11:00') })).toBeNull();
+  });
+
+  it('refuses a return after the road tax or the insurance runs out, by the Kuala Lumpur date', () => {
+    expect(check({ vehicle: { ...papers, road_tax_expiry: '2031-01-21' } })).toBe('docs_expire');
+    expect(check({ vehicle: { ...papers, insurance_expiry: '2031-01-21' } })).toBe('docs_expire');
+    expect(check({ vehicle: { ...papers, road_tax_expiry: '2031-01-22' } })).toBeNull();
+    // A paper with no date recorded (the business's own cars) is not a reason to refuse.
+    expect(check({ vehicle: { road_tax_expiry: null, insurance_expiry: null } })).toBeNull();
+  });
+
+  it('asks for a reason of 10 to 500 characters when declining', () => {
+    expect(DATE_CHANGE_REASON_MIN).toBe(10);
+    expect(DATE_CHANGE_REASON_MAX).toBe(500);
+  });
+
+  it.each(['ms', 'en'] as const)('tells the host the old and the new dates in Kuala Lumpur time, with a link and nothing about the renter (%s)', (locale) => {
+    const data = { old_starts_at: '2031-01-03T02:00:00Z', old_ends_at: '2031-01-05T02:00:00Z', new_starts_at: '2031-01-10T08:30:00Z', new_ends_at: '2031-01-12T08:30:00Z' };
+    const email = renderEmail('host_date_change_requested', { booking: booking(), modelName: 'Nissan Serena', settings, locale, data, appUrl: 'https://x.test' });
+    expect(email.subject).toContain('BCR-TEST22');
+    expect(email.text).toContain(`${formatDateTime(data.old_starts_at, locale)} – ${formatDateTime(data.old_ends_at, locale)}`);
+    expect(email.text).toContain(`${formatDateTime(data.new_starts_at, locale)} – ${formatDateTime(data.new_ends_at, locale)}`);
+    // 08:30 UTC is 4:30 pm in Kuala Lumpur.
+    expect(formatDateTime(data.new_starts_at, locale)).toMatch(/4:30/);
+    expect(email.html).toContain('https://x.test/host/bookings/b1');
+    expect(email.html + email.text).not.toMatch(/\{\w+\}|undefined|Aina|aina@example|0123456789/);
+  });
+
+  it('words every refusal in both languages, the length one as the brief says', () => {
+    for (const code of ['length', 'not_open', 'passed', 'lead_time', 'docs_expire', 'conflict'] as const) {
+      expect(DATE_CHANGE_MESSAGE[code][0].length, code).toBeGreaterThan(10);
+      expect(DATE_CHANGE_MESSAGE[code][1].length, code).toBeGreaterThan(10);
+    }
+    expect(DATE_CHANGE_MESSAGE.length).toEqual([
+      'Tukar tarikh hanya untuk bilangan hari yang sama. Untuk tempoh lain, batalkan dan tempah semula.',
+      'Dates can only be changed to the same number of days. For a different length, cancel and book again.',
+    ]);
   });
 });

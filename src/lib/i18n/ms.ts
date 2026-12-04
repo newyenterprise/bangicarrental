@@ -542,7 +542,7 @@ export const ms = {
   },
   request: {
     changeTitle: 'Minta tukar tarikh',
-    changeIntro: 'Pilih tarikh baharu. Tarikh asal anda kekal sehingga pemilik meluluskan pertukaran.',
+    changeIntro: 'Pilih tarikh baharu dengan bilangan hari yang sama seperti sekarang. Harga kekal sama, dan tarikh asal anda kekal sehingga pemilik meluluskan pertukaran. Untuk tempoh lain, batalkan dan tempah semula.',
     newPickup: 'Waktu ambil baharu',
     newReturn: 'Waktu pulang baharu',
     message: 'Mesej kepada pemilik',
@@ -557,6 +557,7 @@ export const ms = {
     ownerReply: 'Jawapan pemilik',
     errDates: 'Pilih waktu ambil pada masa hadapan dan waktu pulang selepasnya.',
     errPending: 'Anda sudah ada permintaan yang sedang menunggu keputusan.',
+    errLength: 'Tukar tarikh hanya untuk bilangan hari yang sama. Untuk tempoh lain, batalkan dan tempah semula.',
     refundPending: 'Bayaran balik {amount} sedang diproses',
     refundDone: 'Bayaran balik {amount} telah dibuat',
     refundFailed: 'Bayaran balik {amount} gagal. Kami akan hubungi anda.',
@@ -766,6 +767,11 @@ export const ms = {
     requestLapsedBody: 'Pemilik tidak menjawab permintaan anda dalam masa, jadi ia telah tamat. Tiada caj dibuat.',
     hostRequestLapsedSubject: 'Permintaan tamat tanpa jawapan · {reference}',
     hostRequestLapsedBody: 'Anda tidak menjawab permintaan tempahan ini sebelum {time}, jadi ia telah tamat dan tarikhnya dilepaskan.',
+    hostDateChangeSubject: 'Seorang penyewa meminta tukar tarikh · {reference}',
+    hostDateChangeBody: 'Seorang penyewa meminta memindahkan tempahan ini ke tarikh lain dengan bilangan hari yang sama. Luluskan atau tolak di halaman tempahan. Harga dan pendapatan anda tidak berubah, dan tarikh asal kekal sehingga anda meluluskan.',
+    hostDateChangeCurrent: 'Tarikh sekarang',
+    hostDateChangeRequested: 'Tarikh diminta',
+    hostDateChangeCta: 'Putuskan pertukaran',
   },
 };
 

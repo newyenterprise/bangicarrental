@@ -328,6 +328,175 @@ test.describe('cancelling under the car’s rule', () => {
     expect(await refunds(booking.id)).toEqual([{ purpose: 'rental', amount_sen: half, status: 'pending', idempotency_key: `cancel:${booking.id}:rental` }]);
     expect((await db.from('booking_requests').select('status').eq('id', request!.id).single()).data?.status).toBe('approved');
   });
+  test('a host approves a date change of the same length and the calendar moves', async ({ browser }, testInfo) => {
+    test.setTimeout(300_000);
+    const tag = testInfo.project.name;
+    const renterMail = testEmail(`rules-move-renter-${tag}`);
+    emails.push(renterMail);
+    const { page: renter, id: renterId } = await newPage(browser, renterMail);
+    const { page: host } = await newPage(browser, testEmail(`host-rules${tag}`));
+    const booking = await paidBooking(klLocal(30, 10), renterMail, renterId);
+    const before = await db.from('bookings').select('starts_at, ends_at, days, rental_total_sen, total_sen, details_version').eq('id', booking.id).single();
+    const free = async (fromLocal: string, toLocal: string) =>
+      (await db.rpc('vehicle_is_available', { p_vehicle_id: car!.id, p_starts_at: klIso(fromLocal), p_ends_at: klIso(toLocal) })).data as boolean;
+    const requests = async () =>
+      (await db.from('booking_requests').select('id, status, admin_response, decided_by').eq('booking_id', booking.id).eq('kind', 'date_change').order('created_at')).data ?? [];
+    const outcomes = async () =>
+      (await db.from('email_outbox').select('to_email, data').eq('booking_id', booking.id).eq('template', 'request_outcome').order('created_at')).data ?? [];
+    // The renter's form, opened only when it is shut (the page keeps it open when the language changes).
+    const form = renter.getByTestId('date-change-form');
+    const openForm = async () => {
+      if (!(await form.evaluate((el) => (el as HTMLDetailsElement).open))) await form.locator('summary').click();
+    };
+
+    // --- The renter asks for a period of another length: the server refuses and nothing is stored ---
+    await renter.goto(`/bookings/${booking.id}`);
+    await openForm();
+    await expect(form).toContainText('bilangan hari yang sama');
+    await form.locator('input[name="from"]').fill(klLocal(35, 10));
+    await form.locator('input[name="to"]').fill(klLocal(37, 10));
+    await form.getByRole('button', { name: 'Hantar permintaan' }).click();
+    await expect(form.getByRole('alert')).toHaveText('Tukar tarikh hanya untuk bilangan hari yang sama. Untuk tempoh lain, batalkan dan tempah semula.');
+    expect(await requests()).toEqual([]);
+    await setLanguage(renter, 'en');
+    await openForm();
+    await form.getByRole('button', { name: 'Send request' }).click();
+    await expect(form.getByRole('alert')).toHaveText('Dates can only be changed to the same number of days. For a different length, cancel and book again.');
+    await setLanguage(renter, 'ms');
+
+    // --- The same number of days is sent to the host, who is emailed with the old and the new dates; the admin is not ---
+    await openForm();
+    await form.locator('input[name="from"]').fill(klLocal(35, 10));
+    await form.locator('input[name="to"]').fill(klLocal(36, 10));
+    await form.locator('textarea[name="message"]').fill('Penerbangan saya ditunda.');
+    await form.getByRole('button', { name: 'Hantar permintaan' }).click();
+    // The page is drawn again with the request waiting, and no second form while it waits.
+    await expect(renter.getByTestId('request-pending')).toContainText('Penerbangan saya ditunda.');
+    await expect(form).toHaveCount(0);
+    expect((await requests()).map((r) => r.status)).toEqual(['pending']);
+    const { data: sent } = await db.from('email_outbox').select('template, to_email, data').eq('booking_id', booking.id).in('template', ['host_date_change_requested', 'admin_request_received']);
+    expect(sent).toHaveLength(1);
+    expect(sent![0]).toMatchObject({ template: 'host_date_change_requested', to_email: 'host' });
+    expect(sent![0].data).toMatchObject({ old_starts_at: before.data!.starts_at, new_starts_at: new Date(klIso(klLocal(35, 10))).toISOString(), new_ends_at: new Date(klIso(klLocal(36, 10))).toISOString() });
+
+    // --- The host sees both periods, is told how long a reason may be before writing it, and a reason that is too short is refused ---
+    await host.goto(`/host/bookings/${booking.id}`);
+    const panel = host.getByTestId('host-date-change');
+    await expect(panel).toBeVisible();
+    await expect(host.getByTestId('host-date-change-current')).toContainText(/\d{4}/);
+    await expect(host.getByTestId('host-date-change-requested')).toContainText(/\d{4}/);
+    await expect(panel).toContainText('Penerbangan saya ditunda.');
+    await expect(panel).toContainText('Sekurang-kurangnya 10 dan paling banyak 500 aksara');
+    await expect(host.getByTestId('host-date-change-blocker')).toHaveCount(0);
+    await expectNoHorizontalOverflow(host, 'host date change (ms)');
+    await host.locator('#host-date-change-declined-reason').fill('Tak boleh');
+    await panel.getByRole('button', { name: 'Tolak tukar tarikh' }).click();
+    await host.getByRole('button', { name: 'Ya, teruskan' }).click();
+    await expect(panel.getByRole('alert')).toContainText('sekurang-kurangnya 10 dan paling banyak 500 aksara');
+    expect((await requests())[0].status).toBe('pending');
+    await setLanguage(host, 'en');
+    await expect(panel).toContainText('At least 10 and at most 500 characters');
+    await expectNoHorizontalOverflow(host, 'host date change (en)');
+    await setLanguage(host, 'ms');
+
+    const adminMails = async () => (await db.from('email_outbox').select('id').eq('booking_id', booking.id).eq('to_email', 'admin')).data?.length ?? 0;
+    const adminMailsBefore = await adminMails();
+
+    // --- The host approves: the booking moves, the old dates are free, the new ones are held, the price is the same ---
+    await panel.getByRole('button', { name: 'Luluskan tukar tarikh' }).click();
+    await host.getByRole('button', { name: 'Ya, teruskan' }).click();
+    await expect(panel).toHaveCount(0);
+    const after = await db.from('bookings').select('starts_at, ends_at, days, rental_total_sen, total_sen, details_version').eq('id', booking.id).single();
+    expect(new Date(after.data!.starts_at).toISOString()).toBe(new Date(klIso(klLocal(35, 10))).toISOString());
+    expect(new Date(after.data!.ends_at).toISOString()).toBe(new Date(klIso(klLocal(36, 10))).toISOString());
+    expect(after.data).toMatchObject({ days: before.data!.days, rental_total_sen: before.data!.rental_total_sen, total_sen: before.data!.total_sen });
+    expect(after.data!.details_version).toBeGreaterThan(before.data!.details_version);
+    expect(await free(klLocal(30, 10), klLocal(31, 10))).toBe(true);
+    expect(await free(klLocal(35, 10), klLocal(36, 10))).toBe(false);
+    const [approved] = await requests();
+    expect(approved).toMatchObject({ status: 'approved', admin_response: null });
+    const { data: vehicleHost } = await db.from('vehicles').select('hosts(user_id)').eq('id', car!.id).single();
+    expect(approved.decided_by).toBe((vehicleHost as unknown as { hosts: { user_id: string } }).hosts.user_id);
+    const { data: audits } = await db.from('audit_log').select('metadata').eq('booking_id', booking.id).eq('action', 'request.approved');
+    expect(audits).toHaveLength(1);
+    expect(audits![0].metadata).toMatchObject({ kind: 'date_change', decided_by: 'host' });
+    // The renter is told; the admin is not emailed for a host's decision.
+    expect(await outcomes()).toEqual([{ to_email: renterMail, data: { kind: 'date_change', status: 'approved', response: '' } }]);
+    expect(await adminMails()).toBe(adminMailsBefore);
+    await renter.goto(`/bookings/${booking.id}`);
+    await expect(renter.getByTestId('request-approved')).toContainText('Diluluskan');
+    await host.goto(`/host/bookings/${booking.id}`);
+    await expect(host.getByTestId('host-date-change')).toHaveCount(0);
+    await expect(host.locator('#booking')).toContainText(rm(before.data!.rental_total_sen));
+
+    // --- A request for dates the car is busy on cannot be approved; the host declines it with a reason the renter is sent ---
+    const busyFrom = klLocal(45, 10);
+    const busyTo = klLocal(46, 10);
+    const { error: blockError } = await db.from('occupancy').insert({ vehicle_id: car!.id, period: `[${klIso(busyFrom)},${klIso(busyTo)})`, kind: 'block', reason: 'personal' });
+    expect(blockError).toBeNull();
+    await db.from('booking_requests').insert({ booking_id: booking.id, kind: 'date_change', requested_starts_at: klIso(busyFrom), requested_ends_at: klIso(busyTo), message: '', created_by: renterId });
+    await host.goto(`/host/bookings/${booking.id}`);
+    await host.getByTestId('host-date-change').getByRole('button', { name: 'Luluskan tukar tarikh' }).click();
+    await host.getByRole('button', { name: 'Ya, teruskan' }).click();
+    await expect(host.getByTestId('host-date-change').getByRole('alert')).toContainText('Kereta tidak kosong pada tarikh yang diminta');
+    expect((await requests()).at(-1)!.status).toBe('pending');
+    expect(await free(klLocal(35, 10), klLocal(36, 10))).toBe(false);
+    const reason = 'Kereta tidak kosong pada tarikh itu, maaf.';
+    await host.locator('#host-date-change-declined-reason').fill(reason);
+    await host.getByTestId('host-date-change').getByRole('button', { name: 'Tolak tukar tarikh' }).click();
+    await host.getByRole('button', { name: 'Ya, teruskan' }).click();
+    await expect(host.getByTestId('host-date-change')).toHaveCount(0);
+    expect((await requests()).at(-1)).toMatchObject({ status: 'declined', admin_response: reason });
+    expect((await outcomes()).at(-1)).toEqual({ to_email: renterMail, data: { kind: 'date_change', status: 'declined', response: reason } });
+    await renter.goto(`/bookings/${booking.id}`);
+    await expect(renter.getByTestId('request-declined')).toContainText(reason);
+    await db.from('occupancy').delete().eq('vehicle_id', car!.id).eq('kind', 'block');
+
+    // --- Dates that have already passed can no longer be approved: the page says so and only the decline is left ---
+    const { data: stale } = await db.from('booking_requests').insert({ booking_id: booking.id, kind: 'date_change', requested_starts_at: klIso(klLocal(-3, 10)), requested_ends_at: klIso(klLocal(-2, 10)), message: '', created_by: renterId }).select('id').single();
+    await host.goto(`/host/bookings/${booking.id}`);
+    await expect(host.getByTestId('host-date-change-blocker')).toContainText('sudah berlalu');
+    await expect(host.getByTestId('host-date-change').getByRole('button', { name: 'Luluskan tukar tarikh' })).toBeDisabled();
+    await setLanguage(host, 'en');
+    await expect(host.getByTestId('host-date-change-blocker')).toContainText('have passed');
+    await expectNoHorizontalOverflow(host, 'host date change blocked (en)');
+    expect((await requests()).at(-1)).toMatchObject({ id: stale!.id, status: 'pending' });
+  });
+
+  test('an admin can still approve an old date-change request of another length, which the host cannot', async ({ browser }, testInfo) => {
+    test.setTimeout(240_000);
+    const tag = testInfo.project.name;
+    const renterMail = testEmail(`rules-oldmove-renter-${tag}`);
+    const adminMail = testEmail(`rules-oldmove-admin-${tag}`);
+    emails.push(renterMail, adminMail);
+    const { id: renterId } = await newPage(browser, renterMail);
+    const { page: admin, id: adminId } = await newPage(browser, adminMail);
+    await db.from('profiles').update({ role: 'admin' }).eq('id', adminId);
+    const { page: host } = await newPage(browser, testEmail(`host-rules${tag}`));
+    const booking = await paidBooking(klLocal(50, 10), renterMail, renterId);
+    // A request made before renters were held to the same number of days: two days for a one-day booking.
+    const { data: request } = await db.from('booking_requests').insert({ booking_id: booking.id, kind: 'date_change', requested_starts_at: klIso(klLocal(55, 10)), requested_ends_at: klIso(klLocal(57, 10)), message: '', created_by: renterId }).select('id').single();
+
+    // --- The host is refused: the length is checked again when the host decides, and nothing moves ---
+    await host.goto(`/host/bookings/${booking.id}`);
+    await expect(host.getByTestId('host-date-change-blocker')).toContainText('bilangan hari yang sama');
+    await expect(host.getByTestId('host-date-change').getByRole('button', { name: 'Luluskan tukar tarikh' })).toBeDisabled();
+    expect((await db.from('bookings').select('days').eq('id', booking.id).single()).data?.days).toBe(1);
+
+    // --- The admin's old action moves it, with the same conflict check and agreement as the host's ---
+    await admin.goto(`/admin/bookings/${booking.id}`);
+    const decision = admin.locator('form').filter({ has: admin.locator(`#request-${request!.id}-decision`) });
+    await decision.locator(`#request-${request!.id}-decision`).selectOption('approved');
+    await decision.getByRole('button', { name: 'Hantar keputusan' }).click();
+    await admin.getByRole('button', { name: 'Ya, teruskan' }).click();
+    // The page is drawn again without the decision form once the request is decided.
+    await expect(admin.locator(`#request-${request!.id}-decision`)).toHaveCount(0);
+    const moved = (await db.from('bookings').select('starts_at, ends_at, days').eq('id', booking.id).single()).data!;
+    expect(new Date(moved.starts_at).toISOString()).toBe(new Date(klIso(klLocal(55, 10))).toISOString());
+    expect(moved.days).toBe(2);
+    expect((await db.from('booking_requests').select('status, decided_by').eq('id', request!.id).single()).data).toEqual({ status: 'approved', decided_by: adminId });
+  });
+
   test('a host cancels, the renter is refunded in full, the host’s balance drops by RM50, and a third cancellation flags the host', async ({ browser }, testInfo) => {
     test.setTimeout(300_000);
     const tag = testInfo.project.name;

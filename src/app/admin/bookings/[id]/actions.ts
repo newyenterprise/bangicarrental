@@ -2,12 +2,12 @@
 
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
-import { describeConflicts, findConflicts, loadBooking } from '@/lib/admin/data';
+import { describeConflicts, loadBooking } from '@/lib/admin/data';
 import { GENERIC_ERROR, INVALID_INPUT, dbError, echo, str, type FormState, type Msg } from '@/lib/admin/form';
-import { ensureAgreementCurrent } from '@/lib/agreements';
 import { audit } from '@/lib/audit';
 import { assertAdmin, type SessionUser } from '@/lib/auth';
 import { cancelBooking, type CancelResult } from '@/lib/cancellation';
+import { moveToRequestedDates } from '@/lib/date-change';
 import { awardDeduction, releaseDeposit } from '@/lib/deposit';
 import { enqueueEmail } from '@/lib/email/outbox';
 import { confirmHandover, readingsFromForm, saveHandoverReadings, settleUnattended, type UnattendedChoice } from '@/lib/handover';
@@ -402,18 +402,9 @@ export async function decideRequestAction(_prev: FormState, form: FormData): Pro
     const start = request.requested_starts_at ? new Date(request.requested_starts_at) : null;
     const end = request.requested_ends_at ? new Date(request.requested_ends_at) : null;
     if (!start || !end) return { error: INVALID_INPUT, values };
-    const buffer = (bundle.vehicle?.prep_buffer_minutes ?? 0) * 60_000;
-    const conflicts = await findConflicts(bundle.booking.vehicle_id, start, new Date(end.getTime() + buffer), id);
-    if (conflicts.length) return { error: describeConflicts(conflicts, formatDateTime), values };
-    const { error } = await db.rpc('move_booking', {
-      p_booking_id: id,
-      p_vehicle_id: bundle.booking.vehicle_id,
-      p_starts_at: start.toISOString(),
-      p_ends_at: end.toISOString(),
-      p_actor: actor.id,
-    });
-    if (error) return { error: dbError(error), values };
-    await ensureAgreementCurrent(id, actor);
+    // The same conflict check, move and agreement as the host's decision; an old request may still be of another length.
+    const moved = await moveToRequestedDates({ bookingId: id, vehicleId: bundle.booking.vehicle_id, prepBufferMinutes: bundle.vehicle?.prep_buffer_minutes ?? 0, start, end, actor });
+    if (!moved.ok) return { error: moved.reason === 'conflict' ? describeConflicts(moved.conflicts, formatDateTime) : dbError(moved.error), values };
   }
 
   await db
@@ -457,20 +448,10 @@ export async function moveBookingAction(_prev: FormState, form: FormData): Promi
   const db = createServiceClient();
   const { data: vehicle } = await db.from('vehicles').select('id, prep_buffer_minutes').eq('id', vehicleId.data).maybeSingle();
   if (!vehicle) return { error: dbError({ message: 'VEHICLE_NOT_FOUND' }), values };
-  // The car's own turnaround time, as move_booking uses.
-  const buffer = (vehicle.prep_buffer_minutes ?? 0) * 60_000;
-  const conflicts = await findConflicts(vehicle.id, start, new Date(end.getTime() + buffer), id);
-  if (conflicts.length) return { error: describeConflicts(conflicts, formatDateTime), values };
-
-  const { error } = await db.rpc('move_booking', {
-    p_booking_id: id,
-    p_vehicle_id: vehicle.id,
-    p_starts_at: start.toISOString(),
-    p_ends_at: end.toISOString(),
-    p_actor: actor.id,
-  });
-  if (error) return { error: dbError(error), values };
-  const ensured = await ensureAgreementCurrent(id, actor);
+  // The car's own turnaround time, as move_booking uses; conflicts are shown before anything changes.
+  const moved = await moveToRequestedDates({ bookingId: id, vehicleId: vehicle.id, prepBufferMinutes: vehicle.prep_buffer_minutes ?? 0, start, end, actor });
+  if (!moved.ok) return { error: moved.reason === 'conflict' ? describeConflicts(moved.conflicts, formatDateTime) : dbError(moved.error), values };
+  const ensured = moved.agreement;
   refresh(id);
   revalidatePath('/admin/calendar');
   if (ensured === 'created') {

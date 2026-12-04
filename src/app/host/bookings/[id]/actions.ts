@@ -4,7 +4,9 @@ import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { INVALID_INPUT, GENERIC_ERROR, echo, str, type FormState, type Msg } from '@/lib/admin/form';
 import { audit } from '@/lib/audit';
+import { assertAdmin, type SessionUser } from '@/lib/auth';
 import { cancelBooking, previewCancellation } from '@/lib/cancellation';
+import { decideDateChange } from '@/lib/date-change';
 import { enqueueEmail } from '@/lib/email/outbox';
 import { HANDOVER_FORBIDDEN, confirmHandover, readingsFromForm, refuseHandover, saveHandoverReadings, settleUnattended, type HandoverActor } from '@/lib/handover';
 import { isHandoverKind } from '@/lib/handover-rules';
@@ -12,6 +14,7 @@ import { assertHost, type HostSession } from '@/lib/host/auth';
 import { getHostBooking } from '@/lib/host/data';
 import { answerRequest } from '@/lib/requests';
 import { HOST_CANCEL_REASON_MAX, HOST_CANCEL_REASON_MIN, hostCancellationFlag, hostCancellationWindowStart } from '@/lib/host/rules';
+import { UUID } from '@/lib/renter/data';
 import { getSettings } from '@/lib/settings';
 import { createServiceClient } from '@/lib/supabase/server';
 import { klDateKey } from '@/lib/time';
@@ -181,4 +184,36 @@ export async function answerHostRequestAction(_prev: FormState, form: FormData):
   const own = await ownBooking(str(form, 'booking_id'));
   if (!own) return { error: HANDOVER_FORBIDDEN };
   return answerRequest(own.booking.id, answer === 'accept', own.user);
+}
+
+/**
+ * The car's host (or an admin) approves or declines a renter's request to move a confirmed booking to dates of the same
+ * length. The host is found through the host_bookings view, so a booking of anyone else's car is not theirs to decide.
+ * Approving runs the same conflict check, move and agreement as the admin's decision; declining needs a reason of 10 to
+ * 500 characters, which the renter reads in the outcome email. decideDateChange checks the rest again.
+ */
+export async function decideDateChangeAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const values = echo(form);
+  const decision = str(form, 'decision');
+  const bookingId = str(form, 'booking_id');
+  const requestId = str(form, 'request_id');
+  if ((decision !== 'approved' && decision !== 'declined') || !UUID.test(bookingId) || !UUID.test(requestId)) return { error: INVALID_INPUT, values };
+
+  let actor: SessionUser | null = null;
+  let by: 'host' | 'admin' = 'host';
+  const own = await ownBooking(bookingId);
+  if (own) {
+    actor = own.user;
+  } else {
+    try {
+      actor = await assertAdmin();
+      by = 'admin';
+    } catch {
+      actor = null;
+    }
+  }
+  if (!actor) return { error: HANDOVER_FORBIDDEN };
+
+  const result = await decideDateChange({ bookingId, requestId, decision, reason: str(form, 'reason'), actor, by });
+  return result.error ? { ...result, values } : result;
 }

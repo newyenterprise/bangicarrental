@@ -343,7 +343,7 @@ async function earningKept(bookingId: string, booking: Pick<Booking, 'rental_tot
 }
 
 /** The host's own language, as their account has it; Malay for the business host (the admin) or when unknown. */
-async function hostLocale(hostId: string): Promise<Locale> {
+export async function hostLocale(hostId: string): Promise<Locale> {
   const db = createServiceClient();
   const { data: host } = await db.from('hosts').select('user_id').eq('id', hostId).maybeSingle();
   if (!host?.user_id) return 'ms';

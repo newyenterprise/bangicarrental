@@ -540,7 +540,7 @@ export const en: Dict = {
   },
   request: {
     changeTitle: 'Request a date change',
-    changeIntro: 'Choose new dates. Your original dates stay in place until the owner approves the change.',
+    changeIntro: 'Choose new dates for the same number of days as now. The price stays the same, and your original dates stay in place until the owner approves the change. For a different length, cancel and book again.',
     newPickup: 'New pickup time',
     newReturn: 'New return time',
     message: 'Message to the owner',
@@ -555,6 +555,7 @@ export const en: Dict = {
     ownerReply: 'Owner’s reply',
     errDates: 'Choose a future pickup time and a later return time.',
     errPending: 'You already have a request awaiting a decision.',
+    errLength: 'Dates can only be changed to the same number of days. For a different length, cancel and book again.',
     refundPending: 'Refund of {amount} is being processed',
     refundDone: 'Refund of {amount} has been issued',
     refundFailed: 'Refund of {amount} failed. We’ll contact you.',
@@ -764,5 +765,10 @@ export const en: Dict = {
     requestLapsedBody: 'The owner did not answer your request in time, so it has ended. Nothing was charged.',
     hostRequestLapsedSubject: 'A request ended without an answer · {reference}',
     hostRequestLapsedBody: 'You did not answer this booking request by {time}, so it has ended and its dates were released.',
+    hostDateChangeSubject: 'A renter asks to change the dates · {reference}',
+    hostDateChangeBody: 'A renter asks to move this booking to other dates with the same number of days. Approve or decline on the booking page. The price and your earnings do not change, and the original dates stay until you approve.',
+    hostDateChangeCurrent: 'Current dates',
+    hostDateChangeRequested: 'Requested dates',
+    hostDateChangeCta: 'Decide on the change',
   },
 };
