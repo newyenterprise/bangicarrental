@@ -50,6 +50,7 @@ export function fakeSupabase(handler: FakeHandler) {
       },
       lt: filter('lt'),
       lte: filter('lte'),
+      gt: filter('gt'),
       gte: filter('gte'),
       // Recorded as ['order', column, 'asc' | 'desc'].
       order: (column: string, options?: { ascending?: boolean }) => {

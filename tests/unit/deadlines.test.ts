@@ -187,11 +187,29 @@ const driverRow = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
+const MODERATE = { preset: 'moderate', tiers: [{ hours_before: 72, refund_pct: 100 }], after_pct: 50 };
+
+/**
+ * As the database answers a filter the steps use: equals, in, `not is null`, and the time comparisons on ISO strings
+ * (all in UTC, so they compare as text).
+ */
+function matches(row: Record<string, unknown>, [kind, column, value]: [string, string, unknown]): boolean {
+  const field = row[column];
+  if (kind === 'eq') return field === value;
+  if (kind === 'in') return (value as unknown[]).includes(field);
+  if (kind === 'not') return value === 'is.null' ? field !== null && field !== undefined : true;
+  if (kind === 'gt') return String(field) > String(value);
+  if (kind === 'lte') return String(field) <= String(value);
+  return true;
+}
+
 /** A confirmed, paid booking whose pickup is `pickupInHours` from now, paid a week before. */
 const bookingRow = (id: string, pickupInHours: number) => ({
   id, status: 'confirmed', payment_status: 'paid', rental_status: 'not_started', source: 'online',
   starts_at: hoursFromNow(pickupInHours), ends_at: hoursFromNow(pickupInHours + 48), paid_at: hoursFromNow(-24 * 7), created_at: hoursFromNow(-24 * 7),
   customer_email: `${id}@example.test`, locale: 'en',
+  // Made under the cancellation rules, as every booking made from this release on is.
+  cancellation_policy: MODERATE as Record<string, unknown> | null,
 });
 
 type World = {
@@ -209,13 +227,13 @@ type World = {
 };
 
 /**
- * With `filtered` the fake answers the bookings query as the database would for the equals and in filters, so a test can see
+ * With `filtered` the fake answers the bookings query as the database would for its filters (see matches), so a test can see
  * which bookings the function asks for; without it every booking comes back, to test what the function does with one.
  */
 function deadlineWorld(world: World, filtered = false) {
   const fake = fakeSupabase((call) => {
     if (call.table === 'bookings') {
-      const wanted = world.bookings.filter((b) => !filtered || call.filters.every(([kind, column, value]) => (kind === 'eq' ? (b as Record<string, unknown>)[column] === value : kind === 'in' ? (value as unknown[]).includes((b as Record<string, unknown>)[column]) : true)));
+      const wanted = world.bookings.filter((b) => !filtered || call.filters.every((f) => matches(b as Record<string, unknown>, f)));
       return { data: wanted };
     }
     if (call.table === 'booking_drivers') {
@@ -313,6 +331,27 @@ describe('enforceVerificationDeadlines', () => {
     expect(await enforceVerificationDeadlines(NOW)).toEqual({ cancelled: 0, alerted: 0, reminded: 0 });
     expect(cancelBooking).not.toHaveBeenCalled();
     expect(enqueueEmail).not.toHaveBeenCalled();
+  });
+
+  it('leaves alone a booking made before the cancellation rules (no cancellation_policy), even with a draft driver past the deadline', async () => {
+    const draft = (id: string) => driverRow({ id: 'd-' + id, status: 'draft', licence_number: '' });
+    const bookings = [{ ...bookingRow('old', 24), cancellation_policy: null }, { ...bookingRow('old-soon', 34), cancellation_policy: null }, bookingRow('new', 24)];
+    const fake = deadlineWorld({ bookings, drivers: Object.fromEntries(bookings.map((b) => [b.id, draft(b.id)])) }, true);
+    expect(await enforceVerificationDeadlines(NOW)).toEqual({ cancelled: 1, alerted: 0, reminded: 0 });
+    expect(cancelBooking).toHaveBeenCalledTimes(1);
+    expect(cancelBooking).toHaveBeenCalledWith(expect.objectContaining({ bookingId: 'new' }));
+    expect(enqueueEmail).not.toHaveBeenCalled();
+    expect(hasFilter(fake.calls.find((c) => c.table === 'bookings')!, 'not', 'cancellation_policy', 'is.null')).toBe(true);
+  });
+
+  it('leaves alone a booking whose pickup time has passed without the car being picked up', async () => {
+    const draft = (id: string) => driverRow({ id: 'd-' + id, status: 'draft', licence_number: '' });
+    const bookings = [bookingRow('past', -48), bookingRow('just-past', 0), bookingRow('waiting-past', -2)];
+    const fake = deadlineWorld({ bookings, drivers: { past: draft('past'), 'just-past': draft('just-past'), 'waiting-past': driverRow({ id: 'd-w', status: 'submitted' }) } }, true);
+    expect(await enforceVerificationDeadlines(NOW)).toEqual({ cancelled: 0, alerted: 0, reminded: 0 });
+    expect(cancelBooking).not.toHaveBeenCalled();
+    expect(enqueueEmail).not.toHaveBeenCalled();
+    expect(hasFilter(fake.calls.find((c) => c.table === 'bookings')!, 'gt', 'starts_at', NOW.toISOString())).toBe(true);
   });
 
   it('still acts on an online booking that was partly refunded', async () => {
@@ -499,12 +538,15 @@ describe('enforceVerificationDeadlines', () => {
 describe('cancelForExpiredPapers', () => {
   // "Now" is 20 March; pickups were on the 10th and the 12th.
   const NOW_PAPERS = new Date('2031-03-20T04:00:00Z');
-  const picked = (id: string, startsAtIso: string, vehicles: Record<string, string | null>) => ({ id, starts_at: startsAtIso, vehicles });
+  const picked = (id: string, startsAtIso: string, vehicles: Record<string, string | null>, policy: Record<string, unknown> | null = MODERATE) => ({
+    id, status: 'confirmed', rental_status: 'not_started', vehicle_id: 'car', starts_at: startsAtIso, cancellation_policy: policy, vehicles,
+  });
 
   function papersWorld(carsWithExpiredPaper: string[], bookings: ReturnType<typeof picked>[]) {
     const fake = fakeSupabase((call) => {
       if (call.table === 'vehicles') return { data: carsWithExpiredPaper.map((id) => ({ id })) };
-      if (call.table === 'bookings') return { data: bookings };
+      // Answered as the database would for the step's filters.
+      if (call.table === 'bookings') return { data: bookings.filter((b) => call.filters.every((f) => matches(b, f))) };
       return {};
     });
     state.client = fake.client;
@@ -539,6 +581,17 @@ describe('cancelForExpiredPapers', () => {
     expect(hasFilter(read, 'lte', 'starts_at', NOW_PAPERS.toISOString())).toBe(true);
     expect(read.filters.some(([kind, column, value]) => kind === 'in' && column === 'vehicle_id' && JSON.stringify(value) === '["car"]')).toBe(true);
     expect(hasFilter(read, 'order', 'starts_at', 'asc')).toBe(true);
+  });
+
+  it('leaves alone a booking made before the cancellation rules (no cancellation_policy)', async () => {
+    const fake = papersWorld(['car'], [
+      picked('old', '2031-03-10T02:00:00Z', { road_tax_expiry: '2031-03-01', insurance_expiry: '2032-01-01' }, null),
+      picked('new', '2031-03-10T02:00:00Z', { road_tax_expiry: '2031-03-01', insurance_expiry: '2032-01-01' }),
+    ]);
+    expect(await cancelForExpiredPapers(NOW_PAPERS)).toBe(1);
+    expect(cancelBooking).toHaveBeenCalledTimes(1);
+    expect(cancelBooking).toHaveBeenCalledWith(expect.objectContaining({ bookingId: 'new' }));
+    expect(hasFilter(fake.calls.find((c) => c.table === 'bookings')!, 'not', 'cancellation_policy', 'is.null')).toBe(true);
   });
 
   it('reads no bookings when no car has an expired paper', async () => {

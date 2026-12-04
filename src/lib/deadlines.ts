@@ -32,7 +32,9 @@ const failure = (step: string, bookingId: string, err: unknown) =>
   console.error(`[deadlines] ${step} failed`, bookingId, err instanceof Error ? err.message : 'error');
 
 /**
- * Enforces the verification deadline on bookings paid online (not made by hand, not unpaid) that are not ready for pickup.
+ * Enforces the verification deadline on bookings paid online (not made by hand, not unpaid), made under the cancellation
+ * rules (a booking made before them has no cancellation_policy and is left alone), whose pickup is still to come and
+ * that are not ready for pickup.
  * The deadline is verificationDeadline's: never sooner than 3 hours after the payment, the last move, or the moment the
  * step the renter owes became theirs. Past the deadline, a booking
  * the renter still owes something on is cancelled (cancelBooking, as 'deadline': the renter's late cancellation under
@@ -57,6 +59,10 @@ export async function enforceVerificationDeadlines(now: Date = new Date()): Prom
     // Only what the renter paid online: a booking the admin made by hand, or one not paid, is the admin's to handle.
     .eq('source', 'online')
     .in('payment_status', ['paid', 'partially_refunded'])
+    // Only bookings made under these rules (they carry their cancellation rule): one made before keeps the old
+    // behaviour, with no automatic cancellation. And only a pickup still to come: a past one is the admin's to close.
+    .not('cancellation_policy', 'is', null)
+    .gt('starts_at', now.toISOString())
     .lte('starts_at', new Date(now.getTime() + (hours + REMINDER_HOURS) * HOUR_MS).toISOString())
     .order('starts_at', { ascending: true })
     .limit(BATCH);
@@ -159,7 +165,8 @@ export async function lastMovedAt(bookingIds: string[]): Promise<Map<string, Dat
 type PaperBooking = Pick<Booking, 'id' | 'starts_at'> & { vehicles: Pick<Vehicle, 'road_tax_expiry' | 'insurance_expiry'> | Pick<Vehicle, 'road_tax_expiry' | 'insurance_expiry'>[] | null };
 
 /**
- * Cancels confirmed bookings that were not picked up and whose pickup time has arrived while the car's road tax or
+ * Cancels confirmed bookings made under the cancellation rules (one made before them, with no cancellation_policy, is
+ * left alone) that were not picked up and whose pickup time has arrived while the car's road tax or
  * insurance ran out before the pickup's date (Kuala Lumpur), the comparison the quote makes for the return date.
  * Cancelled with cancelBooking as 'expired_papers': the renter is refunded in full and the host answers for it. The
  * host and the admin are told by the emails cancelBooking queues. Up to 50 per run, oldest pickup first; one that fails
@@ -182,6 +189,8 @@ export async function cancelForExpiredPapers(now: Date = new Date()): Promise<nu
     .select('id, starts_at, vehicles(road_tax_expiry, insurance_expiry)')
     .eq('status', 'confirmed')
     .eq('rental_status', 'not_started')
+    // Only bookings made under these rules (they carry their cancellation rule); one made before is never cancelled here.
+    .not('cancellation_policy', 'is', null)
     .in('vehicle_id', carIds)
     .lte('starts_at', now.toISOString())
     .order('starts_at', { ascending: true })
