@@ -5,6 +5,8 @@ import { z } from 'zod';
 import { INVALID_INPUT, dbError, echo, str, type FormState, type Msg } from '@/lib/admin/form';
 import { audit } from '@/lib/audit';
 import { assertAdmin, type SessionUser } from '@/lib/auth';
+import { reverseRefundDeduction } from '@/lib/host/ledger';
+import { formatRM } from '@/lib/money';
 import { notifyRefund } from '@/lib/payments';
 import { createServiceClient } from '@/lib/supabase/server';
 import type { RefundPurpose } from '@/lib/types';
@@ -73,7 +75,8 @@ export async function completeRefundAction(_prev: FormState, form: FormData): Pr
 
 /**
  * Withdraws a refund that is waiting for a bank transfer (for example one with the wrong amount, or a deposit
- * release queued before a problem was found), with a reason. The database keeps the refund, marked failed as
+ * release queued before a problem was found), with a reason. What a rental refund took off the host's earning is
+ * given back (reverseRefundDeduction); when that cannot be written the refund stays cancelled and the admin is told. The database keeps the refund, marked failed as
  * cancelled, so it no longer counts against what can be refunded; a card refund is refused there. A deposit
  * that is not held comes back into the scheduled task's catch-up, and the admin can return it again from the
  * booking page; hold it first to keep it.
@@ -102,15 +105,30 @@ export async function cancelRefundAction(_prev: FormState, form: FormData): Prom
       metadata: { amount_sen: refund.amount_sen, purpose: refund.purpose },
     });
   }
+  // A rental refund that took something off the host's earning gives it back now it will not be paid. Also on a
+  // repeat, so a reversal that failed the first time is written then (it is never written twice).
+  const reversal = await reverseRefundDeduction({ refundId: refundId.data, actor });
   revalidatePath('/admin/refunds');
   revalidatePath('/admin');
+  if (reversal.status === 'recorded') revalidatePath('/admin/payouts');
   if (refund) {
     revalidatePath(`/admin/bookings/${refund.booking_id}`);
     revalidatePath(`/bookings/${refund.booking_id}`);
   }
 
+  const reversalFailed: Msg = [
+    'Potongan daripada pendapatan hos untuk bayaran balik ini tidak dapat dipulangkan. Rekodkan pelarasan di Bayaran kepada hos.',
+    'The deduction this refund made from the host’s earning could not be given back. Record an adjustment on Host payouts.',
+  ];
   if (data === 'duplicate') {
-    return { warn: ['Bayaran balik ini sudah dibatalkan. Tiada apa-apa diubah.', 'This refund was already cancelled. Nothing was changed.'] };
+    const again: Msg = ['Bayaran balik ini sudah dibatalkan. Tiada apa-apa diubah.', 'This refund was already cancelled. Nothing was changed.'];
+    return { warn: reversal.status === 'failed' ? [`${again[0]} ${reversalFailed[0]}`, `${again[1]} ${reversalFailed[1]}`] : again };
   }
-  return { ok: ['Bayaran balik dibatalkan. Ia tidak lagi menunggu pindahan bank.', 'The refund is cancelled. It is no longer waiting for a bank transfer.'] };
+  const done: Msg = ['Bayaran balik dibatalkan. Ia tidak lagi menunggu pindahan bank.', 'The refund is cancelled. It is no longer waiting for a bank transfer.'];
+  if (reversal.status === 'failed') return { ok: done, warn: reversalFailed };
+  if (reversal.status === 'recorded') {
+    const amount = formatRM(reversal.amountSen);
+    return { ok: [`${done[0]} ${amount} dipulangkan kepada pendapatan hos.`, `${done[1]} ${amount} given back to the host’s earning.`] };
+  }
+  return { ok: done };
 }

@@ -65,7 +65,7 @@ export async function refundAction(_prev: FormState, form: FormData): Promise<Fo
   // A deposit or service fee refund never does. Keyed on the refund, so a resubmit (or a retry after a failure) is safe.
   const deduction =
     purpose === 'rental' && form.get('deduct_from_host') === 'on' && result.refundId && result.status !== 'failed'
-      ? await deductRefundFromEarning({ bookingId: id, refundId: result.refundId, refundSen: amount, actor })
+      ? await deductRefundFromEarning({ refundId: result.refundId, actor })
       : null;
   if (deduction && deduction.status !== 'not_applicable') revalidatePath('/admin/payouts');
   const deductionNote = deductionMessage(deduction);

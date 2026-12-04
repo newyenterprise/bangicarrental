@@ -25,6 +25,7 @@ type Setup = { business?: boolean; rental_status?: string; commission_pct?: numb
 function setup(over: Setup = {}) {
   const ledger = over.ledger ?? [{ amount_sen: 21600, idempotency_key: `earning:${BOOKING}`, payout_id: null }];
   const f = fakeSupabase((call: FakeCall): FakeResult => {
+    if (call.table === 'refunds') return { data: { id: 'r1', booking_id: BOOKING, purpose: 'rental', amount_sen: 10000, status: 'pending' } };
     if (call.table === 'bookings') return { data: { id: BOOKING, host_id: 'host-1', rental_status: over.rental_status ?? 'returned', commission_pct: over.commission_pct === undefined ? 10 : over.commission_pct } };
     if (call.table === 'hosts') return { data: { is_business: over.business ?? false } };
     if (call.table === 'host_ledger') return { data: ledger };
@@ -50,7 +51,7 @@ describe('refundDeductionSen', () => {
 describe('deductRefundFromEarning', () => {
   it('writes one negative adjustment, keyed on the refund, for the refund less its commission', async () => {
     const f = setup();
-    expect(await deductRefundFromEarning({ bookingId: BOOKING, refundId: 'r1', refundSen: 10000, actor })).toEqual({ status: 'recorded', amountSen: 9000, paidOut: false });
+    expect(await deductRefundFromEarning({ refundId: 'r1', actor })).toEqual({ status: 'recorded', amountSen: 9000, paidOut: false });
     expect(entry(f)).toEqual({
       p_host_id: 'host-1', p_booking_id: BOOKING, p_kind: 'adjustment', p_amount_sen: -9000,
       p_note: 'Bayaran balik sewa kepada penyewa (RM100) / Rental refunded to the renter (RM100)', p_idempotency_key: 'refund-adjust:r1', p_actor: 'admin-1',
@@ -65,22 +66,22 @@ describe('deductRefundFromEarning', () => {
 
   it('is never written twice for one refund', async () => {
     const f = setup({ ledger: [{ amount_sen: 21600, idempotency_key: `earning:${BOOKING}`, payout_id: null }, { amount_sen: -9000, idempotency_key: 'refund-adjust:r1', payout_id: null }] });
-    expect(await deductRefundFromEarning({ bookingId: BOOKING, refundId: 'r1', refundSen: 10000, actor })).toEqual({ status: 'duplicate', amountSen: 9000, paidOut: false });
+    expect(await deductRefundFromEarning({ refundId: 'r1', actor })).toEqual({ status: 'duplicate', amountSen: 9000, paidOut: false });
     expect(entry(f)).toBeUndefined();
     expect(audit).not.toHaveBeenCalled();
   });
 
   it('says so when the earning was already paid out: the open entry comes off the next payout', async () => {
     setup({ ledger: [{ amount_sen: 21600, idempotency_key: `earning:${BOOKING}`, payout_id: 'payout-1' }] });
-    expect(await deductRefundFromEarning({ bookingId: BOOKING, refundId: 'r1', refundSen: 10000, actor })).toEqual({ status: 'recorded', amountSen: 9000, paidOut: true });
+    expect(await deductRefundFromEarning({ refundId: 'r1', actor })).toEqual({ status: 'recorded', amountSen: 9000, paidOut: true });
   });
 
   it('never takes off more than the earning, over all the refunds of the booking', async () => {
     const f = setup({ ledger: [{ amount_sen: 21600, idempotency_key: `earning:${BOOKING}`, payout_id: null }, { amount_sen: -20000, idempotency_key: 'refund-adjust:r0', payout_id: null }] });
-    expect(await deductRefundFromEarning({ bookingId: BOOKING, refundId: 'r1', refundSen: 10000, actor })).toMatchObject({ status: 'recorded', amountSen: 1600 });
+    expect(await deductRefundFromEarning({ refundId: 'r1', actor })).toMatchObject({ status: 'recorded', amountSen: 1600 });
     expect(entry(f)?.p_amount_sen).toBe(-1600);
     setup({ ledger: [{ amount_sen: 21600, idempotency_key: `earning:${BOOKING}`, payout_id: null }, { amount_sen: -21600, idempotency_key: 'refund-adjust:r0', payout_id: null }] });
-    expect(await deductRefundFromEarning({ bookingId: BOOKING, refundId: 'r1', refundSen: 10000, actor })).toEqual({ status: 'not_applicable', reason: 'nothing_left' });
+    expect(await deductRefundFromEarning({ refundId: 'r1', actor })).toEqual({ status: 'not_applicable', reason: 'nothing_left' });
   });
 
   it('does nothing for the business host, a booking not returned, or one whose earning was never recorded', async () => {
@@ -91,14 +92,14 @@ describe('deductRefundFromEarning', () => {
     ];
     for (const [over, reason] of cases) {
       const f = setup(over);
-      expect(await deductRefundFromEarning({ bookingId: BOOKING, refundId: 'r1', refundSen: 10000, actor })).toEqual({ status: 'not_applicable', reason });
+      expect(await deductRefundFromEarning({ refundId: 'r1', actor })).toEqual({ status: 'not_applicable', reason });
       expect(entry(f)).toBeUndefined();
     }
   });
 
   it('reports a failure to write', async () => {
     setup({ recorded: { error: { code: 'XX000', message: 'boom' } } });
-    expect(await deductRefundFromEarning({ bookingId: BOOKING, refundId: 'r1', refundSen: 10000, actor })).toEqual({ status: 'failed' });
+    expect(await deductRefundFromEarning({ refundId: 'r1', actor })).toEqual({ status: 'failed' });
   });
 });
 

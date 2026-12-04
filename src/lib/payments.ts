@@ -3,6 +3,7 @@ import Stripe from 'stripe';
 import { ensureAgreementCurrent } from './agreements';
 import { audit } from './audit';
 import { enqueueEmail } from './email/outbox';
+import { reverseRefundDeduction } from './host/ledger';
 import { billplzBaseUrl, createBill, deleteBill, getBill, type BillplzBill } from './billplz';
 import { env, type PaymentProvider } from './env';
 import type { Locale } from './i18n/config';
@@ -470,6 +471,12 @@ async function applyStripeRefund(refund: Stripe.Refund): Promise<string | null> 
   }
 
   await db.rpc('sync_refund_totals', { p_booking_id: row.booking_id });
+  if (status === 'failed') {
+    // A rental refund that took something off the host's earning gives it back (once). The failed status stands; a
+    // reversal that cannot be written throws, so Stripe delivers the event again and it is retried (and audited).
+    const reversal = await reverseRefundDeduction({ refundId: row.id, actor: null });
+    if (reversal.status === 'failed') throw new Error('refund deduction not given back');
+  }
   if (status === 'succeeded') {
     // A deposit refund also goes into the deposit ledger as returned (once; skipped for other purposes).
     // A failure throws, so the event is not recorded as handled and Stripe delivers it again.

@@ -3,6 +3,7 @@ import Stripe from 'stripe';
 import { audit } from './audit';
 import type { SessionUser } from './auth';
 import { enqueueEmail } from './email/outbox';
+import { reverseRefundDeduction } from './host/ledger';
 import { getStripe, mapRefundStatus, notifyRefund } from './payments';
 import { createServiceClient } from './supabase/server';
 import type { Booking, DepositTransaction, Payment, Refund, RefundPurpose } from './types';
@@ -121,6 +122,8 @@ export async function issueRefund(input: {
     const message = err instanceof Stripe.errors.StripeError ? (err.code ?? err.type) : 'refund_failed';
     await db.from('refunds').update({ status: 'failed', failure_reason: message, updated_at: new Date().toISOString() }).eq('id', request.refund_id);
     await audit({ actor: input.actor, action: 'refund.failed', bookingId: input.bookingId, entityType: 'refund', entityId: request.refund_id, metadata: { code: message } });
+    // Nothing is normally taken off the host for a refund that failed at once; if something was, it is given back.
+    await reverseRefundDeduction({ refundId: request.refund_id, actor: input.actor });
     return { ok: false, code: 'PROVIDER_FAILED' };
   }
 }
