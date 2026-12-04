@@ -44,6 +44,24 @@ export async function POST(request: Request) {
 
   const path = `${driver.owner_id}/${driver.id}/${kind}-${randomUUID()}.${type.ext}`;
   const db = createServiceClient();
+
+  // A new document means what was checked has changed: an approval or a pending review is withdrawn, exactly as when
+  // the details are saved, before the new file is stored, so an admin never approves a file they have not seen.
+  // updated_at moves either way, so a review page opened before this upload can no longer approve the driver.
+  const { data: withdrawn, error: withdrawError } = await db
+    .from('drivers')
+    .update({ status: 'draft', updated_at: new Date().toISOString() })
+    .eq('id', driver.id)
+    .in('status', ['approved', 'submitted'])
+    .select('id');
+  if (withdrawError) return fail('errUpload', 500);
+  if (withdrawn?.length) {
+    await audit({ actor: user, action: driver.status === 'approved' ? 'driver.approval_withdrawn' : 'driver.submission_withdrawn', entityType: 'driver', entityId: driver.id });
+  } else {
+    const { error: touchError } = await db.from('drivers').update({ updated_at: new Date().toISOString() }).eq('id', driver.id);
+    if (touchError) return fail('errUpload', 500);
+  }
+
   try {
     await uploadPrivate(BUCKETS.documents, path, bytes, type.mime);
   } catch {
@@ -65,21 +83,9 @@ export async function POST(request: Request) {
     await removeObjects(BUCKETS.documents, previous.map((p) => p.storage_path));
   }
 
-  // A new document means what was checked has changed: an approval or a pending review is
-  // withdrawn, exactly as when the details are saved. updated_at moves either way, so a review
-  // page opened before this upload can no longer approve the driver.
-  const now = new Date().toISOString();
-  const { data: withdrawn } = await db
-    .from('drivers')
-    .update({ status: 'draft', updated_at: now })
-    .eq('id', driver.id)
-    .in('status', ['approved', 'submitted'])
-    .select('id');
-  if (withdrawn?.length) {
-    await audit({ actor: user, action: driver.status === 'approved' ? 'driver.approval_withdrawn' : 'driver.submission_withdrawn', entityType: 'driver', entityId: driver.id });
-  } else {
-    await db.from('drivers').update({ updated_at: now }).eq('id', driver.id);
-  }
+  // updated_at moves again now the new file is in place: a review page opened while it was being stored shows the old
+  // file, so it can no longer approve the driver either.
+  await db.from('drivers').update({ updated_at: new Date().toISOString() }).eq('id', driver.id);
 
   await audit({ actor: user, action: 'document.uploaded', entityType: 'document', entityId: created.id, metadata: { kind, size_bytes: bytes.length, mime_type: type.mime } });
   return NextResponse.json({ ok: true, document: created }, { headers: { 'Cache-Control': 'no-store' } });

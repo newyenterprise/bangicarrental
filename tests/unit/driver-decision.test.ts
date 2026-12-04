@@ -37,12 +37,13 @@ function form(decision = 'approved') {
   return f;
 }
 
-function setup(overrides: Partial<Record<'decisionInsert' | 'driverUpdate', ReturnType<FakeHandler>>> = {}) {
+function setup(overrides: Partial<Record<'decisionInsert' | 'driverUpdate' | 'decisionDelete', ReturnType<FakeHandler>>> = {}) {
   const fake = fakeSupabase((call) => {
     if (call.table === 'drivers' && call.op === 'select') return { data: driverRow };
     if (call.table === 'documents') return { data: docs };
     if (call.table === 'verification_decisions' && call.op === 'insert') return overrides.decisionInsert ?? { data: { id: 'decision-1' } };
     if (call.table === 'drivers' && call.op === 'update') return overrides.driverUpdate ?? { data: [{ id: DRIVER }] };
+    if (call.table === 'verification_decisions' && call.op === 'delete') return overrides.decisionDelete ?? { data: [{ id: 'decision-1' }] };
     return {};
   });
   state.client = fake.client;
@@ -82,6 +83,21 @@ describe('decideDriverAction', () => {
     expect(result.error?.[1]).toMatch(/changed this driver/);
     expect(fake.calls.some((c) => c.table === 'verification_decisions' && c.op === 'delete')).toBe(true);
     expect(mocks.ensureAgreementCurrent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['fails', { error: { code: '57014' } }],
+    ['removes nothing', { data: [] }],
+  ])('tells the admin, and audits which decision row is left, when taking the decision back %s', async (_label, decisionDelete) => {
+    setup({ driverUpdate: { data: [] }, decisionDelete });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const result = await decideDriverAction({}, form());
+    expect(result.error?.[1]).toMatch(/Decision record decision-1 could not be taken back/);
+    expect(mocks.audit).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'driver.decision_rollback_failed', entityId: DRIVER, metadata: { decision_id: 'decision-1', decision: 'approved' } }),
+    );
+    expect(mocks.enqueueEmail).not.toHaveBeenCalled();
+    error.mockRestore();
   });
 
   it('still prepares the agreements when the renter cannot be looked up or emailed', async () => {

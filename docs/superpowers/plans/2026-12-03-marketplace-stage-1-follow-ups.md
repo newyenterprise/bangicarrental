@@ -28,10 +28,10 @@ The deploy steps and the pre-flight and post-deploy queries are in `README.md` (
 
 - ~~**Agreement page:** when the agreement is created while the renter opens `/bookings/{id}/agreement`, the page can say there is no agreement until it is reloaded. The booking page has the fix; this page reads through a different function. `src/app/(site)/bookings/[id]/agreement/page.tsx`.~~ Done in stage 2B (`agreementsForSigning`).
 - **Renaming the business** in Settings changes the name in agreements. Agreements made after this release for upcoming business bookings are then regenerated the next time they are checked, and the renter must sign again. The settings page does not warn about this.
-- **Driver review:** if the rollback of a decision row fails, a decision row is left without a driver change. `src/app/admin/review/actions.ts`.
+- ~~**Driver review:** if the rollback of a decision row fails, a decision row is left without a driver change. `src/app/admin/review/actions.ts`.~~ Done in stage 2B: the admin is told and the audit log names the row.
 - **Adding an approved driver to a signed booking** when no agreement template is published leaves the old signed agreement current.
-- **Document upload** stores the new file before withdrawing the driver's approval, a very short window in which an admin could approve a file they have not seen.
-- **`claimBookings`** stops at the first claimed booking with a main driver, even when that driver could not be claimed.
+- ~~**Document upload** stores the new file before withdrawing the driver's approval, a very short window in which an admin could approve a file they have not seen.~~ Done in stage 2B.
+- ~~**`claimBookings`** stops at the first claimed booking with a main driver, even when that driver could not be claimed.~~ Done in stage 2B.
 - **Driver selection** on a booking is several database calls, not one, and needs JavaScript.
 - **A driver created from a booking page** is not ticked onto that booking automatically. There is no "delete this driver from my account".
 - **Handover:** correcting the pickup mileage is not checked against an existing return reading. Hosts get one "not ready" message that does not say which condition is missing.

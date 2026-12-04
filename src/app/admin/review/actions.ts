@@ -23,6 +23,11 @@ const CHANGED: Msg = [
   'Penyewa telah mengubah pemandu ini sejak halaman dibuka. Muat semula dan semak semula.',
   'The renter changed this driver since the page was opened. Reload and check again.',
 ];
+/** The decision did not happen, but its row in the driver's review history could not be taken back. */
+const ROLLBACK_FAILED = (id: string): Msg => [
+  `Keputusan tidak dibuat dan pemandu tidak berubah. Rekod keputusan ${id} tidak dapat dibuang, jadi sejarah semakan mungkin menunjukkannya; abaikan rekod itu. Muat semula dan semak semula.`,
+  `The decision was not made and the driver did not change. Decision record ${id} could not be taken back, so the review history may show it; disregard that record. Reload and check again.`,
+];
 
 async function admin(): Promise<SessionUser | null> {
   try {
@@ -95,8 +100,14 @@ export async function decideDriverAction(_prev: FormState, form: FormData): Prom
     .eq('updated_at', driver.updated_at)
     .select('id');
   if (updateError || !updated?.length) {
-    // The driver was not changed, so the decision did not happen.
-    await db.from('verification_decisions').delete().eq('id', row.id);
+    // The driver was not changed, so the decision did not happen: its row is taken back. When that fails too, the
+    // admin is told, and the audit log records which row is left without a change to the driver.
+    const { data: removed, error: rollbackError } = await db.from('verification_decisions').delete().eq('id', row.id).select('id');
+    if (rollbackError || !removed?.length) {
+      console.error('[review] decision row left after a failed decision', row.id, rollbackError?.code ?? 'no row');
+      await audit({ actor, action: 'driver.decision_rollback_failed', entityType: 'driver', entityId: driver.id, metadata: { decision_id: row.id, decision } });
+      return { error: ROLLBACK_FAILED(row.id), values };
+    }
     return { error: updateError ? GENERIC_ERROR : CHANGED, values };
   }
   // The audit entry records who decided what, never the identity number or document contents.

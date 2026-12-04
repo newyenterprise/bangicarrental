@@ -66,6 +66,8 @@ export async function claimBookings(user: SessionUser): Promise<void> {
 
   // An account with no driver of its own takes the main driver of its most recent
   // claimed booking, so the next paid booking reuses that driver instead of adding another.
+  // Each claimed booking is tried in turn: a main driver that could not be claimed (it
+  // belongs to another account) is passed over for the next booking's.
   const { data: self } = await db.from('drivers').select('id').eq('owner_id', user.id).eq('is_self', true).maybeSingle();
   if (self) return;
   const latest = [...claimed].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
@@ -73,8 +75,8 @@ export async function claimBookings(user: SessionUser): Promise<void> {
     const primary = (links ?? []).find((l) => l.booking_id === booking.id && l.is_primary);
     if (!primary) continue;
     // owner_id is checked again so only a driver that now belongs to this account is marked.
-    await db.from('drivers').update({ is_self: true }).eq('id', primary.driver_id).eq('owner_id', user.id);
-    break;
+    const { data: marked } = await db.from('drivers').update({ is_self: true }).eq('id', primary.driver_id).eq('owner_id', user.id).select('id');
+    if (marked?.length) break;
   }
 }
 
