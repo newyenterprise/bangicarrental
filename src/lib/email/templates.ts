@@ -213,9 +213,19 @@ const SETTLEMENT_STEP: Record<string, string> = {
 /** What a refund returns, for the operator's bilingual alerts. */
 const ADMIN_REFUND_PURPOSE: Record<string, string> = {
   rental: 'Sewa / Rental',
+  rental_delivery: 'Sewa dan penghantaran / Rental and delivery',
   service_fee: 'Caj perkhidmatan / Service fee',
   deposit: 'Deposit / Deposit',
 };
+
+/**
+ * The key of a refund's purpose for its wording: a rental refund of a booking with delivery fees is named the rental
+ * and delivery, since the fees are refunded under the rental purpose. An old email with no purpose is a rental refund.
+ */
+function refundPurposeKey(purpose: string, booking: Pick<Booking, 'pickup_fee_sen' | 'return_fee_sen'>): string {
+  const key = purpose === 'service_fee' || purpose === 'deposit' ? purpose : 'rental';
+  return key === 'rental' && (booking.pickup_fee_sen ?? 0) + (booking.return_fee_sen ?? 0) > 0 ? 'rental_delivery' : key;
+}
 
 export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmail {
   const { booking } = ctx;
@@ -343,8 +353,13 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
       const refund = typeof data.refund === 'object' && data.refund !== null ? (data.refund as Record<string, unknown>) : null;
       if (refund) {
         const sen = (key: string) => (typeof refund[key] === 'number' ? (refund[key] as number) : 0);
+        const outcome = typeof data.outcome === 'object' && data.outcome !== null ? (data.outcome as Record<string, unknown>) : null;
+        // The delivery fees go back in the rental refund; shown on their own line, as on the page the renter confirmed.
+        const deliverySen = Math.min(sen('rental_sen'), typeof outcome?.deliveryRefundSen === 'number' ? outcome.deliveryRefundSen : 0);
+        const rentalSen = sen('rental_sen') - deliverySen;
         const rows: [string, string][] = [];
-        if (sen('rental_sen') > 0) rows.push([e.cancelledRefundRental, formatRM(sen('rental_sen'))]);
+        if (rentalSen > 0) rows.push([e.cancelledRefundRental, formatRM(rentalSen)]);
+        if (deliverySen > 0) rows.push([e.cancelledRefundDelivery, formatRM(deliverySen)]);
         if (sen('service_fee_sen') > 0) rows.push([e.cancelledRefundServiceFee, formatRM(sen('service_fee_sen'))]);
         if (sen('deposit_sen') > 0) rows.push([e.cancelledRefundDeposit, formatRM(sen('deposit_sen'))]);
         if (rows.length > 0) {
@@ -353,8 +368,7 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
         } else {
           blocks.push({ p: e.cancelledRefundNone });
         }
-        const outcome = typeof data.outcome === 'object' && data.outcome !== null ? (data.outcome as Record<string, unknown>) : null;
-        if (outcome && typeof outcome.refundPct === 'number' && outcome.refundPct < 100 && sen('rental_sen') > 0 && (str('by') === 'renter' || str('by') === 'admin_policy' || str('by') === 'deadline' || str('by') === 'no_show')) {
+        if (outcome && typeof outcome.refundPct === 'number' && outcome.refundPct < 100 && rentalSen > 0 && (str('by') === 'renter' || str('by') === 'admin_policy' || str('by') === 'deadline' || str('by') === 'no_show')) {
           blocks.push({ p: fmt(e.cancelledPartial, { pct: outcome.refundPct }) });
         }
         if (rows.length > 0) {
@@ -381,7 +395,7 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
     // A refund the admin paid by bank transfer names the transfer's reference; a card refund went back to the original payment method.
     case 'refund_issued': {
       const amount = typeof data.amount_sen === 'number' ? formatRM(data.amount_sen) : '';
-      const purpose = e.refundPurpose[str('purpose') as keyof typeof e.refundPurpose] ?? e.refundPurpose.rental;
+      const purpose = e.refundPurpose[refundPurposeKey(str('purpose'), booking) as keyof typeof e.refundPurpose];
       const transfer = str('transfer_reference');
       const blocks: Block[] = [greeting, { p: fmt(transfer ? e.refundTransferBody : e.refundBody, { amount, purpose }) }];
       if (str('reason')) blocks.push({ p: e.refundReason }, { quote: str('reason') });
@@ -393,7 +407,7 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
     // Never the account number: the renter enters it on the site, and only the admin refund queue shows it.
     case 'refund_bank_details_needed': {
       const amount = typeof data.amount_sen === 'number' ? formatRM(data.amount_sen) : '';
-      const purpose = e.refundPurpose[str('purpose') as keyof typeof e.refundPurpose] ?? e.refundPurpose.rental;
+      const purpose = e.refundPurpose[refundPurposeKey(str('purpose'), booking) as keyof typeof e.refundPurpose];
       return done(fmt(e.refundBankSubject, { reference }), [
         greeting,
         { p: fmt(e.refundBankBody, { amount, purpose }) },
@@ -440,7 +454,7 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
         {
           p: 'Bayaran ini tidak boleh dipulangkan secara automatik. Buat pindahan bank kepada penyewa, kemudian rekodkan rujukannya. / This payment cannot be refunded automatically. Make a bank transfer to the renter, then record its reference.',
         },
-        { rows: [['Jumlah / Amount', amount], ['Untuk / For', ADMIN_REFUND_PURPOSE[str('purpose')] ?? ADMIN_REFUND_PURPOSE.rental], ['Sebab / Reason', str('reason') || '-']] },
+        { rows: [['Jumlah / Amount', amount], ['Untuk / For', ADMIN_REFUND_PURPOSE[refundPurposeKey(str('purpose'), booking)]], ['Sebab / Reason', str('reason') || '-']] },
         summary,
         { button: ['Buka tempahan / Open booking', adminUrl] },
       ]);

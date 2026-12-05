@@ -393,6 +393,31 @@ describe('emails', () => {
       expect(email.text).toContain('Kereta rosak');
     });
 
+    it.each([
+      ['ms', 'Bayaran balik sewa: RM150', 'Bayaran balik penghantaran dan pengambilan: RM79.50', 'Jumlah bayaran balik: RM429.50'],
+      ['en', 'Rental refund: RM150', 'Delivery and collection refund: RM79.50', 'Total refund: RM429.50'],
+    ] as const)('shows the delivery fees on their own line, apart from the rental refunded under the rule (%s)', (locale, rental, delivery, total) => {
+      // Review Focus 3: RM300 rental, KLIA pickup RM50 and address return RM29.50, Moderate, two days ahead.
+      const email = renderEmail('booking_cancelled', {
+        booking: booking({ rental_total_sen: 30000, pickup_fee_sen: 5000, return_fee_sen: 2950 }), modelName: 'Nissan Serena', settings, locale, appUrl: 'https://x.test',
+        data: {
+          by: 'renter', method: 'card',
+          outcome: { refundPct: 50, rentalRefundSen: 15000, deliveryRefundSen: 7950 },
+          refund: { rental_sen: 22950, service_fee_sen: 0, deposit_sen: 20000, total_sen: 42950 },
+        },
+      });
+      for (const text of [rental, delivery, total]) expect(email.text).toContain(text);
+      expect(email.text).not.toContain('RM229.50');
+    });
+
+    it('has no delivery line for a booking without delivery fees, or an outcome stored before them', () => {
+      for (const outcome of [{ refundPct: 50, deliveryRefundSen: 0 }, { refundPct: 50 }]) {
+        const email = cancelled('en', { by: 'renter', outcome, refund, method: 'card' });
+        expect(email.text).toContain('Rental refund: RM120');
+        expect(email.text).not.toContain('Delivery and collection refund');
+      }
+    });
+
     it('says no refund is due when nothing goes back, and still renders an older queued email without the refund', () => {
       const none = cancelled('en', { by: 'renter', refund: { rental_sen: 0, service_fee_sen: 0, deposit_sen: 0, total_sen: 0 }, method: 'card' });
       expect(none.text).toContain('No refund is due');
@@ -481,6 +506,19 @@ describe('emails', () => {
 
     it('treats an old email with no purpose as a rental refund', () => {
       expect(issued('en', {}).text).toContain('for the rental');
+    });
+
+    it.each([
+      ['ms', 'untuk sewa dan penghantaran'],
+      ['en', 'for the rental and delivery'],
+    ] as const)('names a rental refund of a booking with delivery fees as the rental and delivery (%s)', (locale, named) => {
+      const delivered = booking({ pickup_fee_sen: 5000, return_fee_sen: 0 });
+      const args = { booking: delivered, modelName: 'Nissan Serena', settings, locale, appUrl: 'https://x.test', data: { amount_sen: 20000, purpose: 'rental', reason: 'x' } };
+      expect(renderEmail('refund_issued', args).text).toContain(named);
+      expect(renderEmail('refund_bank_details_needed', args).text).toContain(named);
+      expect(renderEmail('admin_refund_pending', { ...args, locale: 'ms' }).text).toContain('Sewa dan penghantaran / Rental and delivery');
+      // A deposit refund of the same booking is still the deposit.
+      expect(renderEmail('refund_issued', { ...args, data: { ...args.data, purpose: 'deposit' } }).text).toContain(locale === 'ms' ? 'untuk deposit' : 'for the deposit');
     });
   });
 
