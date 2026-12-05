@@ -262,7 +262,7 @@ describe('paying for an accepted request', () => {
         return {};
       }
       if (call.table === 'payments' && call.op === 'select' && hasFilter(call, 'in', 'status')) return { data: inserted ? withStatus(open.after) : withStatus(open.before) };
-      if (call.table === 'payments' && call.op === 'select') return { count: 1 };
+      if (call.table === 'payments' && call.op === 'select') return { data: { booking_id: BOOKING_ID }, count: 1 };
       return {};
     });
   }
@@ -385,6 +385,71 @@ describe('paying for an accepted request', () => {
     expect(await payForAcceptedRequest(BOOKING_ID, RENTER)).toBe('https://billplz.test/bills/bill_old');
     expect(state.bills).toEqual([]);
     expect(fake.calls.some((c) => c.table === 'payments' && c.op === 'insert')).toBe(false);
+  });
+
+  describe('when the renter picks a method and a checkout is already open', () => {
+    const both = () => {
+      state.launch = { ...state.launch, provider: 'billplz', backup: 'stripe', methods: ['billplz', 'stripe'] };
+    };
+    const old = { before: [{ provider: 'billplz', checkout_session_id: 'bill_old' }] };
+
+    it('reopens it when the pick is the same provider, or when nothing was picked', async () => {
+      both();
+      const fake = paying(accepted({ pay_by: hours(6) }), old);
+      expect(await payForAcceptedRequest(BOOKING_ID, RENTER, 'billplz')).toBe('https://billplz.test/bills/bill_old');
+      expect(await payForAcceptedRequest(BOOKING_ID, RENTER)).toBe('https://billplz.test/bills/bill_old');
+      expect(deleteBill).not.toHaveBeenCalled();
+      expect(state.stripeArgs).toBeNull();
+      expect(fake.calls.some((c) => c.table === 'payments' && c.op === 'insert')).toBe(false);
+    });
+
+    it('closes it and starts the checkout of the other provider when the pick is the other provider', async () => {
+      both();
+      deleteBill.mockImplementationOnce(async (id: string) => {
+        state.billState[id] = { state: 'deleted', paid: false };
+        return true;
+      });
+      const fake = paying(accepted({ pay_by: hours(6) }), old);
+      expect(await payForAcceptedRequest(BOOKING_ID, RENTER, 'stripe')).toBe('https://checkout.stripe.test/cs_test_1');
+      expect(deleteBill).toHaveBeenCalledWith('bill_old');
+      expect(state.bills).toEqual([]);
+      expect(fake.calls.find((c) => c.table === 'payments' && c.op === 'insert')?.payload).toMatchObject({ provider: 'stripe', checkout_session_id: 'cs_test_1' });
+      // The old bill is marked ended, as for any closed checkout.
+      expect(fake.calls.some((c) => c.table === 'payments' && c.op === 'update' && hasFilter(c, 'eq', 'checkout_session_id', 'bill_old'))).toBe(true);
+    });
+
+    it('starts nothing and says the first payment is still open when the provider will not close it', async () => {
+      both();
+      deleteBill.mockImplementationOnce(async () => false);
+      const fake = paying(accepted({ pay_by: hours(6) }), old);
+      const error = await payForAcceptedRequest(BOOKING_ID, RENTER, 'stripe').catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(PayRefused);
+      expect(error).toMatchObject({ code: 'CHECKOUT_OPEN', method: 'billplz' });
+      expect(state.stripeArgs).toBeNull();
+      expect(state.bills).toEqual([]);
+      expect(fake.calls.some((c) => c.table === 'payments' && c.op === 'insert')).toBe(false);
+    });
+
+    it('starts nothing when the first payment cannot be checked after the close', async () => {
+      both();
+      deleteBill.mockImplementationOnce(async (id: string) => {
+        state.billState[id] = 'unreachable';
+        return true;
+      });
+      paying(accepted({ pay_by: hours(6) }), old);
+      expect(await refusal(payForAcceptedRequest(BOOKING_ID, RENTER, 'stripe'))).toBe('CHECKOUT_OPEN');
+      expect(state.stripeArgs).toBeNull();
+    });
+
+    it('starts nothing, and closes nothing, when the first payment was made meanwhile', async () => {
+      both();
+      state.billState = { bill_old: { state: 'paid', paid: true } };
+      const fake = paying(accepted({ pay_by: hours(6) }), old);
+      expect(await refusal(payForAcceptedRequest(BOOKING_ID, RENTER, 'stripe'))).toBe('PAYMENT_STARTED');
+      expect(deleteBill).not.toHaveBeenCalled();
+      expect(state.stripeArgs).toBeNull();
+      expect(fake.calls.some((c) => c.table === 'payments' && c.op === 'insert')).toBe(false);
+    });
   });
 
   it('never starts a second checkout while the first may still be paid or cannot be checked', async () => {

@@ -171,8 +171,8 @@ export async function cancelOwnBookingAction(_prev: CancelState, form: FormData)
 
 /** Error keys of the "Pay now" form: d.bookingRequest[...] or d.errors[...]. */
 export type PayState = {
-  error?: 'payClosed' | 'notPayable' | 'PAYMENT_UNAVAILABLE' | 'METHOD_UNAVAILABLE' | 'SIGN_IN_REQUIRED';
-  /** With METHOD_UNAVAILABLE: the payment method that could not be started. */
+  error?: 'payClosed' | 'notPayable' | 'PAYMENT_UNAVAILABLE' | 'METHOD_UNAVAILABLE' | 'CHECKOUT_OPEN' | 'SIGN_IN_REQUIRED';
+  /** With METHOD_UNAVAILABLE: the method that could not be started. With CHECKOUT_OPEN: the method already started. */
   method?: PaymentProvider;
 };
 
@@ -194,7 +194,7 @@ export async function payRequestAction(_prev: PayState, form: FormData): Promise
     if (code === 'PAYMENT_STARTED') redirect(`/book/status?b=${bookingId}`);
     revalidatePath(`/bookings/${bookingId}`);
     if (code === 'PAY_WINDOW_CLOSED') return { error: 'payClosed' };
-    if (code === 'METHOD_UNAVAILABLE' && err instanceof PayRefused) return { error: code, method: err.method };
+    if ((code === 'METHOD_UNAVAILABLE' || code === 'CHECKOUT_OPEN') && err instanceof PayRefused) return { error: code, method: err.method };
     if (code === 'NOT_FOUND' || code === 'NOT_PAYABLE') return { error: 'notPayable' };
     return { error: 'PAYMENT_UNAVAILABLE' };
   }

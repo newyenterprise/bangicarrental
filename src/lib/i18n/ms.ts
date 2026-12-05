@@ -673,6 +673,7 @@ export const ms = {
     BOOKINGS_CLOSED: 'Tempahan belum dibuka. Sila cuba lagi tidak lama lagi.',
     PAYMENT_UNAVAILABLE: 'Bayaran online tidak tersedia buat masa ini. Sila cuba sebentar lagi.',
     METHOD_UNAVAILABLE: 'Bayaran melalui {method} tidak tersedia buat masa ini. Cuba kaedah yang lain.',
+    CHECKOUT_OPEN: 'Anda sudah memulakan bayaran melalui {method}. Selesaikan bayaran itu, atau cuba lagi dalam beberapa minit.',
     SIGN_IN_REQUIRED: 'Sesi anda telah tamat. Sila masuk semula untuk teruskan.',
     REQUEST_ONLY: 'Kereta ini menerima tempahan melalui permintaan sahaja. Muat semula halaman dan hantar permintaan.',
     INSTANT_ONLY: 'Kereta ini kini boleh ditempah terus. Muat semula halaman dan bayar untuk menempah.',

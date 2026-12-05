@@ -100,10 +100,10 @@ export async function lapseRequests(): Promise<number> {
 }
 
 /** Why an accepted request cannot be paid now. */
-export type PayRefusal = 'NOT_FOUND' | 'NOT_PAYABLE' | 'PAY_WINDOW_CLOSED' | 'PAYMENT_UNAVAILABLE' | 'PAYMENT_STARTED' | 'METHOD_UNAVAILABLE';
+export type PayRefusal = 'NOT_FOUND' | 'NOT_PAYABLE' | 'PAY_WINDOW_CLOSED' | 'PAYMENT_UNAVAILABLE' | 'PAYMENT_STARTED' | 'METHOD_UNAVAILABLE' | 'CHECKOUT_OPEN';
 
 export class PayRefused extends Error {
-  /** `method` is set with METHOD_UNAVAILABLE: the payment method the renter chose, which could not be started. */
+  /** `method` is set with METHOD_UNAVAILABLE (the method the renter chose, which could not be started) and with CHECKOUT_OPEN (the method of the checkout that is still open). */
   constructor(
     readonly code: PayRefusal,
     readonly method?: PaymentProvider,
@@ -194,14 +194,30 @@ export async function payForAcceptedRequest(bookingId: string, user: SessionUser
   // A delayed payment waiting for the bank is a payment started: never a second checkout beside it.
   if (live.some((checkout) => checkout.status === 'processing')) throw new PayRefused('PAYMENT_STARTED');
   const [existing] = live;
+  const launch = await getLaunchStatus();
   if (existing) {
-    const url = await resumeUrl(existing);
-    if (url) return url;
+    // The renter picked the other method than the checkout already open: the pick is honoured, never the old checkout.
+    const switching = !!method && method !== existing.provider && launch.methods.includes(method);
+    if (!switching) {
+      const url = await resumeUrl(existing);
+      if (url) return url;
+    }
     let outcome: Awaited<ReturnType<typeof syncPayment>>;
     try {
       outcome = await syncPayment(existing);
     } catch {
       throw new PayRefused('PAYMENT_UNAVAILABLE');
+    }
+    if (switching && outcome === 'open') {
+      // Not paid meanwhile: close it, and go on only once the provider confirms it can no longer be paid. Never two
+      // checkouts that can be paid for one booking, and never the old one handed back after the renter picked the other.
+      await closeCheckout(existing);
+      try {
+        outcome = await syncPayment(existing);
+      } catch {
+        outcome = 'open';
+      }
+      if (outcome === 'open') throw new PayRefused('CHECKOUT_OPEN', existing.provider as PaymentProvider);
     }
     // Paid, processing or flagged: the status page tells the renter where it stands.
     if (outcome !== 'expired') throw new PayRefused(outcome === 'open' ? 'PAYMENT_UNAVAILABLE' : 'PAYMENT_STARTED');
@@ -209,7 +225,6 @@ export async function payForAcceptedRequest(bookingId: string, user: SessionUser
     booking = await payableBooking(bookingId, user);
   }
 
-  const launch = await getLaunchStatus();
   if (launch.paymentMode === 'unconfigured') throw new PayRefused('PAYMENT_UNAVAILABLE');
 
   const db = createServiceClient();

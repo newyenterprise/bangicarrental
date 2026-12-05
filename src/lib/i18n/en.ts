@@ -671,6 +671,7 @@ export const en: Dict = {
     BOOKINGS_CLOSED: 'Bookings aren’t open yet. Please check back soon.',
     PAYMENT_UNAVAILABLE: 'Online payment isn’t available right now. Please try again shortly.',
     METHOD_UNAVAILABLE: 'Payment by {method} is not available right now. Try the other method.',
+    CHECKOUT_OPEN: 'You already started paying by {method}. Finish that payment, or try again in a few minutes.',
     SIGN_IN_REQUIRED: 'Your session has ended. Please sign in again to continue.',
     REQUEST_ONLY: 'This car takes bookings by request only. Reload the page and send a request.',
     INSTANT_ONLY: 'This car can now be booked straight away. Reload the page and pay to book.',

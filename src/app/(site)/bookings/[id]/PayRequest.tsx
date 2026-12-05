@@ -14,8 +14,8 @@ export function PayRequest({ bookingId, amount, methods }: { bookingId: string; 
   const error =
     state.error === 'payClosed' || state.error === 'notPayable'
       ? d.bookingRequest[state.error]
-      : state.error === 'METHOD_UNAVAILABLE'
-        ? fmt(d.errors.METHOD_UNAVAILABLE, { method: state.method === 'billplz' ? d.book.methodFpxShort : d.book.methodCardShort })
+      : state.error === 'METHOD_UNAVAILABLE' || state.error === 'CHECKOUT_OPEN'
+        ? fmt(d.errors[state.error], { method: state.method === 'billplz' ? d.book.methodFpxShort : d.book.methodCardShort })
         : state.error
           ? d.errors[state.error]
           : null;
@@ -23,7 +23,7 @@ export function PayRequest({ bookingId, amount, methods }: { bookingId: string; 
     <form action={action} className="mt-4" data-testid="pay-request">
       <input type="hidden" name="booking_id" value={bookingId} />
       <div className="mb-3">
-        <PaymentMethodChoice methods={methods} failed={state.error === 'METHOD_UNAVAILABLE' ? state.method : undefined} />
+        <PaymentMethodChoice methods={methods} failed={state.error === 'METHOD_UNAVAILABLE' ? state.method : undefined} preferred={state.error === 'CHECKOUT_OPEN' ? state.method : undefined} />
       </div>
       {error && (
         <p role="alert" className="notice notice-danger mb-3 text-sm font-semibold">
