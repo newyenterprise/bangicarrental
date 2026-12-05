@@ -20,6 +20,7 @@ vi.mock('next/navigation', () => ({
   },
 }));
 vi.mock('@/lib/email/outbox', () => ({ enqueueEmail: vi.fn() }));
+vi.mock('next/headers', () => ({ headers: async () => new Headers({ 'cf-connecting-ip': '198.51.100.40', 'x-forwarded-for': `192.0.2.${Math.floor(Math.random() * 250)}` }) }));
 vi.mock('@/lib/billplz', () => ({
   billplzBaseUrl: () => 'https://billplz.test',
   createBill: async (args: unknown) => {
@@ -48,6 +49,7 @@ vi.mock('stripe', () => {
 process.env.STRIPE_SECRET_KEY = 'sk_test_unit';
 const { createCheckout } = await import('@/lib/payments');
 const { startCheckout } = await import('@/app/(site)/book/actions');
+const { ADDRESS_LOOKUPS_PER_MINUTE, addressLookupAllowed } = await import('@/lib/trip');
 
 const booking = {
   id: 'b1',
@@ -280,6 +282,23 @@ describe('starting a checkout', () => {
     const fake = fakeSupabase((call) => (call.op === 'rpc' && call.table === 'book_vehicle' ? { data: held } : {}));
     state.client = fake.client;
     await expect(startCheckout({}, checkoutForm({ method: 'billplz' }))).rejects.toThrow('REDIRECT https://checkout.stripe.test/cs_test_1');
+  });
+
+  it('refuses an address once this client has looked up too many in a minute: no lookup, no hold, no payment', async () => {
+    const fake = fakeSupabase((call) =>
+      call.table === 'agreement_templates' ? { data: PLACES_READY } : call.op === 'rpc' && call.table === 'book_vehicle' ? { data: held } : {},
+    );
+    state.client = fake.client;
+    const address = { pickup: 'address', pickupPlaceId: 'pl_bangi', return: 'host' } as const;
+    for (let i = 0; i < ADDRESS_LOOKUPS_PER_MINUTE; i += 1) await addressLookupAllowed(address);
+
+    const result = await startCheckout({}, checkoutForm({ pickup: 'address', pickup_pid: 'pl_bangi' }));
+    expect(result).toEqual({ error: 'TOO_MANY_LOOKUPS', values: { name: 'Aina Binti Ali', email: 'aina@example.test', phone: '012-345 6789' } });
+    // The car's home is never read (so Google is never asked), and nothing is held or charged.
+    expect(fake.calls.some((c) => c.table === 'vehicles')).toBe(false);
+    expect(fake.calls.some((c) => c.table === 'book_vehicle')).toBe(false);
+    expect(state.stripeArgs).toBeNull();
+    expect(audit).not.toHaveBeenCalled();
   });
 
   it('refuses a form without the total the renter was shown', async () => {

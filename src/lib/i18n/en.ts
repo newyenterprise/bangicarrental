@@ -719,6 +719,7 @@ export const en: Dict = {
     NOT_IN_MALAYSIA: 'This address is outside Malaysia. Choose an address in Malaysia.',
     NO_ROUTE: 'We couldn’t find a road route to this address. Choose another address or place.',
     PLACE_NOT_FOUND: 'We couldn’t find that address. Search for it again and pick it from the suggestions.',
+    TOO_MANY_LOOKUPS: 'Too many address look-ups in a short time. Wait a minute and try again, or choose another place.',
     name: 'Enter your full name.',
     email: 'Enter a valid email address.',
     phone: 'Enter a valid phone number.',

@@ -10,8 +10,10 @@ const maps = vi.hoisted(() => {
 });
 vi.mock('@/lib/maps', () => maps);
 vi.mock('@/lib/supabase/server', () => ({ createServiceClient: () => null }));
+const request = vi.hoisted(() => ({ headers: {} as Record<string, string> }));
+vi.mock('next/headers', () => ({ headers: async () => new Headers(request.headers) }));
 
-const { readTripParams, resolveTrip } = await import('@/lib/trip');
+const { ADDRESS_LOOKUPS_PER_MINUTE, addressLookupAllowed, readTripParams, resolveTrip } = await import('@/lib/trip');
 
 const CAR = { id: '33333333-3333-4333-8333-333333333333', home_lat: 2.9553, home_lng: 101.7776 };
 const bangi = { placeId: 'pl_bangi', address: 'Seksyen 9, 43650 Bandar Baru Bangi, Selangor, Malaysia', location: { lat: 2.97, lng: 101.75 }, countryCode: 'MY' };
@@ -109,5 +111,29 @@ describe('resolveTrip', () => {
     expect(await resolveTrip({ pickup: 'address', return: 'host' }, CAR)).toEqual({ code: 'INVALID_TRIP' });
     expect(await resolveTrip({ pickup: 'address', pickupPlaceId: 'pl_bangi', return: 'host' }, { ...CAR, home_lat: null })).toEqual({ code: 'DELIVERY_UNAVAILABLE' });
     expect(maps.placeDetails).not.toHaveBeenCalled();
+  });
+});
+
+describe('addressLookupAllowed', () => {
+  const address = { pickup: 'address', pickupPlaceId: 'pl_bangi', return: 'host' } as const;
+
+  it('lets a client look addresses up a few times a minute, then refuses, whatever x-forwarded-for it sends', async () => {
+    for (let i = 0; i < ADDRESS_LOOKUPS_PER_MINUTE; i += 1) {
+      request.headers = { 'cf-connecting-ip': '198.51.100.30', 'x-forwarded-for': `192.0.2.${i}` };
+      expect(await addressLookupAllowed(address)).toBe(true);
+    }
+    request.headers = { 'cf-connecting-ip': '198.51.100.30', 'x-forwarded-for': '192.0.2.200' };
+    expect(await addressLookupAllowed(address)).toBe(false);
+    // Another client is not affected.
+    request.headers = { 'cf-connecting-ip': '198.51.100.31' };
+    expect(await addressLookupAllowed(address)).toBe(true);
+  });
+
+  it('never counts a trip with no address, which asks Google nothing', async () => {
+    request.headers = { 'cf-connecting-ip': '198.51.100.32' };
+    for (let i = 0; i < ADDRESS_LOOKUPS_PER_MINUTE * 2; i += 1) {
+      expect(await addressLookupAllowed({ pickup: 'klia_t1', return: 'host', flightNumber: 'MH1' })).toBe(true);
+    }
+    expect(await addressLookupAllowed(address)).toBe(true);
   });
 });

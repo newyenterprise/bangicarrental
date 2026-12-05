@@ -6,7 +6,7 @@ import { GENERIC_ERROR, INVALID_INPUT, echo, str, type FormState, type Msg } fro
 import { ensureAgreementCurrent, type EnsureResult } from '@/lib/agreements';
 import { audit } from '@/lib/audit';
 import { assertAdmin, type SessionUser } from '@/lib/auth';
-import { missingDocuments } from '@/lib/booking-state';
+import { driverCountriesComplete, missingDocuments } from '@/lib/booking-state';
 import { permitRequired } from '@/lib/countries';
 import { ownerContact, upcomingBookingsOfDriver } from '@/lib/drivers';
 import { enqueueEmail } from '@/lib/email/outbox';
@@ -67,7 +67,7 @@ export async function decideDriverAction(_prev: FormState, form: FormData): Prom
   const db = createServiceClient();
   const { data: driver } = await db
     .from('drivers')
-    .select('id, owner_id, full_name, status, updated_at, licence_country, permit_waived_at')
+    .select('id, owner_id, full_name, status, updated_at, nationality, licence_country, permit_waived_at')
     .eq('id', driverId.data)
     .maybeSingle();
   if (!driver) return { error: INVALID_INPUT, values };
@@ -75,6 +75,17 @@ export async function decideDriverAction(_prev: FormState, form: FormData): Prom
   if (driver.status === decision) return { warn: ['Keputusan ini sudah direkodkan.', 'This decision was already recorded.'] };
   if (new Date(driver.updated_at).getTime() !== new Date(seen).getTime()) return { error: CHANGED, values };
   if (decision === 'approved') {
+    // A passport driver submitted before the countries were asked has neither: whether a permit is needed is not
+    // known, so the renter adds them first (a backfilled MyKad driver is Malaysian with a Malaysian licence).
+    if (!driverCountriesComplete(driver)) {
+      return {
+        error: [
+          'Pemandu ini belum memberi kewarganegaraan dan negara lesen, jadi keperluan permit memandu antarabangsa tidak dapat disemak. Minta pembetulan supaya penyewa menambahnya.',
+          'This driver has not given their nationality and licence country, so whether they need an international driving permit cannot be checked. Request a correction so the renter adds them.',
+        ],
+        values,
+      };
+    }
     const { data: docs } = await db.from('documents').select('*').eq('driver_id', driver.id).eq('status', 'active');
     const lacking = missingDocuments(driver, (docs ?? []) as DocumentRow[]);
     if (lacking.length === 1 && lacking[0] === 'permit') {

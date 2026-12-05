@@ -1,6 +1,8 @@
 import 'server-only';
+import { headers } from 'next/headers';
 import { placesAgreementReady } from './launch';
 import { MapsUnavailable, placeDetails, roadDistanceMeters, type LatLng } from './maps';
+import { clientKey, takeToken } from './rate-limit';
 import { createServiceClient } from './supabase/server';
 import { parseKlLocal } from './time';
 import { PLACE_KINDS, type PlaceKind, type Trip, type TripCode, type TripLeg } from './trip-rules';
@@ -21,8 +23,11 @@ export type TripInput = {
   returnFlightNumber?: string;
 };
 
-/** Why a trip cannot be priced: a TripCode, or what went wrong looking an address up. A distance is never guessed. */
-export type TripResolveCode = TripCode | 'MAPS_UNAVAILABLE' | 'NOT_IN_MALAYSIA' | 'NO_ROUTE' | 'PLACE_NOT_FOUND';
+/**
+ * Why a trip cannot be priced: a TripCode, or what went wrong looking an address up (TOO_MANY_LOOKUPS: this client
+ * has asked for too many address look-ups in the last minute). A distance is never guessed.
+ */
+export type TripResolveCode = TripCode | 'MAPS_UNAVAILABLE' | 'NOT_IN_MALAYSIA' | 'NO_ROUTE' | 'PLACE_NOT_FOUND' | 'TOO_MANY_LOOKUPS';
 
 /** Where a car is kept. Read on the server only and never sent to the browser. */
 export type CarHome = { id: string; home_lat: number | null; home_lng: number | null };
@@ -128,6 +133,22 @@ export async function resolveTrip(input: TripInput, car: CarHome): Promise<{ tri
   return { trip };
 }
 
+/**
+ * How many priced trips with an address one client may ask for in a minute, on the book page and when booking
+ * together. Each one is billed by Google (Place Details and a route per address), so a script reloading the book page
+ * must not run up the bill; a renter choosing places and booking needs only a few.
+ */
+export const ADDRESS_LOOKUPS_PER_MINUTE = 20;
+
+/**
+ * Takes one address look-up from this request's client allowance (see clientKey), before Google is asked anything.
+ * A trip with no address asks Google nothing and is never counted. False means refuse with TOO_MANY_LOOKUPS.
+ */
+export async function addressLookupAllowed(input: TripInput): Promise<boolean> {
+  if (!hasAddressLeg(input)) return true;
+  return takeToken(`trip:${clientKey(await headers())}`, ADDRESS_LOOKUPS_PER_MINUTE, 60_000);
+}
+
 /** Whether KLIA and address delivery may be offered now (see placesAgreementReady). Unreadable templates offer neither. */
 export async function placesAllowed(): Promise<boolean> {
   const { data, error } = await createServiceClient().from('agreement_templates').select('locale, version, body, status').eq('status', 'published');
@@ -143,12 +164,14 @@ export async function carHome(vehicleId: string): Promise<CarHome> {
 }
 
 /**
- * resolveTrip for a booking: KLIA and an address are refused while the agreement does not allow them, and the car's
- * home location is read only when a direction is an address.
+ * resolveTrip for a booking: KLIA and an address are refused while the agreement does not allow them, an address is
+ * refused while this client is over its look-up allowance (addressLookupAllowed), and the car's home location is read
+ * only when a direction is an address.
  */
 export async function resolveTripFor(vehicleId: string, input: TripInput): Promise<{ trip: Trip } | { code: TripResolveCode }> {
   const anyPlace = input.pickup !== 'host' || input.return !== 'host';
   if (anyPlace && !(await placesAllowed())) return { code: hasAddressLeg(input) ? 'DELIVERY_UNAVAILABLE' : 'KLIA_UNAVAILABLE' };
+  if (!(await addressLookupAllowed(input))) return { code: 'TOO_MANY_LOOKUPS' };
   const car = hasAddressLeg(input) ? await carHome(vehicleId) : { id: vehicleId, home_lat: null, home_lng: null };
   return resolveTrip(input, car);
 }

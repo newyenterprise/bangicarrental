@@ -142,7 +142,17 @@ export default async function AdminDriverReviewPage({ params }: PageProps<'/admi
                 compact
                 secondary
                 submitLabel={L('Ketepikan permit', 'Waive the permit')}
-                fields={[{ name: 'reason', label: L('Sebab', 'Reason'), type: 'textarea', required: true, rows: 2 }]}
+                fields={[
+                  {
+                    name: 'reason',
+                    label: L('Sebab', 'Reason'),
+                    type: 'textarea',
+                    required: true,
+                    rows: 2,
+                    // The reason goes to the audit log, which never holds identity or licence numbers.
+                    hint: L('Jangan tulis nombor kad pengenalan, pasport atau lesen di sini.', 'Do not write ID, passport or licence numbers here.'),
+                  },
+                ]}
               />
             </Disclosure>
           </div>

@@ -166,6 +166,38 @@ describe('decideDriverAction', () => {
       expect((await decideDriverAction({}, form())).ok).toBeDefined();
     });
   });
+
+  describe('a driver without both countries', () => {
+    it('refuses to approve a passport driver submitted before the countries were asked, and asks for a correction', async () => {
+      for (const countries of [
+        { nationality: null, licence_country: null },
+        { nationality: 'GB', licence_country: null },
+        { nationality: null, licence_country: 'GB' },
+      ]) {
+        driverRow = { ...baseDriver, ...countries } as unknown as typeof baseDriver;
+        const fake = setup();
+        const result = await decideDriverAction({}, form());
+        expect(result.error?.[1]).toMatch(/nationality and licence country.*Request a correction/);
+        expect(result.error?.[0]).toMatch(/Minta pembetulan/);
+        expect(fake.calls.some((c) => c.table === 'verification_decisions')).toBe(false);
+        expect(fake.calls.some((c) => c.table === 'drivers' && c.op === 'update')).toBe(false);
+      }
+    });
+
+    it('still lets the admin request the correction', async () => {
+      driverRow = { ...baseDriver, nationality: null, licence_country: null } as unknown as typeof baseDriver;
+      setup();
+      const f = form('correction_requested');
+      f.set('reason', 'Add your nationality and licence country.');
+      expect((await decideDriverAction({}, f)).ok).toBeDefined();
+    });
+
+    it('approves a MyKad driver backfilled as Malaysian with a Malaysian licence', async () => {
+      driverRow = { ...baseDriver, nationality: 'MY', licence_country: 'MY' };
+      setup();
+      expect((await decideDriverAction({}, form())).ok).toBeDefined();
+    });
+  });
 });
 
 describe('waivePermitAction', () => {

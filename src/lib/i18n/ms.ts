@@ -721,6 +721,7 @@ export const ms = {
     NOT_IN_MALAYSIA: 'Alamat ini di luar Malaysia. Pilih alamat di Malaysia.',
     NO_ROUTE: 'Kami tidak menemui laluan jalan raya ke alamat ini. Pilih alamat atau tempat lain.',
     PLACE_NOT_FOUND: 'Kami tidak menemui alamat itu. Cari semula dan pilih daripada cadangan.',
+    TOO_MANY_LOOKUPS: 'Terlalu banyak carian alamat dalam masa yang singkat. Tunggu seminit dan cuba lagi, atau pilih tempat lain.',
     name: 'Masukkan nama penuh anda.',
     email: 'Masukkan alamat emel yang sah.',
     phone: 'Masukkan nombor telefon yang sah.',

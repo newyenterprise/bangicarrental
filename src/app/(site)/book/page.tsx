@@ -10,11 +10,12 @@ import { describePolicy } from '@/lib/cancellation-rules';
 import { defaultPeriod, getPublicCar, getQuote, readPeriod } from '@/lib/catalogue';
 import { fmt } from '@/lib/i18n/config';
 import { getI18n } from '@/lib/i18n/server';
+import { mapsMode } from '@/lib/maps';
 import { formatRM } from '@/lib/money';
 import { priceBreakdown } from '@/lib/pricing';
 import { getLaunchStatus, getSettings, localized } from '@/lib/settings';
 import { formatDateTime } from '@/lib/time';
-import { carHome, farthestKm, hasAddressLeg, placesAllowed, readTripParams, resolveTrip, tripParams, type TripInput } from '@/lib/trip';
+import { addressLookupAllowed, carHome, farthestKm, hasAddressLeg, placesAllowed, readTripParams, resolveTrip, tripParams, type TripInput } from '@/lib/trip';
 import { effectiveOptions, placeLabel, type Trip } from '@/lib/trip-rules';
 import { CheckoutForm } from './CheckoutForm';
 import { PlacePicker, type ChosenPlaces, type OfferedPlaces } from './PlacePicker';
@@ -36,6 +37,7 @@ const PLACE_CODES = new Set([
   'NOT_IN_MALAYSIA',
   'NO_ROUTE',
   'PLACE_NOT_FOUND',
+  'TOO_MANY_LOOKUPS',
 ]);
 
 const isKlia = (kind: TripInput['pickup']) => kind === 'klia_t1' || kind === 'klia_t2';
@@ -125,12 +127,13 @@ export default async function BookPage({ searchParams }: PageProps<'/book'>) {
     );
   } else {
     const user = await getSessionUser();
-    // The places the car offers now, held to the owner's caps; KLIA and an address only while the agreement allows.
+    // The places the car offers now, held to the owner's caps; KLIA and an address only while the agreement allows,
+    // and an address only while the map service is set up (as on the car page).
     const options = effectiveOptions(car, settings);
     const allowed = options.kliaEnabled || options.deliveryEnabled ? await placesAllowed() : false;
     const offered: OfferedPlaces = {
       klia: options.kliaEnabled && allowed,
-      address: options.deliveryEnabled && allowed,
+      address: options.deliveryEnabled && allowed && mapsMode() !== 'off',
       kliaFeeSen: options.kliaFeeSen,
       baseFeeSen: options.baseFeeSen,
       perKmSen: options.perKmSen,
@@ -150,8 +153,11 @@ export default async function BookPage({ searchParams }: PageProps<'/book'>) {
     let code: string | null = null;
     let result: Awaited<ReturnType<typeof getQuote>> | null = null;
     if (!pending) {
-      // The car's home location is read on the server and used only to ask Google for the road distance.
-      const resolved = await resolveTrip(input, hasAddressLeg(input) ? await carHome(car.id) : { id: car.id, home_lat: null, home_lng: null });
+      // Each address priced is billed by Google, so a client asking too often is refused before Google is asked; then
+      // nothing is priced. The car's home location is read on the server and used only to ask for the road distance.
+      const resolved = !(await addressLookupAllowed(input))
+        ? ({ code: 'TOO_MANY_LOOKUPS' } as const)
+        : await resolveTrip(input, hasAddressLeg(input) ? await carHome(car.id) : { id: car.id, home_lat: null, home_lng: null });
       if ('code' in resolved) code = resolved.code;
       else {
         trip = resolved.trip;

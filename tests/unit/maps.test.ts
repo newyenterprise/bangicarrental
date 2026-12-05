@@ -128,6 +128,18 @@ describe('live placeDetails', () => {
     expect(await placeDetails('nope')).toBeNull();
   });
 
+  it('returns null for a malformed place id, which Google answers with 400', async () => {
+    fetchMock.mockResolvedValue(reply({ error: { code: 400, message: 'Not a valid Place ID: x', status: 'INVALID_ARGUMENT' } }, 400));
+    expect(await placeDetails('x')).toBeNull();
+  });
+
+  it('still throws MapsUnavailable on a 400 about the key, so a bad key is not taken for an unknown place', async () => {
+    fetchMock.mockResolvedValue(
+      reply({ error: { code: 400, message: 'API key not valid.', status: 'INVALID_ARGUMENT', details: [{ reason: 'API_KEY_INVALID' }] } }, 400),
+    );
+    await expect(placeDetails('abc')).rejects.toBeInstanceOf(MapsUnavailable);
+  });
+
   it('throws MapsUnavailable on other errors', async () => {
     fetchMock.mockResolvedValue(reply({}, 503));
     await expect(placeDetails('abc')).rejects.toBeInstanceOf(MapsUnavailable);

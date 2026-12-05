@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { autocomplete, mapsMode } from '@/lib/maps';
-import { takeToken } from '@/lib/rate-limit';
+import { clientKey, takeToken } from '@/lib/rate-limit';
 
 export const dynamic = 'force-dynamic';
 
@@ -14,9 +14,9 @@ const TOKEN = /^[A-Za-z0-9_-]{8,64}$/;
  * never an error, so the rest of the form keeps working.
  */
 export async function GET(request: Request) {
-  const forwarded = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
-  // Counted before anything else, so a script sending bad requests is slowed too.
-  if (!takeToken(`places:${forwarded || 'unknown'}`, 30, 60_000)) {
+  // Counted before anything else, so a script sending bad requests is slowed too. The key is the address Cloudflare
+  // saw, never the client's own x-forwarded-for (see clientKey).
+  if (!takeToken(`places:${clientKey(request.headers)}`, 30, 60_000)) {
     return NextResponse.json({ error: 'TOO_MANY_REQUESTS' }, { status: 429, headers: { ...NO_STORE, 'Retry-After': '60' } });
   }
 

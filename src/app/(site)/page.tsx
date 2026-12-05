@@ -5,9 +5,11 @@ import { SiteHeader } from '@/components/SiteChrome';
 import { carImage, defaultPeriod, getPublicModels, listPublicCars, readPeriod, type CarFilters, type PublicCar } from '@/lib/catalogue';
 import { fmt } from '@/lib/i18n/config';
 import { getI18n } from '@/lib/i18n/server';
+import { mapsMode } from '@/lib/maps';
 import { formatRM } from '@/lib/money';
 import { getLaunchStatus, getSettings } from '@/lib/settings';
 import { formatDateTime } from '@/lib/time';
+import { placesAllowed } from '@/lib/trip';
 
 type Query = Record<string, string | string[] | undefined>;
 
@@ -21,7 +23,11 @@ function wholeNumber(value: string | string[] | undefined, min: number, max: num
 export default async function HomePage({ searchParams }: PageProps<'/'>) {
   const params: Query = await searchParams;
   const { locale, d } = await getI18n();
-  const [models, settings, launch] = await Promise.all([getPublicModels(), getSettings(), getLaunchStatus()]);
+  const [models, settings, launch, placesReady] = await Promise.all([getPublicModels(), getSettings(), getLaunchStatus(), placesAllowed()]);
+  // KLIA and an address are offered only while the agreement names the places (and an address only while the map
+  // service is set up), as on the car and book pages: until then their filters are neither shown nor applied.
+  const kliaFilter = placesReady;
+  const deliveryFilter = placesReady && mapsMode() !== 'off';
   const defaults = defaultPeriod(settings.lead_time_hours);
   const hero = models.find((m) => m.status === 'bookable') ?? models[0];
   const period = readPeriod(params);
@@ -34,8 +40,8 @@ export default async function HomePage({ searchParams }: PageProps<'/'>) {
     seats: wholeNumber(params.seats, 1, 20),
     transmission: params.transmission === 'automatic' || params.transmission === 'manual' ? params.transmission : undefined,
     maxRateSen: maxRate === undefined ? undefined : maxRate * 100,
-    klia: params.klia === '1' ? true : undefined,
-    delivery: params.delivery === '1' ? true : undefined,
+    klia: kliaFilter && params.klia === '1' ? true : undefined,
+    delivery: deliveryFilter && params.delivery === '1' ? true : undefined,
   };
   const filtered = Object.values(filters).some((value) => value !== undefined);
   // Every listed car, so the filter only offers choices that exist and car types with no car can show as coming soon.
@@ -133,16 +139,22 @@ export default async function HomePage({ searchParams }: PageProps<'/'>) {
               <span className="field-label">{d.cars.filterMaxPrice}</span>
               <input name="max" type="number" inputMode="numeric" min={1} max={100000} step={1} defaultValue={maxRate ?? ''} className="field-input" />
             </label>
-            <div className="col-span-2 flex flex-wrap items-center gap-x-5 md:order-last md:col-span-5">
-              <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm font-semibold">
-                <input type="checkbox" name="klia" value="1" defaultChecked={!!filters.klia} className="h-5 w-5 accent-[#195642]" />
-                {d.cars.filterKlia}
-              </label>
-              <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm font-semibold">
-                <input type="checkbox" name="delivery" value="1" defaultChecked={!!filters.delivery} className="h-5 w-5 accent-[#195642]" />
-                {d.cars.filterDelivery}
-              </label>
-            </div>
+            {(kliaFilter || deliveryFilter) && (
+              <div className="col-span-2 flex flex-wrap items-center gap-x-5 md:order-last md:col-span-5">
+                {kliaFilter && (
+                  <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm font-semibold">
+                    <input type="checkbox" name="klia" value="1" defaultChecked={!!filters.klia} className="h-5 w-5 accent-[#195642]" />
+                    {d.cars.filterKlia}
+                  </label>
+                )}
+                {deliveryFilter && (
+                  <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm font-semibold">
+                    <input type="checkbox" name="delivery" value="1" defaultChecked={!!filters.delivery} className="h-5 w-5 accent-[#195642]" />
+                    {d.cars.filterDelivery}
+                  </label>
+                )}
+              </div>
+            )}
             <div className="col-span-2 flex flex-wrap items-center gap-2 md:col-span-1">
               <button type="submit" className="btn btn-secondary btn-sm">{d.cars.filterApply}</button>
               {(filtered || period) && (

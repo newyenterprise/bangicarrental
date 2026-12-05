@@ -119,6 +119,13 @@ export async function placeDetails(placeId: string, sessionToken?: string): Prom
     headers: { 'X-Goog-Api-Key': env.googleMapsApiKey, 'X-Goog-FieldMask': 'id,formattedAddress,location,addressComponents' },
   });
   if (response.status === 404) return null;
+  if (response.status === 400) {
+    // A malformed place id is answered 400 rather than 404: it is a place Google does not know. A 400 about the key
+    // (API_KEY_INVALID and the like) is a set-up fault, not the renter's place, so it stays "unavailable".
+    const body = await response.text().catch(() => '');
+    if (/API_KEY/.test(body)) throw new MapsUnavailable('Google Places answered 400 about the key');
+    return null;
+  }
   if (!response.ok) throw new MapsUnavailable(`Google Places answered ${response.status}`);
   const data = await readJson<{
     id?: string;
