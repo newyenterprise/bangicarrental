@@ -9,6 +9,12 @@ import type { Settings, Vehicle } from './types';
 export const PLACE_KINDS = ['host', 'klia_t1', 'klia_t2', 'address'] as const;
 export type PlaceKind = (typeof PLACE_KINDS)[number];
 
+/**
+ * A Google autocomplete session token: made in the browser for one address search, sent with the suggestions and then
+ * with the picked place, so Google bills the search as one session. The same pattern guards the suggestion route.
+ */
+export const SESSION_TOKEN = /^[A-Za-z0-9_-]{8,64}$/;
+
 /** One direction. An address leg carries the place picked from suggestions and the server's road distance in metres. */
 export type TripLeg = { place: PlaceKind; address?: string; place_id?: string; distance_m?: number };
 

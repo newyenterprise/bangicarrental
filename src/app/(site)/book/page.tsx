@@ -55,8 +55,12 @@ function onlyOffered(asked: TripInput, offered: OfferedPlaces): { input: TripInp
   return { input, refused };
 }
 
-/** The query of the page's address for the places: nothing when both are at the host. */
-const placeQuery = (input: TripInput): Record<string, string> => (input.pickup === 'host' && input.return === 'host' ? {} : tripParams(input));
+/**
+ * The query of the page's address for the places: nothing when both are at the host. A search session token is not
+ * carried into links: it belongs to one search and ends with its look-up.
+ */
+const placeQuery = (input: TripInput): Record<string, string> =>
+  input.pickup === 'host' && input.return === 'host' ? {} : tripParams({ ...input, pickupSessionToken: undefined, returnSessionToken: undefined });
 
 /** The renter's own address and its road distance, for each address leg priced. */
 function chosenPlaces(input: TripInput, trip: Trip | null): ChosenPlaces {

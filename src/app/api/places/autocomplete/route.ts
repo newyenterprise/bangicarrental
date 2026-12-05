@@ -1,11 +1,11 @@
 import { NextResponse } from 'next/server';
 import { autocomplete, mapsMode } from '@/lib/maps';
 import { clientKey, takeToken } from '@/lib/rate-limit';
+import { SESSION_TOKEN } from '@/lib/trip-rules';
 
 export const dynamic = 'force-dynamic';
 
 const NO_STORE = { 'Cache-Control': 'no-store' };
-const TOKEN = /^[A-Za-z0-9_-]{8,64}$/;
 
 /**
  * Address suggestions for the booking form: `GET ?q=&token=&locale=`. The
@@ -23,7 +23,7 @@ export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const q = (params.get('q') ?? '').trim();
   const token = params.get('token') ?? '';
-  if (q.length < 3 || q.length > 120 || !TOKEN.test(token)) {
+  if (q.length < 3 || q.length > 120 || !SESSION_TOKEN.test(token)) {
     return NextResponse.json({ error: 'BAD_REQUEST' }, { status: 400, headers: NO_STORE });
   }
 

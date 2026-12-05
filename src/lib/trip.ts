@@ -5,7 +5,7 @@ import { MapsUnavailable, placeDetails, roadDistanceMeters, type LatLng } from '
 import { clientKey, takeToken } from './rate-limit';
 import { createServiceClient } from './supabase/server';
 import { parseKlLocal } from './time';
-import { PLACE_KINDS, type PlaceKind, type Trip, type TripCode, type TripLeg } from './trip-rules';
+import { PLACE_KINDS, SESSION_TOKEN, type PlaceKind, type Trip, type TripCode, type TripLeg } from './trip-rules';
 
 /**
  * The places a renter chose on the book page, as they travel in its address and in the booking form: a place kind
@@ -16,8 +16,11 @@ import { PLACE_KINDS, type PlaceKind, type Trip, type TripCode, type TripLeg } f
 export type TripInput = {
   pickup: PlaceKind;
   pickupPlaceId?: string;
+  /** The search session of a picked address (see SESSION_TOKEN); never logged, and not needed to book. */
+  pickupSessionToken?: string;
   return: PlaceKind;
   returnPlaceId?: string;
+  returnSessionToken?: string;
   flightNumber?: string;
   flightArrivesAt?: string;
   returnFlightNumber?: string;
@@ -33,7 +36,7 @@ export type TripResolveCode = TripCode | 'MAPS_UNAVAILABLE' | 'NOT_IN_MALAYSIA' 
 export type CarHome = { id: string; home_lat: number | null; home_lng: number | null };
 
 /** The query parameters of the book page, which the booking form posts under the same names. */
-export const TRIP_PARAMS = ['pickup', 'pickup_pid', 'return', 'return_pid', 'flight', 'arrives', 'return_flight'] as const;
+export const TRIP_PARAMS = ['pickup', 'pickup_pid', 'pickup_st', 'return', 'return_pid', 'return_st', 'flight', 'arrives', 'return_flight'] as const;
 
 const PLACE_ID = /^[A-Za-z0-9_:.-]{1,256}$/;
 const KL_LOCAL = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
@@ -54,9 +57,16 @@ export const hasAddressLeg = (input: TripInput) => input.pickup === 'address' ||
 export function readTripParams(params: Record<string, string | string[] | undefined>): TripInput {
   const input: TripInput = { pickup: kind(one(params.pickup)), return: kind(one(params.return)) };
   const pickupPlaceId = one(params.pickup_pid);
-  if (input.pickup === 'address' && PLACE_ID.test(pickupPlaceId)) input.pickupPlaceId = pickupPlaceId;
+  if (input.pickup === 'address' && PLACE_ID.test(pickupPlaceId)) {
+    input.pickupPlaceId = pickupPlaceId;
+    // A token that is not well formed is no token: the address is then looked up without a session.
+    if (SESSION_TOKEN.test(one(params.pickup_st))) input.pickupSessionToken = one(params.pickup_st);
+  }
   const returnPlaceId = one(params.return_pid);
-  if (input.return === 'address' && PLACE_ID.test(returnPlaceId)) input.returnPlaceId = returnPlaceId;
+  if (input.return === 'address' && PLACE_ID.test(returnPlaceId)) {
+    input.returnPlaceId = returnPlaceId;
+    if (SESSION_TOKEN.test(one(params.return_st))) input.returnSessionToken = one(params.return_st);
+  }
   if (isKlia(input.pickup)) {
     const flight = one(params.flight).slice(0, FLIGHT_MAX);
     if (flight) input.flightNumber = flight;
@@ -74,7 +84,9 @@ export function readTripParams(params: Record<string, string | string[] | undefi
 export function tripParams(input: TripInput): Record<string, string> {
   const params: Record<string, string> = { pickup: input.pickup, return: input.return };
   if (input.pickupPlaceId) params.pickup_pid = input.pickupPlaceId;
+  if (input.pickupSessionToken) params.pickup_st = input.pickupSessionToken;
   if (input.returnPlaceId) params.return_pid = input.returnPlaceId;
+  if (input.returnSessionToken) params.return_st = input.returnSessionToken;
   if (input.flightNumber) params.flight = input.flightNumber;
   if (input.flightArrivesAt) params.arrives = input.flightArrivesAt;
   if (input.returnFlightNumber) params.return_flight = input.returnFlightNumber;
@@ -82,9 +94,10 @@ export function tripParams(input: TripInput): Record<string, string> {
 }
 
 /** One address leg: the place Google knows by this id, in Malaysia, and the road distance to it from the car. */
-async function lookUpAddress(placeId: string, home: LatLng): Promise<TripLeg | TripResolveCode> {
+async function lookUpAddress(placeId: string, home: LatLng, sessionToken?: string): Promise<TripLeg | TripResolveCode> {
   try {
-    const place = await placeDetails(placeId);
+    // With the search's session token the suggestions and this look-up are billed by Google as one session.
+    const place = sessionToken ? await placeDetails(placeId, sessionToken) : await placeDetails(placeId);
     if (!place) return 'PLACE_NOT_FOUND';
     if (place.countryCode !== 'MY') return 'NOT_IN_MALAYSIA';
     const metres = await roadDistanceMeters(home, place.location);
@@ -106,21 +119,21 @@ async function lookUpAddress(placeId: string, home: LatLng): Promise<TripLeg | T
  */
 export async function resolveTrip(input: TripInput, car: CarHome): Promise<{ trip: Trip } | { code: TripResolveCode }> {
   const lookups = new Map<string, Promise<TripLeg | TripResolveCode>>();
-  const leg = async (place: PlaceKind, placeId: string | undefined): Promise<TripLeg | TripResolveCode> => {
+  const leg = async (place: PlaceKind, placeId: string | undefined, sessionToken: string | undefined): Promise<TripLeg | TripResolveCode> => {
     if (place !== 'address') return { place };
     if (!placeId) return 'INVALID_TRIP';
     if (car.home_lat === null || car.home_lng === null) return 'DELIVERY_UNAVAILABLE';
     let found = lookups.get(placeId);
     if (!found) {
-      found = lookUpAddress(placeId, { lat: car.home_lat, lng: car.home_lng });
+      found = lookUpAddress(placeId, { lat: car.home_lat, lng: car.home_lng }, sessionToken);
       lookups.set(placeId, found);
     }
     return found;
   };
 
-  const pickup = await leg(input.pickup, input.pickupPlaceId);
+  const pickup = await leg(input.pickup, input.pickupPlaceId, input.pickupSessionToken);
   if (typeof pickup === 'string') return { code: pickup };
-  const ret = await leg(input.return, input.returnPlaceId);
+  const ret = await leg(input.return, input.returnPlaceId, input.returnSessionToken);
   if (typeof ret === 'string') return { code: ret };
 
   const trip: Trip = { pickup, return: ret };

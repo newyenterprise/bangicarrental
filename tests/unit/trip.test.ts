@@ -52,6 +52,45 @@ describe('readTripParams', () => {
   });
 });
 
+describe('the address search session token', () => {
+  it('is read with its address leg when it is well formed', () => {
+    expect(readTripParams({ pickup: 'address', pickup_pid: 'pl_bangi', pickup_st: '0b9f2c1e-7a4d-4c1b-9e55-aa11bb22cc33', return: 'address', return_pid: 'pl_x', return_st: 'abcdefgh' })).toEqual({
+      pickup: 'address',
+      pickupPlaceId: 'pl_bangi',
+      pickupSessionToken: '0b9f2c1e-7a4d-4c1b-9e55-aa11bb22cc33',
+      return: 'address',
+      returnPlaceId: 'pl_x',
+      returnSessionToken: 'abcdefgh',
+    });
+  });
+
+  it('is dropped when it is malformed, too short or long, or has no address leg to go with', () => {
+    for (const bad of ['short', 'has space in it', 'bad/chars+here', 'x'.repeat(65), '']) {
+      expect(readTripParams({ pickup: 'address', pickup_pid: 'pl_bangi', pickup_st: bad, return: 'host' }), bad).toEqual({ pickup: 'address', pickupPlaceId: 'pl_bangi', return: 'host' });
+    }
+    expect(readTripParams({ pickup: 'host', return: 'host', pickup_st: 'abcdefgh', return_st: 'abcdefgh' })).toEqual({ pickup: 'host', return: 'host' });
+    expect(readTripParams({ pickup: 'address', return: 'host', pickup_st: 'abcdefgh' })).toEqual({ pickup: 'address', return: 'host' });
+  });
+
+  it('is handed to the place look-up of its own leg, and only when valid', async () => {
+    await resolveTrip({ pickup: 'address', pickupPlaceId: 'pl_bangi', pickupSessionToken: 'abcdefgh', return: 'address', returnPlaceId: 'pl_other', returnSessionToken: 'ijklmnop' }, CAR);
+    expect(maps.placeDetails).toHaveBeenCalledWith('pl_bangi', 'abcdefgh');
+    expect(maps.placeDetails).toHaveBeenCalledWith('pl_other', 'ijklmnop');
+    maps.placeDetails.mockClear();
+    await resolveTrip({ pickup: 'address', pickupPlaceId: 'pl_bangi', return: 'host' }, CAR);
+    expect(maps.placeDetails).toHaveBeenCalledWith('pl_bangi');
+  });
+
+  it('travels from the query to the look-up, and a bad one only means no session', async () => {
+    const withToken = readTripParams({ pickup: 'address', pickup_pid: 'pl_bangi', pickup_st: 'abcdefgh', return: 'host' });
+    await resolveTrip(withToken, CAR);
+    expect(maps.placeDetails).toHaveBeenLastCalledWith('pl_bangi', 'abcdefgh');
+    const forged = readTripParams({ pickup: 'address', pickup_pid: 'pl_bangi', pickup_st: 'a b&sessionToken=x', return: 'host' });
+    await resolveTrip(forged, CAR);
+    expect(maps.placeDetails).toHaveBeenLastCalledWith('pl_bangi');
+  });
+});
+
 describe('resolveTrip', () => {
   it('asks Google for an address leg: the address it gives and the road distance from the car', async () => {
     const result = await resolveTrip({ pickup: 'address', pickupPlaceId: 'pl_bangi', return: 'host' }, CAR);
