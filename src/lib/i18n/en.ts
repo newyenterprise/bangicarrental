@@ -187,6 +187,7 @@ export const en: Dict = {
     addressUnavailable: 'Address search is not available right now',
     addressChosen: '{address} · {km} km from the car by road',
     addressChange: 'Change address',
+    addressPicked: 'Address picked',
     addressFirst: 'Search for your address and pick it from the suggestions to see the price.',
     flightFirst: 'Enter your flight number and landing time, then update the price.',
     deliveryLine: 'Delivery and collection',

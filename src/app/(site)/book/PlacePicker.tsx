@@ -73,17 +73,19 @@ export function PlacePicker({ car, from, to, offered, chosen }: { car: string; f
           ))}
         </div>
 
+        {/* A picked place is always posted again, priced or not (the other direction may still be pending, or
+            refused), until the renter picks another one: the search starts from it too. */}
         {current === 'address' &&
-          (found && placeId && !changing[dir] ? (
+          (placeId && !changing[dir] ? (
             <div className="mt-2 rounded-xl bg-mist px-3 py-2 text-sm">
               <input type="hidden" name={pidName} value={placeId} />
-              <p data-testid={`${dir}-address`}>{fmt(d.book.addressChosen, { address: found.address, km: found.km })}</p>
+              <p data-testid={`${dir}-address`}>{found ? fmt(d.book.addressChosen, { address: found.address, km: found.km }) : d.book.addressPicked}</p>
               <button type="button" className="btn-plain -ml-2 text-sm underline" onClick={() => setChanging((c) => ({ ...c, [dir]: true }))}>
                 {d.book.addressChange}
               </button>
             </div>
           ) : (
-            <AddressSearch name={pidName} label={d.book.addressLabel} />
+            <AddressSearch name={pidName} label={d.book.addressLabel} placeId={placeId} />
           ))}
 
         {dir === 'pickup' && isKlia(current) && (

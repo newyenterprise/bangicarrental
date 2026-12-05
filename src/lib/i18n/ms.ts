@@ -189,6 +189,7 @@ export const ms = {
     addressUnavailable: 'Carian alamat tidak tersedia buat masa ini',
     addressChosen: '{address} · {km} km dari kereta ikut jalan raya',
     addressChange: 'Tukar alamat',
+    addressPicked: 'Alamat dipilih',
     addressFirst: 'Cari alamat anda dan pilih daripada cadangan untuk melihat harga.',
     flightFirst: 'Masukkan nombor penerbangan dan masa mendarat anda, kemudian kemas kini harga.',
     deliveryLine: 'Penghantaran dan pengambilan',

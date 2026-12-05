@@ -14,9 +14,10 @@ const MAX_CHARS = 120;
  * The address of one direction, picked from suggestions. What the renter types goes only to the server's suggestion
  * route (/api/places/autocomplete), 300 ms after typing stops, with one session token per search; the typed text is
  * never part of the form. Picking a suggestion puts its place id in the hidden `name` field and submits the
- * surrounding GET form, so the page prices the address on the server.
+ * surrounding GET form, so the page prices the address on the server. Until then the field keeps `placeId`, the
+ * place picked before, so changing the other direction never loses it.
  */
-export function AddressSearch({ name, label }: { name: 'pickup_pid' | 'return_pid'; label: string }) {
+export function AddressSearch({ name, label, placeId }: { name: 'pickup_pid' | 'return_pid'; label: string; placeId?: string }) {
   const { d, locale } = useI18n();
   const inputId = useId();
   const listId = useId();
@@ -65,7 +66,8 @@ export function AddressSearch({ name, label }: { name: 'pickup_pid' | 'return_pi
 
   return (
     <div className="mt-2">
-      <input ref={hidden} type="hidden" name={name} defaultValue="" />
+      {/* The place already picked stays in the form until another is picked. */}
+      <input ref={hidden} type="hidden" name={name} defaultValue={placeId ?? ''} />
       <label className="field-label" htmlFor={inputId}>{label}</label>
       <input
         id={inputId}
