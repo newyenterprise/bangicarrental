@@ -1,7 +1,9 @@
+import { isCountryCode, permitRequired } from './countries';
 import { klDateKey } from './time';
-import type { Agreement, Booking, DocumentKind, DocumentRow, Driver } from './types';
+import type { Agreement, Booking, DocumentRow, DocumentSlot, Driver } from './types';
 
-export const REQUIRED_DOCUMENTS: DocumentKind[] = ['identity', 'licence'];
+/** Every driver uploads these; a licence from outside ASEAN also needs the permit (see missingDocuments). */
+export const REQUIRED_DOCUMENTS: DocumentSlot[] = ['identity', 'licence'];
 
 export type NextAction =
   | 'payment_attention'
@@ -49,6 +51,14 @@ export function driverDetailsComplete(driver: Driver): boolean {
 }
 
 /**
+ * Both countries are given. Every new or edited driver gives them; an approved driver from before they were asked
+ * keeps their approval until their next edit, so this is asked only of drivers not approved yet.
+ */
+export function driverCountriesComplete(driver: Pick<Driver, 'nationality' | 'licence_country'>): boolean {
+  return isCountryCode(driver.nationality) && isCountryCode(driver.licence_country);
+}
+
+/**
  * The licence is still valid on the day the car is returned (Kuala Lumpur date),
  * the same rule as booking_drivers_ready() in the database.
  */
@@ -61,9 +71,22 @@ export function driversReady(booking: Pick<Booking, 'ends_at'>, drivers: Driver[
   return drivers.length > 0 && drivers.every((d) => d.status === 'approved' && licenceCovers(d, booking.ends_at));
 }
 
-export function missingDocuments(driverId: string, documents: DocumentRow[]): DocumentKind[] {
-  const present = new Set(documents.filter((d) => d.driver_id === driverId && d.status === 'active').map((d) => d.kind));
-  return REQUIRED_DOCUMENTS.filter((kind) => !present.has(kind));
+/** Which slot a document fills: the permit is a licence document of variant 'permit'. */
+export function documentSlot(document: Pick<DocumentRow, 'kind' | 'variant'>): DocumentSlot {
+  return document.variant === 'permit' ? 'permit' : document.kind;
+}
+
+/**
+ * The documents the driver still has to upload: the identity document and the licence, and the international driving
+ * permit when the licence country needs one and the admin has not waived it.
+ */
+export function missingDocuments(
+  driver: Pick<Driver, 'id' | 'licence_country' | 'permit_waived_at'>,
+  documents: DocumentRow[],
+): DocumentSlot[] {
+  const present = new Set(documents.filter((d) => d.driver_id === driver.id && d.status === 'active').map(documentSlot));
+  const required = permitRequired(driver.licence_country ?? null) && !driver.permit_waived_at ? [...REQUIRED_DOCUMENTS, 'permit' as const] : REQUIRED_DOCUMENTS;
+  return required.filter((slot) => !present.has(slot));
 }
 
 /**
@@ -156,7 +179,7 @@ export function computeBookingState(input: {
   const { booking, drivers, documents, agreement, now = new Date() } = input;
   const allApproved = driversReady(booking, drivers);
   const driversComplete =
-    drivers.length > 0 && drivers.every((d) => driverDetailsComplete(d) && missingDocuments(d.id, documents).length === 0);
+    drivers.length > 0 && drivers.every((d) => driverDetailsComplete(d) && missingDocuments(d, documents).length === 0);
   const agreementSigned = agreement?.status === 'signed';
   const readyForPickup = booking.status === 'confirmed' && isPaid(booking) && allApproved && agreementSigned;
   const base = { driversComplete, allApproved, agreementSigned, readyForPickup, driverId: null as string | null };
@@ -173,7 +196,7 @@ export function computeBookingState(input: {
   if (correction) return { ...base, next: 'correct', driverId: correction.id };
 
   const drafts = drivers.filter((d) => d.status === 'draft');
-  const needsDetails = drafts.find((d) => !driverDetailsComplete(d));
+  const needsDetails = drafts.find((d) => !driverDetailsComplete(d) || !driverCountriesComplete(d));
   if (needsDetails) return { ...base, next: 'details', driverId: needsDetails.id };
   // details are complete but documents are missing or the driver was never submitted
   if (drafts[0]) return { ...base, next: 'upload', driverId: drafts[0].id };

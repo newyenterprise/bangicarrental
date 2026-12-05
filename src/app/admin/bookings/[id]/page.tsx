@@ -526,7 +526,7 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
         {drivers.length === 0 && <Empty>{L('Pemandu ditambah selepas bayaran disahkan.', 'Drivers are added once payment is confirmed.')}</Empty>}
         <p className="field-hint">{L('Pemandu disemak sekali bagi setiap akaun. Buka pemandu untuk melihat dokumen dan membuat keputusan.', 'Drivers are checked once per account. Open a driver to see the documents and decide.')}</p>
         {drivers.map((driver) => {
-          const lacking = missingDocuments(driver.id, documents);
+          const lacking = missingDocuments(driver, documents);
           const shortLicence = !licenceCovers(driver, booking.ends_at);
           return (
             <Link

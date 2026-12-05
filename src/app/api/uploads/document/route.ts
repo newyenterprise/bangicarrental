@@ -11,7 +11,8 @@ const fail = (error: 'errFileType' | 'errFileSize' | 'errUpload', status: number
   NextResponse.json({ error }, { status, headers: { 'Cache-Control': 'no-store' } });
 
 /**
- * Identity / licence upload for a driver on the renter's own account. The file is checked
+ * Identity / licence / international driving permit upload for a driver on the renter's own account. The permit is
+ * stored as a licence document of variant 'permit'. The file is checked
  * here (size and real file signature) and stored privately by the server;
  * the browser never talks to storage. Nothing about the file contents or
  * name is logged.
@@ -27,9 +28,11 @@ export async function POST(request: Request) {
   } catch {
     return fail('errUpload', 400);
   }
-  const kind = form.get('kind');
+  const slot = form.get('kind');
   const file = form.get('file');
-  if ((kind !== 'identity' && kind !== 'licence') || !(file instanceof File)) return fail('errUpload', 400);
+  if ((slot !== 'identity' && slot !== 'licence' && slot !== 'permit') || !(file instanceof File)) return fail('errUpload', 400);
+  const kind = slot === 'permit' ? 'licence' : slot;
+  const variant = slot === 'permit' ? 'permit' : 'main';
 
   const owned = await getOwnedDriver(String(form.get('driver_id') ?? ''));
   if (!owned) return fail('errUpload', 404);
@@ -42,7 +45,7 @@ export async function POST(request: Request) {
   const type = sniffFile(bytes);
   if (!type) return fail('errFileType', 415);
 
-  const path = `${driver.owner_id}/${driver.id}/${kind}-${randomUUID()}.${type.ext}`;
+  const path = `${driver.owner_id}/${driver.id}/${slot}-${randomUUID()}.${type.ext}`;
   const db = createServiceClient();
 
   // A new document means what was checked has changed: an approval or a pending review is withdrawn, exactly as when
@@ -68,11 +71,18 @@ export async function POST(request: Request) {
     return fail('errUpload', 502);
   }
 
-  const { data: previous } = await db.from('documents').select('id, storage_path').eq('driver_id', driver.id).eq('kind', kind).eq('status', 'active');
+  // A new file replaces the one in the same slot only: a permit never replaces the licence, nor the licence the permit.
+  const { data: previous } = await db
+    .from('documents')
+    .select('id, storage_path')
+    .eq('driver_id', driver.id)
+    .eq('kind', kind)
+    .eq('variant', variant)
+    .eq('status', 'active');
   const { data: created, error } = await db
     .from('documents')
-    .insert({ driver_id: driver.id, kind, storage_path: path, mime_type: type.mime, size_bytes: bytes.length, uploaded_by: user.id })
-    .select('id, kind')
+    .insert({ driver_id: driver.id, kind, variant, storage_path: path, mime_type: type.mime, size_bytes: bytes.length, uploaded_by: user.id })
+    .select('id, kind, variant')
     .single();
   if (error || !created) {
     await removeObjects(BUCKETS.documents, [path]);
@@ -87,6 +97,6 @@ export async function POST(request: Request) {
   // file, so it can no longer approve the driver either.
   await db.from('drivers').update({ updated_at: new Date().toISOString() }).eq('id', driver.id);
 
-  await audit({ actor: user, action: 'document.uploaded', entityType: 'document', entityId: created.id, metadata: { kind, size_bytes: bytes.length, mime_type: type.mime } });
+  await audit({ actor: user, action: 'document.uploaded', entityType: 'document', entityId: created.id, metadata: { kind, variant, size_bytes: bytes.length, mime_type: type.mime } });
   return NextResponse.json({ ok: true, document: created }, { headers: { 'Cache-Control': 'no-store' } });
 }

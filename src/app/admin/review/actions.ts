@@ -7,6 +7,7 @@ import { ensureAgreementCurrent, type EnsureResult } from '@/lib/agreements';
 import { audit } from '@/lib/audit';
 import { assertAdmin, type SessionUser } from '@/lib/auth';
 import { missingDocuments } from '@/lib/booking-state';
+import { permitRequired } from '@/lib/countries';
 import { ownerContact, upcomingBookingsOfDriver } from '@/lib/drivers';
 import { enqueueEmail } from '@/lib/email/outbox';
 import { deleteDriverDocuments } from '@/lib/retention';
@@ -64,15 +65,30 @@ export async function decideDriverAction(_prev: FormState, form: FormData): Prom
   }
 
   const db = createServiceClient();
-  const { data: driver } = await db.from('drivers').select('id, owner_id, full_name, status, updated_at').eq('id', driverId.data).maybeSingle();
+  const { data: driver } = await db
+    .from('drivers')
+    .select('id, owner_id, full_name, status, updated_at, licence_country, permit_waived_at')
+    .eq('id', driverId.data)
+    .maybeSingle();
   if (!driver) return { error: INVALID_INPUT, values };
   if (driver.status === 'draft') return { error: ['Pemandu ini belum menghantar butiran.', 'This driver has not submitted their details yet.'], values };
   if (driver.status === decision) return { warn: ['Keputusan ini sudah direkodkan.', 'This decision was already recorded.'] };
   if (new Date(driver.updated_at).getTime() !== new Date(seen).getTime()) return { error: CHANGED, values };
   if (decision === 'approved') {
     const { data: docs } = await db.from('documents').select('*').eq('driver_id', driver.id).eq('status', 'active');
-    if (missingDocuments(driver.id, (docs ?? []) as DocumentRow[]).length > 0) {
-      return { error: ['Pemandu ini belum memuat naik pengenalan dan lesen. Minta pembetulan.', 'This driver has not uploaded both ID and licence. Request a correction instead.'], values };
+    const lacking = missingDocuments(driver, (docs ?? []) as DocumentRow[]);
+    if (lacking.length === 1 && lacking[0] === 'permit') {
+      // A licence from outside ASEAN: the permit is uploaded, or waived with a reason, before the driver is approved.
+      return {
+        error: [
+          'Lesen ini dari luar ASEAN dan memerlukan permit memandu antarabangsa. Minta pembetulan, atau ketepikan permit dengan sebab.',
+          'This licence is from outside ASEAN and needs an international driving permit. Request a correction, or waive the permit with a reason.',
+        ],
+        values,
+      };
+    }
+    if (lacking.length > 0) {
+      return { error: ['Pemandu ini belum memuat naik semua dokumen yang diperlukan. Minta pembetulan.', 'This driver has not uploaded every document needed. Request a correction instead.'], values };
     }
   }
 
@@ -145,6 +161,48 @@ export async function decideDriverAction(_prev: FormState, form: FormData): Prom
   return created > 0
     ? { ok: [`Diluluskan. ${created} perjanjian dijana dan penyewa diminta menandatangani.`, `Approved. ${created} agreement(s) generated and the renter asked to sign.`] }
     : { ok: ['Pemandu diluluskan.', 'Driver approved.'] };
+}
+
+/**
+ * Waives the international driving permit of a driver whose licence is from outside ASEAN, with a reason kept on the
+ * driver and in the audit log (never an ID number). The form carries the driver's updated_at as seen on the page, so a
+ * licence country changed by the renter after the page was opened is never waived unseen. The driver's status does
+ * not change: the waiver only stops the permit being asked for.
+ */
+export async function waivePermitAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const actor = await admin();
+  if (!actor) return { error: FORBIDDEN };
+  const values = echo(form);
+  const driverId = Uuid.safeParse(form.get('driver_id'));
+  const reason = str(form, 'reason').slice(0, 2000);
+  const seen = str(form, 'seen');
+  if (!driverId.success || !seen) return { error: INVALID_INPUT, values };
+  if (reason.length < 5) return { error: ['Tulis sebab permit diketepikan.', 'Write why the permit is waived.'], values };
+
+  const db = createServiceClient();
+  const { data: driver } = await db.from('drivers').select('id, status, updated_at, licence_country, permit_waived_at').eq('id', driverId.data).maybeSingle();
+  if (!driver) return { error: INVALID_INPUT, values };
+  if (new Date(driver.updated_at).getTime() !== new Date(seen).getTime()) return { error: CHANGED, values };
+  if (!permitRequired(driver.licence_country)) {
+    return { error: ['Lesen pemandu ini tidak memerlukan permit memandu antarabangsa.', "This driver's licence does not need an international driving permit."], values };
+  }
+  if (driver.permit_waived_at) return { warn: ['Permit sudah diketepikan.', 'The permit was already waived.'] };
+
+  const now = new Date().toISOString();
+  const { data: updated, error } = await db
+    .from('drivers')
+    .update({ permit_waived_at: now, permit_waived_by: actor.id, permit_waived_reason: reason, updated_at: now })
+    .eq('id', driver.id)
+    // Nothing may have changed since it was read (a save or an upload moves updated_at).
+    .eq('updated_at', driver.updated_at)
+    .is('permit_waived_at', null)
+    .select('id');
+  if (error) return { error: GENERIC_ERROR, values };
+  if (!updated?.length) return { error: CHANGED, values };
+
+  await audit({ actor, action: 'driver.permit_waived', entityType: 'driver', entityId: driver.id, metadata: { reason } });
+  refresh(driver.id);
+  return { ok: ['Permit memandu antarabangsa diketepikan.', 'International driving permit waived.'] };
 }
 
 /** Authorised deletion of a driver's identity documents (the driver goes back to draft). */

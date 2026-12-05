@@ -3,7 +3,8 @@
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { audit } from '@/lib/audit';
-import { driverDetailsComplete, missingDocuments } from '@/lib/booking-state';
+import { driverCountriesComplete, driverDetailsComplete, missingDocuments } from '@/lib/booking-state';
+import { isCountryCode } from '@/lib/countries';
 import { driverEditable, driverOnActiveRental, getOwnedDriver, statusAfterChange } from '@/lib/drivers';
 import { enqueueEmail } from '@/lib/email/outbox';
 import { getOwnedBooking } from '@/lib/renter/data';
@@ -20,6 +21,9 @@ export type DriverValues = {
   address: string;
   licence_number: string;
   licence_expiry: string;
+  /** ISO 3166-1 alpha-2 codes. */
+  nationality: string;
+  licence_country: string;
 };
 type Field = keyof DriverValues;
 
@@ -55,6 +59,8 @@ export async function saveDriver(_prev: DriverState, form: FormData): Promise<Dr
     address: text('address', 400),
     licence_number: text('licence_number', 30),
     licence_expiry: text('licence_expiry', 10),
+    nationality: text('nationality', 2).toUpperCase(),
+    licence_country: text('licence_country', 2).toUpperCase(),
   };
   const owned = await getOwnedDriver(String(form.get('driver_id') ?? ''));
   if (!owned || !driverEditable(owned.driver, await driverOnActiveRental(owned.driver.id))) return { generic: true, values };
@@ -64,6 +70,9 @@ export async function saveDriver(_prev: DriverState, form: FormData): Promise<Dr
   const required: Field[] = ['full_name', 'id_number', 'date_of_birth', 'phone', 'licence_number', 'licence_expiry'];
   if (driver.is_self) required.push('address');
   for (const field of required) if (!values[field]) errors[field] = 'errRequired';
+  // Both countries are asked of every new or edited driver; the select offers only known codes.
+  if (!isCountryCode(values.nationality)) errors.nationality = 'errRequired';
+  if (!isCountryCode(values.licence_country)) errors.licence_country = 'errRequired';
 
   const today = klDateKey(new Date());
   if (values.date_of_birth && (!DATE.test(values.date_of_birth) || Number.isNaN(Date.parse(values.date_of_birth)) || values.date_of_birth >= today || values.date_of_birth < '1900-01-01')) {
@@ -76,9 +85,12 @@ export async function saveDriver(_prev: DriverState, form: FormData): Promise<Dr
   if (Object.keys(errors).length > 0) return { errors, values };
 
   const status = statusAfterChange(driver.status);
+  // A permit waiver was for the licence the admin saw: another licence country needs a new decision.
+  const waiverCleared = !!driver.permit_waived_at && values.licence_country !== driver.licence_country;
+  const waiver = waiverCleared ? { permit_waived_at: null, permit_waived_by: null, permit_waived_reason: null } : {};
   const { data: updated, error } = await createServiceClient()
     .from('drivers')
-    .update({ ...values, status, updated_at: new Date().toISOString() })
+    .update({ ...values, ...waiver, status, updated_at: new Date().toISOString() })
     .eq('id', driver.id)
     .eq('owner_id', user.id)
     // The status read above must still hold, so a decision made meanwhile is not overwritten.
@@ -87,7 +99,13 @@ export async function saveDriver(_prev: DriverState, form: FormData): Promise<Dr
   if (error || !updated?.length) return { generic: true, values };
 
   // Only which driver changed is recorded; never the identity or licence numbers.
-  await audit({ actor: user, action: 'driver.details_saved', entityType: 'driver', entityId: driver.id });
+  await audit({
+    actor: user,
+    action: 'driver.details_saved',
+    entityType: 'driver',
+    entityId: driver.id,
+    ...(waiverCleared ? { metadata: { permit_waiver_cleared: true } } : {}),
+  });
   if (status !== driver.status) {
     await audit({ actor: user, action: driver.status === 'approved' ? 'driver.approval_withdrawn' : 'driver.submission_withdrawn', entityType: 'driver', entityId: driver.id });
   }
@@ -105,7 +123,11 @@ export async function submitDriver(_prev: SubmitState, form: FormData): Promise<
   if (driver.status !== 'draft' && driver.status !== 'correction_requested') return { generic: true };
   const db = createServiceClient();
   const { data: docs } = await db.from('documents').select('*').eq('driver_id', driver.id).eq('status', 'active');
-  if (!driverDetailsComplete(driver) || missingDocuments(driver.id, (docs ?? []) as DocumentRow[]).length > 0) {
+  if (
+    !driverDetailsComplete(driver) ||
+    !driverCountriesComplete(driver) ||
+    missingDocuments(driver, (docs ?? []) as DocumentRow[]).length > 0
+  ) {
     return { error: 'errIncomplete' };
   }
   if (!driver.licence_expiry || driver.licence_expiry < klDateKey(new Date())) return { error: 'errLicenceExpired' };

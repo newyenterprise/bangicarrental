@@ -145,6 +145,7 @@ export const BLOCK_REASON: Record<string, Msg> = {
 export const DOCUMENT_KIND: Record<string, Msg> = {
   identity: ['MyKad / pasport', 'MyKad / passport'],
   licence: ['Lesen memandu', 'Driving licence'],
+  permit: ['Permit memandu antarabangsa', 'International driving permit'],
 };
 
 export const ATTENTION_REASON: Record<string, Msg> = {

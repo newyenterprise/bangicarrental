@@ -165,6 +165,8 @@ test.describe('renter and admin journey', () => {
     await renter.locator('#address').fill('1 Jalan Contoh, 43650 Bandar Baru Bangi');
     await renter.locator('#licence_number').fill('L1234567');
     await renter.locator('#licence_expiry').fill('2035-01-01');
+    await renter.locator('#nationality').selectOption('MY');
+    await renter.locator('#licence_country').selectOption('MY');
     await renter.getByRole('button', { name: 'Simpan butiran' }).click();
     await expect(renter.getByText('Butiran disimpan.')).toBeVisible();
 

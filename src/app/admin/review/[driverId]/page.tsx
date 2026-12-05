@@ -5,13 +5,14 @@ import { Disclosure, Empty, PageTitle, Row, Section, StatusTag } from '@/compone
 import { actorEmails } from '@/lib/admin/data';
 import { BOOKING_STATUS, DOCUMENT_KIND, DRIVER_STATUS, RENTAL_STATUS } from '@/lib/admin/labels';
 import { requireAdmin } from '@/lib/auth';
-import { licenceCovers, missingDocuments } from '@/lib/booking-state';
+import { documentSlot, licenceCovers, missingDocuments } from '@/lib/booking-state';
+import { countryName, permitRequired } from '@/lib/countries';
 import { getLocale, pick } from '@/lib/i18n/server';
 import { UUID } from '@/lib/renter/data';
 import { createServiceClient } from '@/lib/supabase/server';
 import { formatDate, formatDateTime } from '@/lib/time';
 import type { DocumentRow, Driver } from '@/lib/types';
-import { decideDriverAction, deleteDriverDocumentsAction } from '../actions';
+import { decideDriverAction, deleteDriverDocumentsAction, waivePermitAction } from '../actions';
 
 type LinkedBooking = { id: string; reference: string; starts_at: string; ends_at: string; status: string; rental_status: string };
 
@@ -30,11 +31,13 @@ export default async function AdminDriverReviewPage({ params }: PageProps<'/admi
     db.from('documents').select('*').eq('driver_id', driver.id).neq('status', 'deleted').order('created_at', { ascending: false }),
     db.from('booking_drivers').select('is_primary, bookings!inner(id, reference, starts_at, ends_at, status, rental_status)').eq('driver_id', driver.id),
     db.from('verification_decisions').select('id, decision, reason, decided_by, created_at').eq('driver_id', driver.id).order('created_at', { ascending: false }).limit(20),
-    actorEmails([driver.owner_id]),
+    actorEmails([driver.owner_id, driver.permit_waived_by]),
   ]);
   const documents = (docRows ?? []) as DocumentRow[];
   const active = documents.filter((doc) => doc.status === 'active');
-  const lacking = missingDocuments(driver.id, documents);
+  const lacking = missingDocuments(driver, documents);
+  const permitNeeded = permitRequired(driver.licence_country);
+  const country = (code: string | null) => (code ? `${countryName(code, locale)} (${code})` : L('Belum diberi', 'Not given yet'));
   const bookings = (linkRows ?? [])
     .map((row) => ({ ...((Array.isArray(row.bookings) ? row.bookings[0] : row.bookings) as LinkedBooking), is_primary: row.is_primary as boolean }))
     .filter((b) => !!b.id)
@@ -62,12 +65,26 @@ export default async function AdminDriverReviewPage({ params }: PageProps<'/admi
           {driver.is_self && <Row label={L('Alamat', 'Address')}>{driver.address || '-'}</Row>}
           <Row label={L('No. lesen', 'Licence no.')}>{driver.licence_number || '-'}</Row>
           <Row label={L('Lesen tamat', 'Licence expires')}>{day(driver.licence_expiry)}</Row>
+          <Row label={L('Warganegara', 'Nationality')}>{country(driver.nationality)}</Row>
+          <Row label={L('Negara lesen', 'Licence country')}>{country(driver.licence_country)}</Row>
+          <Row label={L('Permit memandu antarabangsa', 'International driving permit')}>
+            <span data-testid="driver-permit">
+              {!driver.licence_country
+                ? L('Negara lesen belum diberi', 'Licence country not given yet')
+                : !permitNeeded
+                  ? L('Tidak perlu (lesen ASEAN)', 'Not needed (ASEAN licence)')
+                  : driver.permit_waived_at
+                    ? `${L('Diketepikan', 'Waived')} · ${formatDateTime(driver.permit_waived_at, locale)} · ${driver.permit_waived_by ? (emails.get(driver.permit_waived_by) ?? L('admin', 'admin')) : '-'}`
+                    : L('Permit diperlukan', 'Permit needed')}
+            </span>
+            {driver.permit_waived_at && driver.permit_waived_reason && <span className="mt-1 block text-muted">{driver.permit_waived_reason}</span>}
+          </Row>
           {driver.submitted_at && <Row label={L('Dihantar', 'Submitted')}>{formatDateTime(driver.submitted_at, locale)}</Row>}
         </dl>
         <div className="mt-2 flex flex-wrap gap-2">
           {active.map((doc) => (
             <a key={doc.id} href={`/api/documents/${doc.id}`} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
-              {L(...DOCUMENT_KIND[doc.kind])} ↗
+              {L(...DOCUMENT_KIND[documentSlot(doc)])} ↗
             </a>
           ))}
           {lacking.map((kind) => (
@@ -110,6 +127,26 @@ export default async function AdminDriverReviewPage({ params }: PageProps<'/admi
           </div>
         )}
         {driver.status === 'draft' && <Empty>{L('Pemandu ini belum dihantar untuk semakan.', 'This driver has not been submitted for review.')}</Empty>}
+        {permitNeeded && !driver.permit_waived_at && (
+          <div className="mt-3">
+            <Disclosure summary={L('Ketepikan permit', 'Waive the permit')}>
+              <p className="field-hint mb-2">
+                {L(
+                  'Lesen dari luar ASEAN memerlukan permit memandu antarabangsa. Ketepikan hanya jika anda pasti pemandu boleh memandu di Malaysia tanpanya; sebabnya disimpan dalam log audit.',
+                  'A licence from outside ASEAN needs an international driving permit. Waive it only when you are sure the driver may drive in Malaysia without one; the reason is kept in the audit log.',
+                )}
+              </p>
+              <AdminForm
+                action={waivePermitAction}
+                hidden={hidden('waive', { seen: driver.updated_at })}
+                compact
+                secondary
+                submitLabel={L('Ketepikan permit', 'Waive the permit')}
+                fields={[{ name: 'reason', label: L('Sebab', 'Reason'), type: 'textarea', required: true, rows: 2 }]}
+              />
+            </Disclosure>
+          </div>
+        )}
       </Section>
 
       <Section id="bookings" title={L('Tempahan yang menggunakan pemandu ini', 'Bookings using this driver')}>
@@ -150,7 +187,7 @@ export default async function AdminDriverReviewPage({ params }: PageProps<'/admi
       {documents.length > 0 && (
         <Section id="documents" title={L('Padam dokumen pengenalan', 'Delete identity documents')}>
           <p className="field-hint mb-3">
-            {L('Memadam fail pengenalan dan lesen pemandu ini daripada storan secara kekal dan mengembalikan pemandu kepada draf. Perjanjian bertandatangan dikekalkan.', "Permanently removes this driver's ID and licence files from storage and puts the driver back to draft. Signed agreements are kept.")}
+            {L('Memadam fail pengenalan, lesen dan permit pemandu ini daripada storan secara kekal dan mengembalikan pemandu kepada draf. Perjanjian bertandatangan dikekalkan.', "Permanently removes this driver's ID, licence and permit files from storage and puts the driver back to draft. Signed agreements are kept.")}
           </p>
           <AdminForm
             action={deleteDriverDocumentsAction}

@@ -9,6 +9,7 @@ import { Row, Section, StatusTag } from '@/components/admin/ui';
 import { BOOKING_STATUS, PAYMENT_STATUS, RENTAL_STATUS } from '@/lib/admin/labels';
 import { bookingStatusKey } from '@/lib/booking-state';
 import { previewCancellation } from '@/lib/cancellation';
+import { countryName } from '@/lib/countries';
 import { canMarkNoShow, noShowFrom } from '@/lib/deadlines';
 import { DATE_CHANGE_MESSAGE, DATE_CHANGE_REASON_MAX, DATE_CHANGE_REASON_MIN, dateChangeRefusal } from '@/lib/date-change-rules';
 import { readHandoverNotes } from '@/lib/handover-notes';
@@ -166,6 +167,7 @@ export default async function HostBookingPage({ params, searchParams }: PageProp
                   <strong className="block">{driver.full_name || '-'}</strong>
                   <span className="block text-muted">
                     {driver.is_primary ? L('Pemandu utama', 'Main driver') : L('Pemandu tambahan', 'Additional driver')} · {L('Lesen', 'Licence')} •••• {driver.licence_last4 || '-'}
+                    {driver.licence_country && <span data-testid="host-driver-licence-country"> · {L('dikeluarkan di', 'issued in')} {countryName(driver.licence_country, locale)}</span>}
                   </span>
                 </span>
                 {driver.verified ? <span className="tag tag-live">{L('Disahkan', 'Verified')}</span> : <span className="tag tag-warn">{L('Belum disahkan', 'Not verified yet')}</span>}

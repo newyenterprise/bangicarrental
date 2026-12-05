@@ -4,13 +4,14 @@ import { notFound } from 'next/navigation';
 import { SiteHeader } from '@/components/SiteChrome';
 import { DriverStatusTag } from '@/components/renter/StatusTags';
 import { requireUser } from '@/lib/auth';
-import { driverDetailsComplete, missingDocuments } from '@/lib/booking-state';
+import { documentSlot, driverCountriesComplete, driverDetailsComplete, missingDocuments } from '@/lib/booking-state';
+import { countryOptions, permitRequired } from '@/lib/countries';
 import { driverEditable, driverOnActiveRental } from '@/lib/drivers';
 import { getI18n } from '@/lib/i18n/server';
 import { UUID, getOwnedBooking } from '@/lib/renter/data';
 import { createUserClient } from '@/lib/supabase/server';
 import { klDateKey } from '@/lib/time';
-import type { DocumentRow, Driver } from '@/lib/types';
+import type { DocumentRow, DocumentSlot, Driver } from '@/lib/types';
 import { DocumentUpload } from './DocumentUpload';
 import { DriverForm } from './DriverForm';
 import { SubmitDriver } from './SubmitDriver';
@@ -26,7 +27,7 @@ export default async function DriverPage({ params, searchParams }: PageProps<'/a
   if (!UUID.test(driverId)) notFound();
   const requested = typeof query.booking === 'string' && UUID.test(query.booking) ? query.booking : null;
   const user = await requireUser(`/account/drivers/${driverId}${requested ? `?booking=${requested}` : ''}`);
-  const { d } = await getI18n();
+  const { d, locale } = await getI18n();
 
   // Read through the renter's session: RLS hides other accounts' drivers and documents.
   const supabase = await createUserClient();
@@ -43,8 +44,11 @@ export default async function DriverPage({ params, searchParams }: PageProps<'/a
   const onActiveRental = await driverOnActiveRental(driver.id);
   const editable = driverEditable(driver, onActiveRental);
   const canSubmit = editable && (driver.status === 'draft' || driver.status === 'correction_requested');
-  const ready = driverDetailsComplete(driver) && missingDocuments(driver.id, documents).length === 0;
-  const docId = (kind: 'identity' | 'licence') => documents.find((x) => x.kind === kind)?.id ?? null;
+  const ready = driverDetailsComplete(driver) && driverCountriesComplete(driver) && missingDocuments(driver, documents).length === 0;
+  const docId = (slot: DocumentSlot) => documents.find((x) => documentSlot(x) === slot)?.id ?? null;
+  // The permit slot shows while the saved licence country needs one, and also while a permit is on file.
+  const permitNeeded = permitRequired(driver.licence_country);
+  const showPermit = permitNeeded || !!docId('permit');
 
   return (
     <>
@@ -84,6 +88,7 @@ export default async function DriverPage({ params, searchParams }: PageProps<'/a
               needsAddress={driver.is_self}
               editable={editable}
               minExpiry={klDateKey(new Date())}
+              countries={countryOptions(locale)}
               initial={{
                 full_name: driver.full_name,
                 id_type: driver.id_type,
@@ -93,6 +98,8 @@ export default async function DriverPage({ params, searchParams }: PageProps<'/a
                 address: driver.address,
                 licence_number: driver.licence_number,
                 licence_expiry: driver.licence_expiry ?? '',
+                nationality: driver.nationality ?? '',
+                licence_country: driver.licence_country ?? '',
               }}
             />
           </div>
@@ -108,6 +115,14 @@ export default async function DriverPage({ params, searchParams }: PageProps<'/a
           <div className="mt-3 space-y-3">
             <DocumentUpload driverId={driver.id} kind="identity" label={d.driver.identityDoc} documentId={docId('identity')} editable={editable} />
             <DocumentUpload driverId={driver.id} kind="licence" label={d.driver.licenceDoc} documentId={docId('licence')} editable={editable} />
+            {showPermit && (
+              <div data-testid="permit-slot">
+                {permitNeeded && (
+                  <p className="mb-2 text-sm text-muted">{driver.permit_waived_at ? d.driver.permitWaived : d.driver.permitIntro}</p>
+                )}
+                <DocumentUpload driverId={driver.id} kind="permit" label={d.driver.permitDoc} documentId={docId('permit')} editable={editable} />
+              </div>
+            )}
           </div>
         </section>
 

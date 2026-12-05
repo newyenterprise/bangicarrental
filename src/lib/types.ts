@@ -9,6 +9,8 @@ export type RentalStatus = 'not_started' | 'picked_up' | 'returned';
 export type DepositStatus = 'due' | 'collected' | 'settled' | 'not_required';
 export type DriverStatus = 'draft' | 'submitted' | 'approved' | 'correction_requested';
 export type DocumentKind = 'identity' | 'licence';
+/** What a driver uploads: the identity document, the licence, and the international driving permit (a licence document of variant 'permit'). */
+export type DocumentSlot = DocumentKind | 'permit';
 export type AgreementStatus = 'pending_signature' | 'signed' | 'superseded';
 export type HostStatus = 'applied' | 'approved' | 'rejected' | 'suspended';
 export type ListingStatus = 'draft' | 'pending_review' | 'listed' | 'paused' | 'rejected' | 'suspended';
@@ -260,6 +262,8 @@ export type HostBookingDriver = {
   is_primary: boolean;
   verified: boolean;
   licence_last4: string;
+  /** The country that issued the licence (ISO 3166-1 alpha-2); null for a driver who has not given it yet. */
+  licence_country: string | null;
 };
 
 export type Quote = {
@@ -404,6 +408,14 @@ export type Driver = {
   address: string;
   licence_number: string;
   licence_expiry: string | null;
+  /** ISO 3166-1 alpha-2; null for a passport driver from before the countries were asked. */
+  nationality: string | null;
+  /** The country that issued the licence: a licence from outside ASEAN needs an international driving permit. */
+  licence_country: string | null;
+  /** Set when the reviewing admin waived the permit, with who and why. */
+  permit_waived_at: string | null;
+  permit_waived_by: string | null;
+  permit_waived_reason: string | null;
   status: DriverStatus;
   correction_reason: string | null;
   submitted_at: string | null;
@@ -419,6 +431,8 @@ export type DocumentRow = {
   id: string;
   driver_id: string;
   kind: DocumentKind;
+  /** 'permit' only on a licence document: the international driving permit. */
+  variant: 'main' | 'permit';
   storage_path: string;
   mime_type: string;
   size_bytes: number;

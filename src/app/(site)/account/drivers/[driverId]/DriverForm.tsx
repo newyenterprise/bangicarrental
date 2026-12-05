@@ -14,6 +14,7 @@ export function DriverForm({
   needsAddress,
   editable,
   minExpiry,
+  countries,
 }: {
   driverId: string;
   initial: DriverValues;
@@ -21,6 +22,8 @@ export function DriverForm({
   needsAddress: boolean;
   editable: boolean;
   minExpiry: string;
+  /** Country options in the page's language: Malaysia first, then sorted by name (built on the server). */
+  countries: { code: string; name: string }[];
 }) {
   const { d } = useI18n();
   const [state, action, pending] = useActionState<DriverState, FormData>(saveDriver, {});
@@ -44,6 +47,29 @@ export function DriverForm({
     </div>
   );
 
+  const country = (field: 'nationality' | 'licence_country', label: string, hint?: string) => (
+    <div>
+      <label className="field-label" htmlFor={field}>{label}</label>
+      <select
+        id={field}
+        name={field}
+        defaultValue={values[field]}
+        className="field-input disabled:bg-chip"
+        disabled={!editable}
+        required
+        aria-invalid={!!err(field)}
+        aria-describedby={[hint ? `${field}-hint` : '', err(field) ? `${field}-error` : ''].filter(Boolean).join(' ') || undefined}
+      >
+        <option value="" disabled>{d.driver.chooseCountry}</option>
+        {countries.map((c) => (
+          <option key={c.code} value={c.code}>{c.name}</option>
+        ))}
+      </select>
+      {hint && <p id={`${field}-hint`} className="field-hint">{hint}</p>}
+      {err(field) && <p id={`${field}-error`} className="field-error">{err(field)}</p>}
+    </div>
+  );
+
   return (
     <form action={action} className="space-y-4" noValidate>
       <input type="hidden" name="driver_id" value={driverId} />
@@ -56,6 +82,7 @@ export function DriverForm({
         </select>
       </div>
       {input('id_number', d.driver.idNumber, { autoComplete: 'off', autoCapitalize: 'characters', required: true })}
+      {country('nationality', d.driver.nationality)}
       {input('date_of_birth', d.driver.dob, { type: 'date', autoComplete: 'bday', required: true })}
       {input('phone', d.driver.phone, { type: 'tel', inputMode: 'tel', autoComplete: 'tel', required: true })}
       {needsAddress && (
@@ -76,6 +103,7 @@ export function DriverForm({
         </div>
       )}
       {input('licence_number', d.driver.licenceNumber, { autoComplete: 'off', autoCapitalize: 'characters', required: true })}
+      {country('licence_country', d.driver.licenceCountry, d.driver.licenceCountryHint)}
       {input('licence_expiry', d.driver.licenceExpiry, { type: 'date', min: minExpiry, required: true })}
 
       {state.generic && <p role="alert" className="field-error">{d.errors.generic}</p>}

@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
-import { asUser, createHost, createTestDb, createUser } from './harness';
+import { applyMigrations, asUser, createHost, createTestDb, createUser } from './harness';
 
 let db: PGlite;
 let serena: string;
@@ -135,10 +135,10 @@ describe('account drivers', () => {
     expect((await db.query('select 1 from booking_drivers where booking_id = $1', [id])).rows).toHaveLength(1);
   });
 
-  it('shows a host the driver\'s name, verified mark and last four licence characters only', async () => {
-    await db.query("update drivers set status = 'approved', licence_number = 'D1234321' where id = $1", [driverId]);
+  it('shows a host the driver\'s name, verified mark, last four licence characters and licence country only', async () => {
+    await db.query("update drivers set status = 'approved', licence_number = 'D1234321', licence_country = 'GB', nationality = 'MY' where id = $1", [driverId]);
     const r = await asUser(db, hostUser, () => db.query('select * from host_booking_drivers where booking_id = $1', [hostBooking]));
-    expect(r.rows).toEqual([{ booking_id: hostBooking, full_name: 'Aina Test', is_primary: true, verified: true, licence_last4: '4321' }]);
+    expect(r.rows).toEqual([{ booking_id: hostBooking, full_name: 'Aina Test', is_primary: true, verified: true, licence_last4: '4321', licence_country: 'GB' }]);
     await db.query("update drivers set status = 'submitted' where id = $1", [driverId]);
     const unverified = await asUser(db, hostUser, () => db.query('select verified from host_booking_drivers where booking_id = $1', [hostBooking]));
     expect(unverified.rows).toEqual([{ verified: false }]);
@@ -158,11 +158,34 @@ describe('account drivers', () => {
     });
   });
 
-  it('exposes only the five agreed columns', async () => {
+  it('exposes only the six agreed columns, the licence country last', async () => {
     const { rows } = await db.query<{ column_name: string }>(
       "select column_name from information_schema.columns where table_name = 'host_booking_drivers' order by ordinal_position",
     );
-    expect(rows.map((c) => c.column_name)).toEqual(['booking_id', 'full_name', 'is_primary', 'verified', 'licence_last4']);
+    expect(rows.map((c) => c.column_name)).toEqual(['booking_id', 'full_name', 'is_primary', 'verified', 'licence_last4', 'licence_country']);
+    const options = await one<{ reloptions: string[] }>("select reloptions from pg_class where relname = 'host_booking_drivers'");
+    expect(options.reloptions).toContain('security_barrier=true');
+  });
+
+  it('keeps the international driving permit a licence document, and the countries two capital letters', async () => {
+    const insert = (kind: string, variant: string, path: string) =>
+      db.query(
+        "insert into documents (driver_id, kind, variant, storage_path, mime_type, size_bytes) values ($1, $2, $3, $4, 'image/jpeg', 1)",
+        [driverId, kind, variant, path],
+      );
+    await expect(insert('identity', 'permit', 'drv/permit-id.jpg')).rejects.toThrow(/documents_permit_is_licence/);
+    await expect(insert('licence', 'other', 'drv/permit-other.jpg')).rejects.toThrow(/check/);
+    await insert('licence', 'permit', 'drv/permit.jpg');
+    const doc = await one<{ kind: string; variant: string }>("select kind, variant from documents where storage_path = 'drv/permit.jpg'");
+    expect(doc).toEqual({ kind: 'licence', variant: 'permit' });
+    const plain = await one<{ variant: string }>(
+      "insert into documents (driver_id, kind, storage_path, mime_type, size_bytes) values ($1, 'identity', 'drv/plain.jpg', 'image/jpeg', 1) returning variant",
+      [driverId],
+    );
+    expect(plain.variant).toBe('main');
+    await db.query("delete from documents where storage_path in ('drv/permit.jpg', 'drv/plain.jpg')");
+    await expect(db.query("update drivers set nationality = 'my' where id = $1", [driverId])).rejects.toThrow(/check/);
+    await expect(db.query("update drivers set licence_country = 'GBR' where id = $1", [driverId])).rejects.toThrow(/check/);
   });
 
   it('shows a renter only their own drivers and documents', async () => {
@@ -218,6 +241,26 @@ describe('account drivers', () => {
 
   it('refuses to delete a driver that is still linked to a booking', async () => {
     await expect(db.query('delete from drivers where id = $1', [driverId])).rejects.toThrow();
+  });
+});
+
+describe('nationality and licence country backfill', () => {
+  it('marks only MyKad drivers as Malaysian with a Malaysian licence', async () => {
+    const MIGRATION = '20261206000500';
+    const old = await createTestDb({ before: MIGRATION });
+    const owner = await createUser(old, 'backfill-drv@example.test');
+    const add = async (idType: string, name: string) =>
+      (await old.query<{ id: string }>('insert into drivers (owner_id, id_type, full_name) values ($1, $2, $3) returning id', [owner, idType, name])).rows[0].id;
+    const mykad = await add('mykad', 'MyKad Driver');
+    const passport = await add('passport', 'Passport Driver');
+
+    await applyMigrations(old, { from: MIGRATION });
+
+    const row = async (id: string) =>
+      (await old.query('select nationality, licence_country, permit_waived_at from drivers where id = $1', [id])).rows[0];
+    expect(await row(mykad)).toEqual({ nationality: 'MY', licence_country: 'MY', permit_waived_at: null });
+    expect(await row(passport)).toEqual({ nationality: null, licence_country: null, permit_waived_at: null });
+    await old.close();
   });
 });
 

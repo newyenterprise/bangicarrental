@@ -166,6 +166,11 @@ const driver = (over: Partial<Driver> = {}): Driver => ({
   address: '1 Jalan Contoh, Bangi',
   licence_number: 'L1234567',
   licence_expiry: '2032-01-01',
+  nationality: 'MY',
+  licence_country: 'MY',
+  permit_waived_at: null,
+  permit_waived_by: null,
+  permit_waived_reason: null,
   status: 'draft',
   correction_reason: null,
   submitted_at: null,
@@ -178,6 +183,7 @@ const doc = (kind: 'identity' | 'licence', over: Partial<DocumentRow> = {}): Doc
   id: `doc-${kind}`,
   driver_id: 'd1',
   kind,
+  variant: 'main',
   storage_path: `u1/d1/${kind}.jpg`,
   mime_type: 'image/jpeg',
   size_bytes: 1000,
@@ -219,7 +225,25 @@ describe('next action for the renter', () => {
     expect(next(booking({ rental_status: 'returned' }), [driver({ status: 'approved' })], bothDocs, { status: 'signed' }).next).toBe('completed');
     expect(driverDetailsComplete(driver({ address: '' }))).toBe(false);
     expect(driverDetailsComplete(driver({ is_self: false, address: '' }))).toBe(true);
-    expect(missingDocuments('d1', [doc('identity'), doc('licence', { status: 'superseded' })])).toEqual(['licence']);
+    expect(missingDocuments(driver(), [doc('identity'), doc('licence', { status: 'superseded' })])).toEqual(['licence']);
+  });
+
+  it('asks for the international driving permit only for a licence from outside ASEAN, unless it was waived', () => {
+    const permit = doc('licence', { id: 'doc-permit', variant: 'permit' });
+    expect(missingDocuments(driver({ licence_country: 'GB' }), bothDocs)).toEqual(['permit']);
+    expect(missingDocuments(driver({ licence_country: 'GB' }), [...bothDocs, permit])).toEqual([]);
+    // The permit is not the licence itself.
+    expect(missingDocuments(driver({ licence_country: 'GB' }), [doc('identity'), permit])).toEqual(['licence']);
+    expect(missingDocuments(driver({ licence_country: 'GB', permit_waived_at: '2030-12-21T00:00:00Z' }), bothDocs)).toEqual([]);
+    expect(missingDocuments(driver({ nationality: 'MY', licence_country: 'SG' }), bothDocs)).toEqual([]);
+    expect(missingDocuments(driver({ licence_country: null }), bothDocs)).toEqual([]);
+    expect(next(booking(), [driver({ licence_country: 'GB' })], bothDocs).next).toBe('upload');
+  });
+
+  it('asks a draft driver without countries for their details', () => {
+    expect(next(booking(), [driver({ id_type: 'passport', nationality: null, licence_country: null })], bothDocs).next).toBe('details');
+    // An approved driver from before the countries were asked stays approved.
+    expect(next(booking(), [driver({ status: 'approved', id_type: 'passport', nationality: null, licence_country: null })], bothDocs).next).toBe('agreement_pending');
   });
 
   it("is not ready when an approved driver's licence ends before the return", () => {

@@ -4,6 +4,7 @@ import { useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { fmt } from '@/lib/i18n/config';
 import { useI18n } from '@/lib/i18n/client';
+import type { DocumentSlot } from '@/lib/types';
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'application/pdf'];
@@ -24,7 +25,7 @@ export function DocumentUpload({
   editable,
 }: {
   driverId: string;
-  kind: 'identity' | 'licence';
+  kind: DocumentSlot;
   label: string;
   documentId: string | null;
   editable: boolean;

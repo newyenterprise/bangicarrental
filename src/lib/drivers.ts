@@ -97,7 +97,8 @@ export async function driverOnActiveRental(driverId: string): Promise<boolean> {
 }
 
 /**
- * The status a driver goes to when their details or documents change: an approval or
+ * The status a driver goes to when their details (the nationality and licence country included) or documents
+ * change: an approval or
  * a pending review no longer matches what was checked, so it goes back to draft.
  * A driver asked for a correction keeps that status (and its reason) until resubmitted.
  */
