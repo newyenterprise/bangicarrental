@@ -201,7 +201,9 @@ export default async function BookPage({ searchParams }: PageProps<'/book'>) {
       const profile = user
         ? (await createServiceClient().from('profiles').select('full_name, phone').eq('id', user.id).maybeSingle()).data
         : null;
-      const returnTo = pageHref;
+      // The dates as typed (not percent-encoded twice in the sign-in and sign-up links), then any places.
+      const places = new URLSearchParams(placeQuery(input)).toString();
+      const returnTo = `/book?car=${car.id}&from=${period.from}&to=${period.to}${places ? `&${places}` : ''}`;
       const deadline = new Date(period.start.getTime() - settings.verification_deadline_hours * 3600_000);
       const terms = localized(settings, 'cancellation_terms', locale);
       // How this car is booked comes from the server's quote: paid at once, or a request the host answers first.

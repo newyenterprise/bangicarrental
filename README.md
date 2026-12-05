@@ -180,7 +180,7 @@ Tests only create `*@example.test` records. Remove them with `pnpm cleanup:test-
 
 ## Payments
 
-**Billplz (primary).** Create a collection, enable **X Signature**, and set `BILLPLZ_API_KEY`, `BILLPLZ_COLLECTION_ID` and `BILLPLZ_X_SIGNATURE_KEY`. `BILLPLZ_SANDBOX=true` (the default) uses the sandbox account; use `false` only with production keys. Bills call back to `https://bangicarrental.my/api/billplz/callback`. Billplz refunds are made by hand. The primary provider is chosen in Admin > Settings; the other is used only if the primary cannot create a payment, and never across test and live modes.
+**Billplz (primary).** Create a collection, enable **X Signature**, and set `BILLPLZ_API_KEY`, `BILLPLZ_COLLECTION_ID` and `BILLPLZ_X_SIGNATURE_KEY`. `BILLPLZ_SANDBOX=true` (the default) uses the sandbox account; use `false` only with production keys. Bills call back to `https://bangicarrental.my/api/billplz/callback`. Billplz refunds are made by hand. The primary provider is chosen in Admin > Settings. When the other provider is configured in the same mode (test or live), the renter picks FPX (Billplz) or card (Stripe) at checkout and only that one is tried: if it fails the renter is told and can pick the other, it is never switched silently. With one provider configured there is no choice. The two are never mixed across test and live modes.
 
 **Stripe (backup).** Set the Stripe keys below to enable it.
 
@@ -195,11 +195,21 @@ Tests only create `*@example.test` records. Remove them with `pnpm cleanup:test-
 
 While a test key is configured the site shows a yellow "test mode" banner and bookings are open so the journey can be rehearsed. With a live key, checkout stays closed until the launch checklist is complete **and** "Enable live payments" is switched on in Admin > Settings.
 
+## Google Maps (address delivery)
+
+A car can be delivered to the renter's address and collected from it for a fee per km of road distance. The server asks Google for the address suggestions (Places API (New)), finds a car's address on the map when the host turns delivery on (Geocoding API) and measures the road distance for every quote and every booking (Routes API: distances are never cached, so each quote is a paid call). No Maps script runs in the browser and the key is never sent to it.
+
+1. In the Google Cloud console, in a project with billing on, enable **Places API (New)**, **Geocoding API** and **Routes API**.
+2. **APIs & Services > Credentials > Create credentials > API key.** Restrict it: under *API restrictions* allow only those three APIs, and under *Application restrictions* choose *IP addresses* and enter the server's public IP address.
+3. Add it in Coolify as the runtime secret `GOOGLE_MAPS_API_KEY` and redeploy. Admin > Settings > Handover places then shows address delivery as available.
+
+Without the key, address delivery is simply not offered: a car cannot turn it on (its address cannot be found), the car pages do not list it, and a quote never guesses a distance. KLIA pickup and return does not need the key. `MAPS_FAKE=1` (a fixed list of made-up Malaysian places, for the local stack and its tests) is ignored when a key is set and must never be set in production.
+
 ## Coolify deployment
 
 The image is a multi-stage build of the Next.js standalone output (`Dockerfile`). The container is stateless; all data and uploads live in Supabase.
 
-**Environment variables:** none are needed at build time. All values in `.env.example` are runtime variables: add them in Coolify > Application > Environment Variables and leave "Build Variable" unticked. Secrets: `SUPABASE_SERVICE_ROLE_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `RESEND_API_KEY`, `CRON_SECRET`.
+**Environment variables:** none are needed at build time. All values in `.env.example` are runtime variables: add them in Coolify > Application > Environment Variables and leave "Build Variable" unticked. Secrets: `SUPABASE_SERVICE_ROLE_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `RESEND_API_KEY`, `CRON_SECRET`, `GOOGLE_MAPS_API_KEY`.
 
 **Application settings**
 
@@ -286,6 +296,8 @@ Other settings: operating hours, minimum notice (lead time), verification deadli
 3. **The business's Serena.** Admin > Listings > the Serena: enter the road tax and insurance expiry dates and upload both papers, and check the registration number and pickup instructions. Until the dates are entered no expiry reminder is sent for it.
 4. **Agreement.** Admin > Agreement: the migration added a new **draft** in each language (the highest version number). It names the host (`{{host_name}}`) as the Owner, says the platform (`{{platform_name}}`) is only the service the booking was made through, and rewords the documents clause to "used to manage your rentals on this platform", with documents reused for later rentals until deleted under the retention rule. Review it (ideally with a lawyer) and publish it in **both** languages. Until you do, renters keep signing the published older text, which still names the company. Publishing does not change agreements already signed.
 5. Keep `community_bookings_enabled` **off** until the checklist under [Opening community bookings](#membuka-tempahan-komuniti--opening-community-bookings) is complete and you have confirmed the permit and insurance position. The switch refuses to turn on until every item is done; the business's own bookings keep working in the meantime.
+6. **Google Maps key** (needed only for address delivery; KLIA works without it). Create the key and set `GOOGLE_MAPS_API_KEY` in Coolify as in [Google Maps](#google-maps-address-delivery), or leave it unset and address delivery stays off.
+7. **Handover places.** Admin > Settings > Handover places: write the KLIA T1 and T2 meeting points in BM and English (a host cannot turn KLIA on while any of the four is empty) and check the caps (KLIA RM80 each way, delivery RM30 base + RM2/km up to 50 km to start). Then Admin > Agreement: the places release added a new **draft** in each language with a clause "3A. Pickup and return" naming `{{pickup_place}}`, `{{return_place}}` and `{{delivery_fees}}`. Review it (ideally with a lawyer), also change the clause 4 line "Total paid online (rental, service fee and security deposit)" / "Jumlah dibayar dalam talian (sewa, yuran perkhidmatan dan deposit keselamatan)" so it mentions the delivery fees, and publish it in **both** languages. KLIA and address delivery are offered to renters only while the published agreement in both languages has all three placeholders; Handover places warns you of any that is missing.
 
 ### Deploying the money release (stage 2A), in this order
 
@@ -350,6 +362,31 @@ This release brings the cancellation rules, the paperwork deadline the scheduled
 - A booking made before this release is never cancelled automatically (not for the deadline, not for the car's papers) and has no in-app cancel for the renter: the renter contacts the business, and the admin cancels it from the booking's page (under the Moderate rule unless a full refund is chosen).
 - A booking stuck pending payment (a payment that needs attention, a payment stuck processing, a checkout that cannot be closed) is freed with **Release hold** on its admin page. It moves no money: refund anything received in the Payment section.
 - A car can be set to request-first whether or not community bookings are open.
+
+### Deploying the places release (stage 3), in this order
+
+This release lets a car be picked up and returned at KLIA (T1 or T2) or at the renter's address for a fee, records every driver's nationality and licence country and asks for an international driving permit for a licence from outside ASEAN, and lets the renter choose FPX or card. The old image keeps booking between the migrations and the new image (its bookings are at the host both ways, with no fees, and the new pages show them so), so the business's own bookings go on throughout.
+
+1. **Apply the five migrations, in order,** through the Supabase connector, and verify them as for stage 2A (`supabase migration list`, then mark them applied with `supabase migration repair --status applied`):
+   1. `20261206000100_handover_places`
+   2. `20261206000200_trip_booking`
+   3. `20261206000300_delivery_refunds`
+   4. `20261206000400_agreement_place_drafts`
+   5. `20261206000500_foreign_drivers`
+
+   Spot check: `select proname from pg_proc where proname in ('trip_fees', 'quote_trip', 'book_vehicle');` returns three rows, and `select count(*) from agreement_templates where status = 'draft' and body like '%{{pickup_place}}%';` returns 2.
+2. **Deploy the new image straight after** and confirm it is healthy (`/api/health?deep=1`) and that a car page and the book page show a price. Every price the new image shows and every booking it makes goes through `quote_trip` and `book_vehicle`, which only the migrations add, so the image must never go out before them.
+3. **Google Maps.** Set `GOOGLE_MAPS_API_KEY` in Coolify with Places API (New), Geocoding API and Routes API enabled, the key restricted to those three APIs and to the server's IP address (see [Google Maps](#google-maps-address-delivery)), and redeploy. Or leave it unset: address delivery then stays off and KLIA still works.
+4. **Fill the KLIA instructions** in Admin > Settings > Handover places: the meeting point at T1 and at T2, in BM and English. A host cannot turn KLIA on while any of the four is empty.
+5. **Review and publish the new agreement drafts** (Admin > Agreement, the newest draft in each language) before any car turns KLIA or delivery on, and never before the new image is live (the old image does not know the new placeholders and would print them literally). Also change the copied clause 4 line "Total paid online (rental, service fee and security deposit)" (BM: "Jumlah dibayar dalam talian (sewa, yuran perkhidmatan dan deposit keselamatan)") so it mentions the delivery fees. If the owner had edited the published text, check the edits are in the drafts (each draft is copied from the newest published or draft text of its language). Until both languages are published, KLIA and address delivery are not offered to renters, whatever the cars say.
+6. **Check the scheduled task** as before: its response (Coolify > Scheduled Tasks > `tick` > last run) has no step with `{"error":true}`.
+
+**What changes for the business's own bookings:**
+
+- Nothing about where the car is handed over until a car turns KLIA or delivery on (Admin > Listings > the car, or the host's car form): every car starts with both off, and a booking is at the host both ways and free.
+- The renter picks FPX (Billplz) or card (Stripe) at checkout once Stripe is configured in the same mode (test or live) as Billplz. With only Billplz there is no choice and nothing changes.
+- Every new or edited driver gives a nationality and a licence country. Existing MyKad drivers were set to Malaysian with a Malaysian licence; existing passport drivers have neither and are asked on their next edit (an approved one stays approved until then).
+- A licence from outside ASEAN (Brunei, Cambodia, Indonesia, Laos, Malaysia, Myanmar, the Philippines, Singapore, Thailand, Vietnam) needs an international driving permit uploaded with it. The rule follows the licence country, not the nationality. The admin cannot approve such a driver without the permit, unless the permit is waived with a reason on the driver's review page. Timor-Leste is not in the ASEAN list until the owner has confirmed with JPJ, so a Timor-Leste licence needs a permit for now.
 
 ## Membuka tempahan komuniti / Opening community bookings
 
