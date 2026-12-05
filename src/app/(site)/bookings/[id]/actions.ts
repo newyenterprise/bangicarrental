@@ -9,7 +9,9 @@ import { renterMayCancel } from '@/lib/cancellation-rules';
 import { sameRentalDays } from '@/lib/date-change-rules';
 import { getSessionUser } from '@/lib/auth';
 import { MAX_BOOKING_DRIVERS } from '@/lib/drivers';
+import type { PaymentProvider } from '@/lib/env';
 import { enqueueEmail } from '@/lib/email/outbox';
+import { parseMethod } from '@/lib/payment-methods';
 import { UUID, getOwnedBooking } from '@/lib/renter/data';
 import { PayRefused, payForAcceptedRequest } from '@/lib/requests';
 import { createServiceClient } from '@/lib/supabase/server';
@@ -168,11 +170,16 @@ export async function cancelOwnBookingAction(_prev: CancelState, form: FormData)
 }
 
 /** Error keys of the "Pay now" form: d.bookingRequest[...] or d.errors[...]. */
-export type PayState = { error?: 'payClosed' | 'notPayable' | 'PAYMENT_UNAVAILABLE' | 'SIGN_IN_REQUIRED' };
+export type PayState = {
+  error?: 'payClosed' | 'notPayable' | 'PAYMENT_UNAVAILABLE' | 'METHOD_UNAVAILABLE' | 'SIGN_IN_REQUIRED';
+  /** With METHOD_UNAVAILABLE: the payment method that could not be started. */
+  method?: PaymentProvider;
+};
 
 /**
  * "Pay now" on an accepted request: sends the renter to the checkout for this booking (an open one is reused). Only
- * the renter's own accepted request, while its payment window is open; payForAcceptedRequest checks it all.
+ * the renter's own accepted request, while its payment window is open; payForAcceptedRequest checks it all. The
+ * payment method (FPX or card) is the one the renter picked, when both are on offer.
  */
 export async function payRequestAction(_prev: PayState, form: FormData): Promise<PayState> {
   const user = await getSessionUser();
@@ -180,13 +187,14 @@ export async function payRequestAction(_prev: PayState, form: FormData): Promise
   const bookingId = String(form.get('booking_id') ?? '');
   let url: string;
   try {
-    url = await payForAcceptedRequest(bookingId, user);
+    url = await payForAcceptedRequest(bookingId, user, parseMethod(form.get('method')));
   } catch (err) {
     const code = err instanceof PayRefused ? err.code : 'PAYMENT_UNAVAILABLE';
     // A payment was already made or is on its way: the status page shows where it stands.
     if (code === 'PAYMENT_STARTED') redirect(`/book/status?b=${bookingId}`);
     revalidatePath(`/bookings/${bookingId}`);
     if (code === 'PAY_WINDOW_CLOSED') return { error: 'payClosed' };
+    if (code === 'METHOD_UNAVAILABLE' && err instanceof PayRefused) return { error: code, method: err.method };
     if (code === 'NOT_FOUND' || code === 'NOT_PAYABLE') return { error: 'notPayable' };
     return { error: 'PAYMENT_UNAVAILABLE' };
   }

@@ -20,7 +20,7 @@ import { formatRM } from '@/lib/money';
 import { isCancelledRefund, waitingForTransfer as refundsWaitingForTransfer } from '@/lib/refunds';
 import { depositStatusKey } from '@/lib/pricing';
 import { UUID } from '@/lib/renter/data';
-import { getSettings, localized } from '@/lib/settings';
+import { getLaunchStatus, getSettings, localized } from '@/lib/settings';
 import { createServiceClient, createUserClient } from '@/lib/supabase/server';
 import { formatDate, formatDateTime, toKlLocal } from '@/lib/time';
 import type { Agreement, Booking, BookingRequest, DepositTransaction, DocumentRow, Payment, Refund } from '@/lib/types';
@@ -110,6 +110,8 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
   const copyArgs = { time: formatDateTime(deadlineAt ?? booking.ends_at, locale), amount: formatRM(booking.total_sen) };
   const left = deadlineAt && (state.next === 'request_waiting' || state.next === 'request_accepted') ? timeLeft(deadlineAt) : null;
   const requestEnded = state.next === 'request_declined' || state.next === 'request_lapsed' || state.next === 'request_unpaid';
+  // FPX or card, when the site takes both; only an accepted request still to be paid asks.
+  const payMethods = state.next === 'request_accepted' && booking.payment_status === 'unpaid' ? (await getLaunchStatus()).methods : [];
   const base = `/bookings/${id}`;
   const ctaHref =
     state.next === 'sign' ? `${base}/agreement` : state.next === 'ready' ? '#pickup' : state.driverId ? `/account/drivers/${state.driverId}?booking=${id}` : null;
@@ -211,7 +213,7 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
               })}
             </p>
           )}
-          {state.next === 'request_accepted' && booking.payment_status === 'unpaid' && <PayRequest bookingId={id} amount={formatRM(booking.total_sen)} />}
+          {state.next === 'request_accepted' && booking.payment_status === 'unpaid' && <PayRequest bookingId={id} amount={formatRM(booking.total_sen)} methods={payMethods} />}
           {requestEnded && (
             <Link href="/#fleet" className="btn btn-secondary mt-4 w-full sm:w-auto">{d.bookingRequest.findCar}</Link>
           )}

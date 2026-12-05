@@ -3,6 +3,7 @@
 import { redirect } from 'next/navigation';
 import { audit } from '@/lib/audit';
 import { bookTrip, readBookingForm, type CheckoutState } from '@/lib/booking-form';
+import { chooseProviders } from '@/lib/payment-methods';
 import { createCheckout, reconcileExpiredHolds } from '@/lib/payments';
 import { sendRequest } from '@/lib/requests';
 import { getLaunchStatus, getSettings, localized } from '@/lib/settings';
@@ -60,11 +61,13 @@ export async function startCheckout(_prev: CheckoutState, form: FormData): Promi
     locale,
     holdMinutes: result.hold_minutes,
   };
-  // Try the primary provider, then the backup (only ever one in the same test/live mode).
+  // The provider the renter picked, and only that one; with no choice, the primary and then the backup (only ever one
+  // in the same test/live mode). A picked provider that fails is told to the renter, never swapped for the other.
+  const providers = chooseProviders(launch.methods, read.input.method);
   let checkoutUrl: string | null = null;
   let usedProvider = launch.provider;
-  for (const provider of [launch.provider, launch.backup]) {
-    if (!provider || checkoutUrl) continue;
+  for (const provider of providers) {
+    if (checkoutUrl) continue;
     try {
       checkoutUrl = await createCheckout(provider, checkoutInput);
       usedProvider = provider;
@@ -74,6 +77,8 @@ export async function startCheckout(_prev: CheckoutState, form: FormData): Promi
   }
   if (!checkoutUrl) {
     await db.rpc('release_booking_hold', { p_booking_id: result.booking_id, p_payment_status: 'failed' });
+    // With another method to pick, say which one failed.
+    if (providers.length === 1 && launch.methods.length > 1) return { error: 'METHOD_UNAVAILABLE', method: providers[0], values };
     return { error: 'PAYMENT_UNAVAILABLE', values };
   }
 

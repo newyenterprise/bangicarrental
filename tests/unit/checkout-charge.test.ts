@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeSupabase } from './fake-supabase';
 
-const state = vi.hoisted(() => ({ client: null as unknown, stripeArgs: null as unknown, billplzArgs: null as unknown }));
+const state = vi.hoisted(() => ({ client: null as unknown, stripeArgs: null as unknown, billplzArgs: null as unknown, methods: ['stripe'] as string[], failStripe: false }));
 const getQuote = vi.hoisted(() => vi.fn());
 const audit = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/supabase/server', () => ({ createServiceClient: () => state.client }));
@@ -10,7 +10,7 @@ vi.mock('@/lib/audit', () => ({ audit }));
 vi.mock('@/lib/auth', () => ({ getSessionUser: async () => ({ id: 'u1', email: 'aina@example.test' }) }));
 vi.mock('@/lib/catalogue', () => ({ errorCode: (message?: string) => message ?? 'FAILED', getQuote }));
 vi.mock('@/lib/settings', () => ({
-  getLaunchStatus: async () => ({ paymentMode: 'test', bookingsOpen: true, provider: 'stripe', backup: null }),
+  getLaunchStatus: async () => ({ paymentMode: 'test', bookingsOpen: true, provider: 'stripe', backup: null, methods: state.methods }),
   getSettings: async () => ({}),
   localized: () => '',
 }));
@@ -34,6 +34,7 @@ vi.mock('stripe', () => {
     checkout = {
       sessions: {
         create: async (args: unknown) => {
+          if (state.failStripe) throw new Error('stripe is down');
           state.stripeArgs = args;
           return { id: 'cs_test_1', url: 'https://checkout.stripe.test/cs_test_1', livemode: false };
         },
@@ -79,6 +80,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   state.stripeArgs = null;
   state.billplzArgs = null;
+  state.methods = ['stripe'];
+  state.failStripe = false;
 });
 
 describe('the amount charged at checkout', () => {
@@ -222,6 +225,45 @@ describe('starting a checkout', () => {
     expect(state.stripeArgs).toBeNull();
     expect(payment(fake)).toBeUndefined();
     expect(audit).not.toHaveBeenCalled();
+  });
+
+  it('sends the renter to the provider they chose when both are configured', async () => {
+    state.methods = ['stripe', 'billplz'];
+    const fake = fakeSupabase((call) => (call.op === 'rpc' && call.table === 'book_vehicle' ? { data: held } : {}));
+    state.client = fake.client;
+    await expect(startCheckout({}, checkoutForm({ method: 'billplz' }))).rejects.toThrow('REDIRECT https://billplz.test/bills/bill_1');
+    expect(state.stripeArgs).toBeNull();
+    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ metadata: expect.objectContaining({ provider: 'billplz' }) }));
+  });
+
+  it('does not swap a chosen provider that fails for the other: the hold is released and the renter is told', async () => {
+    state.methods = ['stripe', 'billplz'];
+    state.failStripe = true;
+    const fake = fakeSupabase((call) => (call.op === 'rpc' && call.table === 'book_vehicle' ? { data: held } : {}));
+    state.client = fake.client;
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const result = await startCheckout({}, checkoutForm({ method: 'stripe' }));
+    logged.mockRestore();
+    expect(result).toMatchObject({ error: 'METHOD_UNAVAILABLE', method: 'stripe' });
+    expect(state.billplzArgs).toBeNull();
+    expect(fake.calls.find((c) => c.op === 'rpc' && c.table === 'release_booking_hold')?.payload).toEqual({ p_booking_id: 'b1', p_payment_status: 'failed' });
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it('still tries the backup when no choice was made', async () => {
+    state.methods = ['stripe', 'billplz'];
+    state.failStripe = true;
+    const fake = fakeSupabase((call) => (call.op === 'rpc' && call.table === 'book_vehicle' ? { data: held } : {}));
+    state.client = fake.client;
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await expect(startCheckout({}, checkoutForm())).rejects.toThrow('REDIRECT https://billplz.test/bills/bill_1');
+    logged.mockRestore();
+  });
+
+  it('ignores a choice that is not configured', async () => {
+    const fake = fakeSupabase((call) => (call.op === 'rpc' && call.table === 'book_vehicle' ? { data: held } : {}));
+    state.client = fake.client;
+    await expect(startCheckout({}, checkoutForm({ method: 'billplz' }))).rejects.toThrow('REDIRECT https://checkout.stripe.test/cs_test_1');
   });
 
   it('refuses a form without the total the renter was shown', async () => {

@@ -2,6 +2,7 @@ import 'server-only';
 import { cache } from 'react';
 import { otherProvider, providerMode, type PaymentMode, type PaymentProvider } from './env';
 import { limitsComplete } from './host/limits';
+import { configuredMethods } from './payment-methods';
 import { communityLaunchItems, splitLaunchItems, type LaunchItem } from './launch';
 import { createServiceClient } from './supabase/server';
 import type { Locale } from './i18n/config';
@@ -31,6 +32,8 @@ export type LaunchStatus = {
   provider: PaymentProvider;
   /** A second provider to try if the first cannot create the payment. Only ever one in the same mode. */
   backup: PaymentProvider | null;
+  /** What a renter may pick between at checkout: the providers configured in the same mode as `provider`, it first. */
+  methods: PaymentProvider[];
   /** Whether a visitor may start checkout right now. */
   bookingsOpen: boolean;
 };
@@ -82,5 +85,5 @@ export const getLaunchStatus = cache(async (): Promise<LaunchStatus> => {
   ];
   const { items: gating, communityItems, complete, communityReady } = splitLaunchItems(items);
   const bookingsOpen = mode === 'test' || (mode === 'live' && complete && settings.live_payments_enabled);
-  return { items: gating, complete, communityItems, communityReady, paymentMode: mode, provider, backup, bookingsOpen };
+  return { items: gating, complete, communityItems, communityReady, paymentMode: mode, provider, backup, methods: configuredMethods(provider, providerMode), bookingsOpen };
 });

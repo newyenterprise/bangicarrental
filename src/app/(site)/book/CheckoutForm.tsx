@@ -5,6 +5,8 @@ import { fmt } from '@/lib/i18n/config';
 import { useI18n } from '@/lib/i18n/client';
 import { formatRM } from '@/lib/money';
 import type { CheckoutState } from '@/lib/booking-form';
+import type { PaymentProvider } from '@/lib/env';
+import { PaymentMethodChoice } from '@/components/renter/PaymentMethodChoice';
 import { requestBooking, startCheckout } from './actions';
 
 /**
@@ -30,6 +32,7 @@ export function CheckoutForm({
   paymentHours,
   leadTimeHours,
   maxDays,
+  methods,
   accountEmail,
   defaultName,
   defaultPhone,
@@ -52,6 +55,8 @@ export function CheckoutForm({
   paymentHours: number;
   leadTimeHours: number;
   maxDays: number;
+  /** The payment methods on offer (FPX, card); a choice is shown when there are two. */
+  methods: PaymentProvider[];
   accountEmail: string;
   defaultName: string;
   defaultPhone: string;
@@ -67,7 +72,9 @@ export function CheckoutForm({
   const formError = state.error
     ? priceChanged && state.newTotalSen !== undefined
       ? fmt(d.book.priceChangedTo, { amount: formatRM(state.newTotalSen) })
-      : fmt((d.errors as Record<string, string>)[state.error] ?? d.errors.generic, { hours: leadTimeHours, days: maxDays, max: maxKm, ...state.errorParams })
+      : state.error === 'METHOD_UNAVAILABLE' && state.method
+        ? fmt(d.errors.METHOD_UNAVAILABLE, { method: state.method === 'billplz' ? d.book.methodFpxShort : d.book.methodCardShort })
+        : fmt((d.errors as Record<string, string>)[state.error] ?? d.errors.generic, { hours: leadTimeHours, days: maxDays, max: maxKm, ...state.errorParams })
     : null;
 
   return (
@@ -94,6 +101,8 @@ export function CheckoutForm({
         <input id="phone" name="phone" defaultValue={state.values?.phone ?? defaultPhone} type="tel" inputMode="tel" className="field-input" autoComplete="tel" required aria-invalid={!!fieldError('phone')} aria-describedby="phone-hint" />
         {fieldError('phone') ? <p className="field-error">{fieldError('phone')}</p> : <p id="phone-hint" className="field-hint">{d.book.phoneHint}</p>}
       </div>
+
+      {!byRequest && <PaymentMethodChoice methods={methods} failed={state.error === 'METHOD_UNAVAILABLE' ? state.method : undefined} />}
 
       <div>
         <label className="flex min-h-11 cursor-pointer items-start gap-3">

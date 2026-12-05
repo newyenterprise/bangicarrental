@@ -1,22 +1,30 @@
 'use client';
 
 import { useActionState } from 'react';
+import { PaymentMethodChoice } from '@/components/renter/PaymentMethodChoice';
+import type { PaymentProvider } from '@/lib/env';
+import { fmt } from '@/lib/i18n/config';
 import { useI18n } from '@/lib/i18n/client';
 import { payRequestAction, type PayState } from './actions';
 
 /** "Pay now" on a request the host accepted: the server starts (or reopens) the checkout and sends the renter to it. */
-export function PayRequest({ bookingId, amount }: { bookingId: string; amount: string }) {
+export function PayRequest({ bookingId, amount, methods }: { bookingId: string; amount: string; methods: PaymentProvider[] }) {
   const { d } = useI18n();
   const [state, action, pending] = useActionState<PayState, FormData>(payRequestAction, {});
   const error =
     state.error === 'payClosed' || state.error === 'notPayable'
       ? d.bookingRequest[state.error]
-      : state.error
-        ? d.errors[state.error]
-        : null;
+      : state.error === 'METHOD_UNAVAILABLE'
+        ? fmt(d.errors.METHOD_UNAVAILABLE, { method: state.method === 'billplz' ? d.book.methodFpxShort : d.book.methodCardShort })
+        : state.error
+          ? d.errors[state.error]
+          : null;
   return (
     <form action={action} className="mt-4" data-testid="pay-request">
       <input type="hidden" name="booking_id" value={bookingId} />
+      <div className="mb-3">
+        <PaymentMethodChoice methods={methods} failed={state.error === 'METHOD_UNAVAILABLE' ? state.method : undefined} />
+      </div>
       {error && (
         <p role="alert" className="notice notice-danger mb-3 text-sm font-semibold">
           {error}

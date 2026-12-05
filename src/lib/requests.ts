@@ -6,6 +6,7 @@ import { audit } from './audit';
 import type { SessionUser } from './auth';
 import { bookTrip, readBookingForm, type CheckoutState } from './booking-form';
 import type { PaymentProvider } from './env';
+import { chooseProviders } from './payment-methods';
 import {
   STRIPE_MAX_SESSION_SECONDS,
   STRIPE_MIN_SESSION_SECONDS,
@@ -99,10 +100,14 @@ export async function lapseRequests(): Promise<number> {
 }
 
 /** Why an accepted request cannot be paid now. */
-export type PayRefusal = 'NOT_FOUND' | 'NOT_PAYABLE' | 'PAY_WINDOW_CLOSED' | 'PAYMENT_UNAVAILABLE' | 'PAYMENT_STARTED';
+export type PayRefusal = 'NOT_FOUND' | 'NOT_PAYABLE' | 'PAY_WINDOW_CLOSED' | 'PAYMENT_UNAVAILABLE' | 'PAYMENT_STARTED' | 'METHOD_UNAVAILABLE';
 
 export class PayRefused extends Error {
-  constructor(readonly code: PayRefusal) {
+  /** `method` is set with METHOD_UNAVAILABLE: the payment method the renter chose, which could not be started. */
+  constructor(
+    readonly code: PayRefusal,
+    readonly method?: PaymentProvider,
+  ) {
     super(code);
   }
 }
@@ -177,8 +182,12 @@ async function liveCheckouts(bookingId: string): Promise<(PaymentRef & { status:
  * Stripe session ends SESSION_MARGIN_MS before pay_by (a Stripe session must last at least 30 minutes, so Stripe is
  * skipped with less time than that left); a Billplz bill has no end of its own and is closed by the hold expiry at
  * pay_by, as an instant hold's bill is (see reconcileExpiredHolds).
+ *
+ * `method` is the provider the renter picked when both are on offer: only that one is tried, and if it cannot create the
+ * payment the renter is told (METHOD_UNAVAILABLE) rather than sent to the other. With no valid choice the primary is
+ * tried and then the backup.
  */
-export async function payForAcceptedRequest(bookingId: string, user: SessionUser): Promise<string> {
+export async function payForAcceptedRequest(bookingId: string, user: SessionUser, method: PaymentProvider | null = null): Promise<string> {
   let booking = await payableBooking(bookingId, user);
 
   const live = await liveCheckouts(booking.id);
@@ -222,8 +231,9 @@ export async function payForAcceptedRequest(bookingId: string, user: SessionUser
   let checkoutUrl: string | null = null;
   let usedProvider: PaymentProvider | null = null;
   let tooLittleTime = false;
-  for (const provider of [launch.provider, launch.backup]) {
-    if (!provider || checkoutUrl) continue;
+  const providers = chooseProviders(launch.methods, method);
+  for (const provider of providers) {
+    if (checkoutUrl) continue;
     let expiresAt: Date | undefined;
     if (provider === 'stripe') {
       const now = Date.now();
@@ -240,7 +250,11 @@ export async function payForAcceptedRequest(bookingId: string, user: SessionUser
       console.error(`[request] ${provider} could not create the payment`, err instanceof Error ? err.message.slice(0, 80) : 'error');
     }
   }
-  if (!checkoutUrl || !usedProvider) throw new PayRefused(tooLittleTime ? 'PAY_WINDOW_CLOSED' : 'PAYMENT_UNAVAILABLE');
+  if (!checkoutUrl || !usedProvider) {
+    // With another method to pick, say which one cannot be used (a card session that would outlive the window too).
+    if (providers.length === 1 && launch.methods.length > 1) throw new PayRefused('METHOD_UNAVAILABLE', providers[0]);
+    throw new PayRefused(tooLittleTime ? 'PAY_WINDOW_CLOSED' : 'PAYMENT_UNAVAILABLE');
+  }
 
   // Two "Pay now" at the same moment (two tabs) could each have started one: the first stays, any other is closed.
   const open = (await liveCheckouts(booking.id)).filter((checkout) => checkout.status === 'open');

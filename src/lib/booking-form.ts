@@ -2,7 +2,9 @@ import 'server-only';
 import { z } from 'zod';
 import { getSessionUser, type SessionUser } from './auth';
 import { errorCode, getQuote } from './catalogue';
+import type { PaymentProvider } from './env';
 import { isLocale, type Locale } from './i18n/config';
+import { parseMethod } from './payment-methods';
 import { createServiceClient } from './supabase/server';
 import { parseKlLocal } from './time';
 import { TRIP_PARAMS, farthestKm, readTripParams, resolveTripFor, type TripInput } from './trip';
@@ -20,6 +22,8 @@ export type CheckoutState = {
   newTotalSen?: number;
   /** Numbers the error's message names (TOO_FAR: the road distance in km). */
   errorParams?: Record<string, number>;
+  /** With METHOD_UNAVAILABLE: the payment method the renter chose, which could not be started. */
+  method?: PaymentProvider;
 };
 
 const Contact = z.object({
@@ -42,6 +46,8 @@ export type BookingFormInput = {
   trip: TripInput;
   /** The total the renter was shown, in sen: the booking is refused if the server's differs. */
   expectedTotalSen: number;
+  /** The payment method the renter picked (FPX or card), or null when none was offered or the value is not one. */
+  method: PaymentProvider | null;
   values: NonNullable<CheckoutState['values']>;
 };
 
@@ -81,7 +87,7 @@ export async function readBookingForm(form: FormData): Promise<{ ok: true; input
   const locale = isLocale(localeInput) ? localeInput : 'ms';
   return {
     ok: true,
-    input: { user, name: parsed.data.name, phone: parsed.data.phone, vehicleId, from, to, start, end, locale, trip, expectedTotalSen: Number(expected), values },
+    input: { user, name: parsed.data.name, phone: parsed.data.phone, vehicleId, from, to, start, end, locale, trip, expectedTotalSen: Number(expected), method: parseMethod(form.get('method')), values },
   };
 }
 

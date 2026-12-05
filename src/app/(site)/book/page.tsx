@@ -331,6 +331,7 @@ export default async function BookPage({ searchParams }: PageProps<'/book'>) {
                 paymentHours={settings.payment_window_hours}
                 leadTimeHours={settings.lead_time_hours}
                 maxDays={settings.max_rental_days}
+                methods={launch.methods}
                 accountEmail={user.email}
                 defaultName={profile?.full_name ?? ''}
                 defaultPhone={profile?.phone ?? ''}

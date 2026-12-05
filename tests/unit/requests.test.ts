@@ -4,9 +4,10 @@ import { fakeSupabase, hasFilter, type FakeCall, type FakeHandler } from './fake
 const state = vi.hoisted(() => ({
   client: null as unknown,
   user: null as null | { id: string; email: string; role: 'renter' | 'admin' },
-  launch: { paymentMode: 'test', bookingsOpen: true, provider: 'billplz', backup: null } as { paymentMode: string; bookingsOpen: boolean; provider: string; backup: string | null },
+  launch: { paymentMode: 'test', bookingsOpen: true, provider: 'billplz', backup: null, methods: ['billplz'] } as { paymentMode: string; bookingsOpen: boolean; provider: string; backup: string | null; methods: string[] },
   stripeArgs: null as null | Record<string, unknown>,
   stripeOptions: null as null | Record<string, unknown>,
+  stripeFails: false,
   bills: [] as string[],
   billState: {} as Record<string, { state: 'due' | 'paid' | 'deleted'; paid: boolean } | 'unreachable'>,
 }));
@@ -48,6 +49,7 @@ vi.mock('stripe', () => {
     checkout = {
       sessions: {
         create: async (args: Record<string, unknown>, options: Record<string, unknown>) => {
+          if (state.stripeFails) throw new Error('stripe is down');
           state.stripeArgs = args;
           state.stripeOptions = options;
           return { id: 'cs_test_1', url: 'https://checkout.stripe.test/cs_test_1', livemode: false };
@@ -84,9 +86,10 @@ function requestForm(over: Record<string, string> = {}) {
 beforeEach(() => {
   vi.clearAllMocks();
   state.user = RENTER;
-  state.launch = { paymentMode: 'test', bookingsOpen: true, provider: 'billplz', backup: null };
+  state.launch = { paymentMode: 'test', bookingsOpen: true, provider: 'billplz', backup: null, methods: ['billplz'] };
   state.stripeArgs = null;
   state.stripeOptions = null;
+  state.stripeFails = false;
   state.bills = [];
   state.billState = {};
 });
@@ -280,7 +283,7 @@ describe('paying for an accepted request', () => {
   });
 
   it('ends a Stripe session three minutes before the payment window closes, under a key of its own', async () => {
-    state.launch = { ...state.launch, provider: 'stripe' };
+    state.launch = { ...state.launch, provider: 'stripe', methods: ['stripe'] };
     const payBy = hours(6);
     paying(accepted({ pay_by: payBy }));
     expect(await payForAcceptedRequest(BOOKING_ID, RENTER)).toBe('https://checkout.stripe.test/cs_test_1');
@@ -289,7 +292,7 @@ describe('paying for an accepted request', () => {
   });
 
   it('keeps a Stripe session within Stripe\'s 24 hours when the window is longer', async () => {
-    state.launch = { ...state.launch, provider: 'stripe' };
+    state.launch = { ...state.launch, provider: 'stripe', methods: ['stripe'] };
     paying(accepted({ pay_by: hours(48) }));
     await payForAcceptedRequest(BOOKING_ID, RENTER);
     const end = state.stripeArgs?.expires_at as number;
@@ -297,8 +300,57 @@ describe('paying for an accepted request', () => {
     expect(end).toBeGreaterThan(Math.floor(Date.now() / 1000) + 23 * 3600);
   });
 
+  it('starts only the provider the renter chose, whichever is the primary', async () => {
+    state.launch = { ...state.launch, provider: 'billplz', backup: 'stripe', methods: ['billplz', 'stripe'] };
+    paying(accepted({ pay_by: hours(6) }));
+    expect(await payForAcceptedRequest(BOOKING_ID, RENTER, 'stripe')).toBe('https://checkout.stripe.test/cs_test_1');
+    expect(state.bills).toEqual([]);
+    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ action: 'request.checkout_created', metadata: expect.objectContaining({ provider: 'stripe' }) }));
+  });
+
+  it('starts the chosen Billplz bill and never a Stripe session', async () => {
+    state.launch = { ...state.launch, provider: 'stripe', backup: 'billplz', methods: ['stripe', 'billplz'] };
+    paying(accepted());
+    expect(await payForAcceptedRequest(BOOKING_ID, RENTER, 'billplz')).toBe('https://billplz.test/bills/bill_1');
+    expect(state.stripeArgs).toBeNull();
+  });
+
+  it('does not swap a chosen provider that fails for the other, and says which one failed', async () => {
+    state.launch = { ...state.launch, provider: 'stripe', backup: 'billplz', methods: ['stripe', 'billplz'] };
+    state.stripeFails = true;
+    paying(accepted({ pay_by: hours(6) }));
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const error = await payForAcceptedRequest(BOOKING_ID, RENTER, 'stripe').catch((e: unknown) => e);
+    logged.mockRestore();
+    expect(error).toBeInstanceOf(PayRefused);
+    expect(error).toMatchObject({ code: 'METHOD_UNAVAILABLE', method: 'stripe' });
+    expect(state.bills).toEqual([]);
+  });
+
+  it('says the chosen card cannot be used, rather than that the window closed, when only the card is out of time', async () => {
+    state.launch = { ...state.launch, provider: 'billplz', backup: 'stripe', methods: ['billplz', 'stripe'] };
+    paying(accepted({ pay_by: hours(0.5) }));
+    expect(await refusal(payForAcceptedRequest(BOOKING_ID, RENTER, 'stripe'))).toBe('METHOD_UNAVAILABLE');
+    expect(state.bills).toEqual([]);
+  });
+
+  it('falls back to the backup when no choice was made', async () => {
+    state.launch = { ...state.launch, provider: 'stripe', backup: 'billplz', methods: ['stripe', 'billplz'] };
+    state.stripeFails = true;
+    paying(accepted({ pay_by: hours(6) }));
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(await payForAcceptedRequest(BOOKING_ID, RENTER)).toBe('https://billplz.test/bills/bill_1');
+    logged.mockRestore();
+  });
+
+  it('ignores a choice the site does not offer', async () => {
+    paying(accepted());
+    expect(await payForAcceptedRequest(BOOKING_ID, RENTER, 'stripe')).toBe('https://billplz.test/bills/bill_1');
+    expect(state.stripeArgs).toBeNull();
+  });
+
   it('does not start a Stripe session that Stripe would make outlive the window, and says the window is closing', async () => {
-    state.launch = { ...state.launch, provider: 'stripe' };
+    state.launch = { ...state.launch, provider: 'stripe', methods: ['stripe'] };
     paying(accepted({ pay_by: hours(0.5) }));
     expect(await refusal(payForAcceptedRequest(BOOKING_ID, RENTER))).toBe('PAY_WINDOW_CLOSED');
     expect(state.stripeArgs).toBeNull();
