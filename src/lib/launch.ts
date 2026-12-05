@@ -73,3 +73,14 @@ export function communityLaunchItems(input: CommunityLaunchInput): LaunchItem[] 
 export function itemsOpenAfterSave(items: LaunchItem[], hostTermsSaved: boolean): LaunchItem[] {
   return items.filter((item) => !(item.key === 'host_terms' ? hostTermsSaved : item.key === 'fees' || item.key === 'presets' ? true : item.done));
 }
+
+/**
+ * The agreement check for KLIA and address delivery: whether the published agreement in both languages names both
+ * places and the delivery fees (`{{pickup_place}}`, `{{return_place}}`, `{{delivery_fees}}`). KLIA and address are
+ * offered only while it holds. Every agreement passes for now; the placeholders and the check itself come with the
+ * agreement's place fields.
+ */
+export function placesAgreementReady(templates: { locale: string; body: string; status: string }[]): boolean {
+  void templates;
+  return true;
+}

@@ -76,7 +76,7 @@ const rpc = (calls: FakeCall[], name: string) => calls.filter((c) => c.op === 'r
 
 function requestForm(over: Record<string, string> = {}) {
   const form = new FormData();
-  const values = { name: 'Aina Binti Ali', phone: '012-345 6789', agree: 'on', vehicle_id: CAR_ID, from: '2031-01-03T10:00', to: '2031-01-05T10:00', locale: 'en', ...over };
+  const values = { name: 'Aina Binti Ali', phone: '012-345 6789', agree: 'on', vehicle_id: CAR_ID, from: '2031-01-03T10:00', to: '2031-01-05T10:00', locale: 'en', pickup: 'host', return: 'host', expected_total: '123500', ...over };
   for (const [key, value] of Object.entries(values)) if (value !== '') form.set(key, value);
   return form;
 }
@@ -92,12 +92,12 @@ beforeEach(() => {
 });
 
 describe('sending a request', () => {
-  const ok: FakeHandler = (call) => (call.op === 'rpc' && call.table === 'create_vehicle_request' ? { data: { booking_id: BOOKING_ID, reference: 'BCR-REQ1' } } : {});
+  const ok: FakeHandler = (call) => (call.op === 'rpc' && call.table === 'book_vehicle' ? { data: { booking_id: BOOKING_ID, reference: 'BCR-REQ1' } } : {});
 
   it('holds the dates with no payment and sends the renter to the request\'s page', async () => {
     const fake = withClient(ok);
     await expect(sendRequest(requestForm())).rejects.toThrow(`REDIRECT /bookings/${BOOKING_ID}?requested=1`);
-    expect(rpc(fake.calls, 'create_vehicle_request')[0].payload).toEqual({
+    expect(rpc(fake.calls, 'book_vehicle')[0].payload).toEqual({
       p_vehicle_id: CAR_ID,
       p_starts_at: '2031-01-03T02:00:00.000Z',
       p_ends_at: '2031-01-05T02:00:00.000Z',
@@ -107,7 +107,11 @@ describe('sending a request', () => {
       p_locale: 'en',
       p_renter_id: RENTER.id,
       p_cancellation_terms: 'The terms',
+      p_mode: 'request',
+      p_trip: { pickup: { place: 'host' }, return: { place: 'host' } },
+      p_expected_total_sen: 123500,
     });
+    expect(rpc(fake.calls, 'create_vehicle_request')).toEqual([]);
     // Nothing is charged: no hold for a payment, no checkout of either provider.
     expect(rpc(fake.calls, 'create_vehicle_hold')).toEqual([]);
     expect(fake.calls.some((c) => c.table === 'payments' && c.op === 'insert')).toBe(false);
@@ -122,7 +126,7 @@ describe('sending a request', () => {
     state.user = null;
     const fake = withClient(ok);
     expect(await sendRequest(requestForm())).toMatchObject({ error: 'SIGN_IN_REQUIRED' });
-    expect(rpc(fake.calls, 'create_vehicle_request')).toEqual([]);
+    expect(rpc(fake.calls, 'book_vehicle')).toEqual([]);
   });
 
   it('asks for a name, a phone number and agreement to the terms, as a checkout does', async () => {
@@ -131,7 +135,7 @@ describe('sending a request', () => {
     expect(await sendRequest(requestForm({ phone: 'call me' }))).toMatchObject({ fieldErrors: { phone: 'phone' }, values: { phone: 'call me' } });
     expect(await sendRequest(requestForm({ name: 'A' }))).toMatchObject({ fieldErrors: { name: 'name' } });
     expect(await sendRequest(requestForm({ from: 'soon' }))).toMatchObject({ error: 'INVALID_PERIOD' });
-    expect(rpc(fake.calls, 'create_vehicle_request')).toEqual([]);
+    expect(rpc(fake.calls, 'book_vehicle')).toEqual([]);
   });
 
   it('is refused while bookings are closed or payments cannot be taken', async () => {
@@ -140,15 +144,31 @@ describe('sending a request', () => {
     expect(await sendRequest(requestForm())).toMatchObject({ error: 'BOOKINGS_CLOSED' });
     state.launch = { ...state.launch, bookingsOpen: true, paymentMode: 'unconfigured' };
     expect(await sendRequest(requestForm())).toMatchObject({ error: 'PAYMENT_UNAVAILABLE' });
-    expect(rpc(fake.calls, 'create_vehicle_request')).toEqual([]);
+    expect(rpc(fake.calls, 'book_vehicle')).toEqual([]);
   });
 
   it('gives back the database\'s refusal, with what was typed', async () => {
-    for (const code of ['TOO_MANY_HOLDS', 'INSTANT_ONLY', 'TOO_LATE_TO_REQUEST', 'UNAVAILABLE', 'LEAD_TIME', 'OWN_VEHICLE']) {
-      const fake = withClient((call) => (call.op === 'rpc' && call.table === 'create_vehicle_request' ? { error: { message: code } } : {}));
+    for (const code of ['TOO_MANY_HOLDS', 'INSTANT_ONLY', 'TOO_LATE_TO_REQUEST', 'UNAVAILABLE', 'LEAD_TIME', 'OWN_VEHICLE', 'KLIA_UNAVAILABLE', 'FLIGHT_TIME']) {
+      const fake = withClient((call) => (call.op === 'rpc' && call.table === 'book_vehicle' ? { error: { message: code } } : {}));
       expect(await sendRequest(requestForm()), code).toEqual({ error: code, values: { name: 'Aina Binti Ali', email: 'aina@example.test', phone: '012-345 6789' } });
       expect(fake.calls.some((c) => c.table === 'profiles')).toBe(false);
     }
+  });
+
+  it('tells the renter the price changed, with the new total, and sends nothing to the host', async () => {
+    const fake = withClient((call) => {
+      if (call.op === 'rpc' && call.table === 'book_vehicle') return { error: { message: 'PRICE_CHANGED' } };
+      if (call.op === 'rpc' && call.table === 'quote_trip') return { data: { total_sen: 131450 } };
+      if (call.op === 'rpc' && call.table === 'vehicle_is_available') return { data: true };
+      return {};
+    });
+    expect(await sendRequest(requestForm({ return: 'klia_t2' }))).toEqual({
+      error: 'PRICE_CHANGED',
+      newTotalSen: 131450,
+      values: { name: 'Aina Binti Ali', email: 'aina@example.test', phone: '012-345 6789' },
+    });
+    expect(rpc(fake.calls, 'quote_trip')[0].payload).toMatchObject({ p_trip: { pickup: { place: 'host' }, return: { place: 'klia_t2' } } });
+    expect(fake.calls.some((c) => c.table === 'profiles')).toBe(false);
   });
 });
 

@@ -2,6 +2,7 @@ import 'server-only';
 import { BUCKETS } from './storage';
 import { createServiceClient } from './supabase/server';
 import { parseKlLocal, toKlLocal } from './time';
+import { HOST_TRIP, type Trip } from './trip-rules';
 import type { PublicVehicle, Quote, VehicleModel } from './types';
 
 /** Car types shown publicly: the filter, and "coming soon" types that have no listed car. Only public columns are selected. */
@@ -56,21 +57,38 @@ export const KNOWN_CODES = [
   'INSTANT_ONLY',
   'TOO_LATE_TO_REQUEST',
   'NOT_ALLOWED',
+  // The trip (supabase/migrations/20261206000200_trip_booking.sql) and the server's address lookup (lib/trip.ts).
+  'KLIA_UNAVAILABLE',
+  'DELIVERY_UNAVAILABLE',
+  'TOO_FAR',
+  'FLIGHT_REQUIRED',
+  'FLIGHT_TIME',
+  'INVALID_TRIP',
+  'PRICE_CHANGED',
+  'MAPS_UNAVAILABLE',
+  'NOT_IN_MALAYSIA',
+  'NO_ROUTE',
+  'PLACE_NOT_FOUND',
 ];
 
-/** Maps a database business error to its code (see supabase/migrations/*_vehicle_booking.sql). */
+/**
+ * Maps a database business error to its code (see supabase/migrations/*_vehicle_booking.sql). The longest code in
+ * the message wins, so KLIA_UNAVAILABLE is never read as UNAVAILABLE.
+ */
 export function errorCode(message: string | undefined): string {
-  return KNOWN_CODES.find((code) => message?.includes(code)) ?? 'generic';
+  let found = 'generic';
+  for (const code of KNOWN_CODES) if (message?.includes(code) && (found === 'generic' || code.length > found.length)) found = code;
+  return found;
 }
 
 /**
- * Price and availability for one car, both derived on the server. Pass the
- * signed-in user's id (or null) so a host is refused on their own car.
+ * Price and availability for one car and trip, both derived on the server (quote_trip; the host both ways when no
+ * trip is given). Pass the signed-in user's id (or null) so a host is refused on their own car.
  */
-export async function getQuote(vehicleId: string, period: Period, renterId: string | null): Promise<QuoteResult> {
+export async function getQuote(vehicleId: string, period: Period, renterId: string | null, trip?: Trip): Promise<QuoteResult> {
   const db = createServiceClient();
   const range = { p_vehicle_id: vehicleId, p_starts_at: period.start.toISOString(), p_ends_at: period.end.toISOString() };
-  const { data: quote, error } = await db.rpc('quote_vehicle', { ...range, p_renter_id: renterId });
+  const { data: quote, error } = await db.rpc('quote_trip', { ...range, p_renter_id: renterId, p_trip: trip ?? HOST_TRIP });
   if (error || !quote) return { ok: false, code: errorCode(error?.message) };
   const { data: available } = await db.rpc('vehicle_is_available', range);
   return { ok: true, quote: quote as Quote, available: available === true };

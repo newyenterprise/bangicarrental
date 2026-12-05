@@ -2,8 +2,7 @@
 
 import { redirect } from 'next/navigation';
 import { audit } from '@/lib/audit';
-import { readBookingForm, type CheckoutState } from '@/lib/booking-form';
-import { errorCode } from '@/lib/catalogue';
+import { bookTrip, readBookingForm, type CheckoutState } from '@/lib/booking-form';
 import { createCheckout, reconcileExpiredHolds } from '@/lib/payments';
 import { sendRequest } from '@/lib/requests';
 import { getLaunchStatus, getSettings, localized } from '@/lib/settings';
@@ -11,13 +10,15 @@ import { createServiceClient } from '@/lib/supabase/server';
 
 /**
  * Starts checkout: validates on the server, secures a hold on one specific
- * car, then sends the visitor to the payment page. Nothing from the browser is
- * trusted for price or availability; only the car, the dates and the contact details are read.
+ * car for the chosen places, then sends the visitor to the payment page. Nothing
+ * from the browser is trusted for price or availability; only the car, the dates,
+ * the places and the contact details are read, and the hold is refused
+ * (PRICE_CHANGED, with the new total) if the price is not the one the renter saw.
  */
 export async function startCheckout(_prev: CheckoutState, form: FormData): Promise<CheckoutState> {
   const read = await readBookingForm(form);
   if (!read.ok) return read.state;
-  const { user, values, name, phone, vehicleId, start, end, locale } = read.input;
+  const { user, values, name, phone, start, end, locale } = read.input;
 
   const launch = await getLaunchStatus();
   if (launch.paymentMode === 'unconfigured') return { error: 'PAYMENT_UNAVAILABLE', values };
@@ -32,35 +33,11 @@ export async function startCheckout(_prev: CheckoutState, form: FormData): Promi
 
   const db = createServiceClient();
   const settings = await getSettings();
-  const { data: hold, error } = await db.rpc('create_vehicle_hold', {
-    p_vehicle_id: vehicleId,
-    p_starts_at: start.toISOString(),
-    p_ends_at: end.toISOString(),
-    p_name: name,
-    p_email: user.email,
-    p_phone: phone,
-    p_locale: locale,
-    p_renter_id: user.id,
-    p_cancellation_terms: localized(settings, 'cancellation_terms', locale),
-  });
-  if (error || !hold) return { error: errorCode(error?.message), values };
+  const held = await bookTrip(read.input, 'instant', localized(settings, 'cancellation_terms', locale));
+  if (!held.ok) return held.state;
+  const { booked: result, trip } = held;
   // Remember the latest name and phone for next time.
   await db.from('profiles').update({ full_name: name, phone }).eq('id', user.id);
-
-  const result = hold as {
-    booking_id: string;
-    reference: string;
-    hold_minutes: number;
-    quote: {
-      model_name: string;
-      days: number;
-      rental_total_sen: number;
-      service_fee_sen: number;
-      deposit_sen: number;
-      deposit_online: boolean;
-      total_sen: number;
-    };
-  };
 
   const checkoutInput = {
     booking: {
@@ -71,6 +48,8 @@ export async function startCheckout(_prev: CheckoutState, form: FormData): Promi
       service_fee_sen: result.quote.service_fee_sen,
       deposit_sen: result.quote.deposit_sen,
       deposit_online: result.quote.deposit_online,
+      pickup_fee_sen: result.quote.pickup_fee_sen,
+      return_fee_sen: result.quote.return_fee_sen,
       total_sen: result.quote.total_sen,
       days: result.quote.days,
       starts_at: start.toISOString(),
@@ -108,7 +87,11 @@ export async function startCheckout(_prev: CheckoutState, form: FormData): Promi
       rental_total_sen: result.quote.rental_total_sen,
       service_fee_sen: result.quote.service_fee_sen,
       deposit_sen: result.quote.deposit_sen,
+      delivery_fee_sen: result.quote.delivery_fee_sen,
       total_sen: result.quote.total_sen,
+      // The kinds of place only: a renter's address never goes into the audit log.
+      pickup_place: trip.pickup.place,
+      return_place: trip.return.place,
     },
   });
   redirect(checkoutUrl);

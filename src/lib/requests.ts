@@ -4,8 +4,7 @@ import { redirect } from 'next/navigation';
 import { GENERIC_ERROR, INVALID_INPUT, dbError, type FormState, type Msg } from './admin/form';
 import { audit } from './audit';
 import type { SessionUser } from './auth';
-import { readBookingForm, type CheckoutState } from './booking-form';
-import { errorCode } from './catalogue';
+import { bookTrip, readBookingForm, type CheckoutState } from './booking-form';
 import type { PaymentProvider } from './env';
 import {
   STRIPE_MAX_SESSION_SECONDS,
@@ -24,7 +23,7 @@ import type { Booking } from './types';
 /**
  * Request-first booking. A renter sends a request (the dates are held, nothing is paid), the host of the car or an
  * admin accepts or declines it, and after an accept the renter pays within the payment window. The database decides
- * every rule (create_vehicle_request, respond_to_request, lapse_requests) and writes the audit entries; this file
+ * every rule (book_vehicle in request mode, respond_to_request, lapse_requests) and writes the audit entries; this file
  * checks who is asking, starts the payment and words the answers.
  */
 
@@ -32,13 +31,13 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * The request counterpart of startCheckout: the same form and checks (signed in, contact details, the terms agreed,
- * at most two unpaid bookings or requests per email), with no payment. On success the renter is sent to the booking's
- * page, which shows the request waiting for the host.
+ * at most two unpaid bookings or requests per email, the places resolved again and the total the renter was shown),
+ * with no payment. On success the renter is sent to the booking's page, which shows the request waiting for the host.
  */
 export async function sendRequest(form: FormData): Promise<CheckoutState> {
   const read = await readBookingForm(form);
   if (!read.ok) return read.state;
-  const { user, values, name, phone, vehicleId, start, end, locale } = read.input;
+  const { user, values, name, phone, locale } = read.input;
 
   const launch = await getLaunchStatus();
   // The renter pays once the host accepts: a request is only worth sending while payments work.
@@ -54,23 +53,13 @@ export async function sendRequest(form: FormData): Promise<CheckoutState> {
 
   const db = createServiceClient();
   const settings = await getSettings();
-  const { data, error } = await db.rpc('create_vehicle_request', {
-    p_vehicle_id: vehicleId,
-    p_starts_at: start.toISOString(),
-    p_ends_at: end.toISOString(),
-    p_name: name,
-    p_email: user.email,
-    p_phone: phone,
-    p_locale: locale,
-    p_renter_id: user.id,
-    p_cancellation_terms: localized(settings, 'cancellation_terms', locale),
-  });
-  if (error || !data) return { error: errorCode(error?.message), values };
+  const requested = await bookTrip(read.input, 'request', localized(settings, 'cancellation_terms', locale));
+  if (!requested.ok) return requested.state;
   // Remember the latest name and phone for next time.
   await db.from('profiles').update({ full_name: name, phone }).eq('id', user.id);
 
   // The database recorded the request in the audit log and queued the host's email.
-  redirect(`/bookings/${(data as { booking_id: string }).booking_id}?requested=1`);
+  redirect(`/bookings/${requested.booked.booking_id}?requested=1`);
 }
 
 const ANSWERED: Record<'accepted' | 'declined', Msg> = {
@@ -140,13 +129,15 @@ type PayableBooking = Pick<
   | 'service_fee_sen'
   | 'deposit_sen'
   | 'deposit_online'
+  | 'pickup_fee_sen'
+  | 'return_fee_sen'
   | 'total_sen'
   | 'days'
   | 'starts_at'
   | 'ends_at'
 >;
 const PAYABLE_COLUMNS =
-  'id, reference, renter_id, customer_email, customer_name, locale, status, approval_status, payment_status, pay_by, model_id, rental_total_sen, service_fee_sen, deposit_sen, deposit_online, total_sen, days, starts_at, ends_at';
+  'id, reference, renter_id, customer_email, customer_name, locale, status, approval_status, payment_status, pay_by, model_id, rental_total_sen, service_fee_sen, deposit_sen, deposit_online, pickup_fee_sen, return_fee_sen, total_sen, days, starts_at, ends_at';
 
 /**
  * The renter's own accepted request, still held and not paid in any way (a payment processing or flagged is a payment

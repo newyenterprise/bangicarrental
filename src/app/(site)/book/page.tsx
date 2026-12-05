@@ -14,11 +14,53 @@ import { formatRM } from '@/lib/money';
 import { priceBreakdown } from '@/lib/pricing';
 import { getLaunchStatus, getSettings, localized } from '@/lib/settings';
 import { formatDateTime } from '@/lib/time';
+import { carHome, farthestKm, hasAddressLeg, placesAllowed, readTripParams, resolveTrip, tripParams, type TripInput } from '@/lib/trip';
+import { effectiveOptions, placeLabel, type Trip } from '@/lib/trip-rules';
 import { CheckoutForm } from './CheckoutForm';
+import { PlacePicker, type ChosenPlaces, type OfferedPlaces } from './PlacePicker';
 
 export async function generateMetadata(): Promise<Metadata> {
   const { d } = await getI18n();
   return { title: d.book.metaTitle, robots: { index: false } };
+}
+
+/** Refusals about the places rather than the dates or the car: shown with the place picker, so the renter can choose again. */
+const PLACE_CODES = new Set([
+  'KLIA_UNAVAILABLE',
+  'DELIVERY_UNAVAILABLE',
+  'TOO_FAR',
+  'FLIGHT_REQUIRED',
+  'FLIGHT_TIME',
+  'INVALID_TRIP',
+  'MAPS_UNAVAILABLE',
+  'NOT_IN_MALAYSIA',
+  'NO_ROUTE',
+  'PLACE_NOT_FOUND',
+]);
+
+const isKlia = (kind: TripInput['pickup']) => kind === 'klia_t1' || kind === 'klia_t2';
+
+/** The places asked for, with any the car does not offer now set back to the host, and the reason for the first one. */
+function onlyOffered(asked: TripInput, offered: OfferedPlaces): { input: TripInput; refused: string | null } {
+  let refused: string | null = null;
+  const keep = (kind: TripInput['pickup']): TripInput['pickup'] => {
+    const reason = isKlia(kind) && !offered.klia ? 'KLIA_UNAVAILABLE' : kind === 'address' && !offered.address ? 'DELIVERY_UNAVAILABLE' : null;
+    if (!reason) return kind;
+    refused ??= reason;
+    return 'host';
+  };
+  const input = readTripParams({ ...tripParams(asked), pickup: keep(asked.pickup), return: keep(asked.return) });
+  return { input, refused };
+}
+
+/** The query of the page's address for the places: nothing when both are at the host. */
+const placeQuery = (input: TripInput): Record<string, string> => (input.pickup === 'host' && input.return === 'host' ? {} : tripParams(input));
+
+/** The renter's own address and its road distance, for each address leg priced. */
+function chosenPlaces(input: TripInput, trip: Trip | null): ChosenPlaces {
+  const found = (leg: Trip['pickup'] | undefined) =>
+    leg?.place === 'address' && leg.address && typeof leg.distance_m === 'number' ? { address: leg.address, km: Math.ceil(leg.distance_m / 1000) } : undefined;
+  return { ...input, pickupAddress: found(trip?.pickup), returnAddress: found(trip?.return) };
 }
 
 function Message({ title, body, children }: { title: string; body: string; children?: React.ReactNode }) {
@@ -42,6 +84,7 @@ export default async function BookPage({ searchParams }: PageProps<'/book'>) {
   const period = readPeriod(params);
   const car = found?.car ?? null;
   const communityClosed = !!car?.is_community && !settings.community_bookings_enabled;
+  const asked = readTripParams(params);
 
   const search = car && (
     <DateSearch
@@ -51,6 +94,7 @@ export default async function BookPage({ searchParams }: PageProps<'/book'>) {
       to={period?.to ?? defaults.to}
       min={defaults.min}
       car={car.id}
+      keep={placeQuery(asked)}
       className="mt-5"
     />
   );
@@ -81,15 +125,66 @@ export default async function BookPage({ searchParams }: PageProps<'/book'>) {
     );
   } else {
     const user = await getSessionUser();
-    const result = await getQuote(car.id, period, user?.id ?? null);
-    if (!result.ok) {
-      const text = fmt((d.errors as Record<string, string>)[result.code] ?? d.errors.generic, {
+    // The places the car offers now, held to the owner's caps; KLIA and an address only while the agreement allows.
+    const options = effectiveOptions(car, settings);
+    const allowed = options.kliaEnabled || options.deliveryEnabled ? await placesAllowed() : false;
+    const offered: OfferedPlaces = {
+      klia: options.kliaEnabled && allowed,
+      address: options.deliveryEnabled && allowed,
+      kliaFeeSen: options.kliaFeeSen,
+      baseFeeSen: options.baseFeeSen,
+      perKmSen: options.perKmSen,
+      maxKm: options.maxKm,
+    };
+    const { input, refused } = onlyOffered(asked, offered);
+    const showPlaces = offered.klia || offered.address;
+    // An address not yet picked, or a KLIA pickup without its flight, is asked for before anything is priced.
+    const pending =
+      (input.pickup === 'address' && !input.pickupPlaceId) || (input.return === 'address' && !input.returnPlaceId)
+        ? d.book.addressFirst
+        : isKlia(input.pickup) && (!input.flightNumber || !input.flightArrivesAt)
+          ? d.book.flightFirst
+          : null;
+
+    let trip: Trip | null = null;
+    let code: string | null = null;
+    let result: Awaited<ReturnType<typeof getQuote>> | null = null;
+    if (!pending) {
+      // The car's home location is read on the server and used only to ask Google for the road distance.
+      const resolved = await resolveTrip(input, hasAddressLeg(input) ? await carHome(car.id) : { id: car.id, home_lat: null, home_lng: null });
+      if ('code' in resolved) code = resolved.code;
+      else {
+        trip = resolved.trip;
+        result = await getQuote(car.id, period, user?.id ?? null, trip);
+        if (!result.ok) code = result.code;
+      }
+    }
+    const errorText = (c: string) =>
+      fmt((d.errors as Record<string, string>)[c] ?? d.errors.generic, {
         hours: settings.lead_time_hours,
         days: settings.max_rental_days,
+        km: trip ? farthestKm(trip) : 0,
+        max: options.maxKm,
       });
+    const picker = showPlaces && (
+      <PlacePicker car={car.id} from={period.from} to={period.to} offered={offered} chosen={chosenPlaces(input, trip)} />
+    );
+    const pageHref = `/book?${new URLSearchParams({ car: car.id, from: period.from, to: period.to, ...placeQuery(input) })}`;
+
+    if (pending || (code && PLACE_CODES.has(code))) {
       body = (
         <>
-          <Message title={d.home.datesInvalidTitle} body={text} />
+          <Message title={d.book.placesTitle} body={pending ?? errorText(code as string)}>
+            {refused && <p className="notice mt-3 text-sm">{errorText(refused)}</p>}
+            {picker}
+          </Message>
+          {search}
+        </>
+      );
+    } else if (!result || !result.ok) {
+      body = (
+        <>
+          <Message title={d.home.datesInvalidTitle} body={errorText(code ?? 'generic')} />
           {search}
         </>
       );
@@ -106,7 +201,7 @@ export default async function BookPage({ searchParams }: PageProps<'/book'>) {
       const profile = user
         ? (await createServiceClient().from('profiles').select('full_name, phone').eq('id', user.id).maybeSingle()).data
         : null;
-      const returnTo = `/book?car=${car.id}&from=${period.from}&to=${period.to}`;
+      const returnTo = pageHref;
       const deadline = new Date(period.start.getTime() - settings.verification_deadline_hours * 3600_000);
       const terms = localized(settings, 'cancellation_terms', locale);
       // How this car is booked comes from the server's quote: paid at once, or a request the host answers first.
@@ -141,6 +236,15 @@ export default async function BookPage({ searchParams }: PageProps<'/book'>) {
               <Link href={`/book?car=${car.id}`} className="btn-plain -ml-2 mt-1 text-sm underline">{d.book.changeDates}</Link>
             </section>
 
+            {(picker || refused) && (
+              <section className="card" aria-labelledby="places-title">
+                <h2 id="places-title" className="text-xl font-bold tracking-tight">{d.book.placesTitle}</h2>
+                {picker && <p className="mt-1 text-sm text-muted">{d.book.placesIntro}</p>}
+                {refused && <p className="notice mt-3 text-sm">{errorText(refused)}</p>}
+                {picker}
+              </section>
+            )}
+
             <section className="card" aria-labelledby="quote-title">
               <h2 id="quote-title" className="text-xl font-bold tracking-tight">{d.book.quoteTitle}</h2>
               <dl>
@@ -152,6 +256,19 @@ export default async function BookPage({ searchParams }: PageProps<'/book'>) {
                   <div className="row-line">
                     <dt>{fmt(d.book.serviceFeeLine, { pct: quote.service_fee_pct })}</dt>
                     <dd data-testid="service-fee">{formatRM(price.serviceFee)}</dd>
+                  </div>
+                )}
+                {price.delivery > 0 && trip && (
+                  <div className="row-line">
+                    <dt>
+                      {d.book.deliveryLine}
+                      <span className="mt-1 block text-sm text-muted">
+                        {d.book.pickupPlace}: {placeLabel(trip.pickup, locale)}
+                        <br />
+                        {d.book.returnPlace}: {placeLabel(trip.return, locale)}
+                      </span>
+                    </dt>
+                    <dd data-testid="delivery">{formatRM(price.delivery)}</dd>
                   </div>
                 )}
                 {price.deposit > 0 && (
@@ -166,7 +283,9 @@ export default async function BookPage({ searchParams }: PageProps<'/book'>) {
                 <div className="row-line border-b-0 bg-mist/60 px-3">
                   <dt>
                     <strong>{byRequest ? d.bookingRequest.payLater : d.book.payNow}</strong>
-                    <span className="block text-sm text-muted">{byRequest ? d.bookingRequest.payLaterNote : d.book.payNowNote}</span>
+                    <span className="block text-sm text-muted">
+                      {byRequest ? d.bookingRequest.payLaterNote : price.delivery > 0 ? d.book.payNowNoteDelivery : d.book.payNowNote}
+                    </span>
                   </dt>
                   <dd className="text-xl" data-testid="pay-now">{formatRM(price.total)}</dd>
                 </div>
@@ -201,6 +320,10 @@ export default async function BookPage({ searchParams }: PageProps<'/book'>) {
                 vehicleId={car.id}
                 from={period.from}
                 to={period.to}
+                trip={tripParams(input)}
+                expectedTotalSen={quote.total_sen}
+                reloadHref={pageHref}
+                maxKm={options.maxKm}
                 amountLabel={formatRM(price.total)}
                 holdMinutes={settings.hold_minutes}
                 mode={byRequest ? 'request' : 'instant'}

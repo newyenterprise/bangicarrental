@@ -3,6 +3,7 @@
 import { useActionState } from 'react';
 import { fmt } from '@/lib/i18n/config';
 import { useI18n } from '@/lib/i18n/client';
+import { formatRM } from '@/lib/money';
 import type { CheckoutState } from '@/lib/booking-form';
 import { requestBooking, startCheckout } from './actions';
 
@@ -11,11 +12,17 @@ import { requestBooking, startCheckout } from './actions';
  * re-render in the right language if the visitor switches mid-form, and what
  * they typed stays in place. On a car that takes requests the form sends a
  * request instead of starting a payment; the page decides which from the quote.
+ * The places go with it as the page's query values, and the total shown: the
+ * server prices the places again and refuses a different total (PRICE_CHANGED).
  */
 export function CheckoutForm({
   vehicleId,
   from,
   to,
+  trip,
+  expectedTotalSen,
+  reloadHref,
+  maxKm,
   amountLabel,
   holdMinutes,
   mode,
@@ -30,6 +37,14 @@ export function CheckoutForm({
   vehicleId: string;
   from: string;
   to: string;
+  /** The places as the page's query values (pickup, return, place ids, flights). */
+  trip: Record<string, string>;
+  /** The total shown on the page, in sen. */
+  expectedTotalSen: number;
+  /** The page again, to see a changed price. */
+  reloadHref: string;
+  /** How far the car delivers, for the "too far" message. */
+  maxKm: number;
   amountLabel: string;
   holdMinutes: number;
   mode: 'instant' | 'request';
@@ -48,8 +63,11 @@ export function CheckoutForm({
     const key = state.fieldErrors?.[name];
     return key ? d.errors[key as 'name' | 'email' | 'phone' | 'agree'] : null;
   };
+  const priceChanged = state.error === 'PRICE_CHANGED';
   const formError = state.error
-    ? fmt((d.errors as Record<string, string>)[state.error] ?? d.errors.generic, { hours: leadTimeHours, days: maxDays })
+    ? priceChanged && state.newTotalSen !== undefined
+      ? fmt(d.book.priceChangedTo, { amount: formatRM(state.newTotalSen) })
+      : fmt((d.errors as Record<string, string>)[state.error] ?? d.errors.generic, { hours: leadTimeHours, days: maxDays, max: maxKm, ...state.errorParams })
     : null;
 
   return (
@@ -58,6 +76,10 @@ export function CheckoutForm({
       <input type="hidden" name="from" value={from} />
       <input type="hidden" name="to" value={to} />
       <input type="hidden" name="locale" value={locale} />
+      {Object.entries(trip).map(([name, value]) => (
+        <input key={name} type="hidden" name={name} value={value} />
+      ))}
+      <input type="hidden" name="expected_total" value={expectedTotalSen} />
 
       <div>
         <label className="field-label" htmlFor="name">{d.book.name}</label>
@@ -82,9 +104,15 @@ export function CheckoutForm({
       </div>
 
       {formError && (
-        <p role="alert" className="notice notice-danger font-semibold">
-          {formError}
-        </p>
+        <div role="alert" className="notice notice-danger font-semibold">
+          <p data-testid={priceChanged ? 'price-changed' : undefined}>{formError}</p>
+          {/* A full load, so the page prices the places again and the form carries the new total. */}
+          {priceChanged && (
+            <a href={reloadHref} className="btn btn-secondary mt-3 w-full">
+              {d.book.seeNewPrice}
+            </a>
+          )}
+        </div>
       )}
 
       {byRequest ? (

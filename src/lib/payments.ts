@@ -79,7 +79,19 @@ type SyncOptions = { release?: boolean };
 export async function createCheckoutSession(input: {
   booking: Pick<
     Booking,
-    'id' | 'reference' | 'customer_email' | 'rental_total_sen' | 'service_fee_sen' | 'deposit_sen' | 'deposit_online' | 'total_sen' | 'days' | 'starts_at' | 'ends_at'
+    | 'id'
+    | 'reference'
+    | 'customer_email'
+    | 'rental_total_sen'
+    | 'service_fee_sen'
+    | 'deposit_sen'
+    | 'deposit_online'
+    | 'pickup_fee_sen'
+    | 'return_fee_sen'
+    | 'total_sen'
+    | 'days'
+    | 'starts_at'
+    | 'ends_at'
   >;
   modelName: string;
   locale: Locale;
@@ -96,11 +108,13 @@ export async function createCheckoutSession(input: {
   const stripe = getStripe();
   const period = `${formatDateTime(booking.starts_at, locale)} – ${formatDateTime(booking.ends_at, locale)}`;
   // What the renter pays, line by line. A line of 0 is left out (Stripe does not accept it), and the
-  // lines add up to booking.total_sen, which is also what the payment is confirmed against.
+  // lines add up to booking.total_sen, which is also what the payment is confirmed against. The delivery
+  // and collection fees (KLIA or the renter's address, both directions) are one line.
   const en = locale === 'en';
   const lines = [
     { amountSen: booking.rental_total_sen, name: en ? `${modelName} rental · ${booking.days} day(s)` : `Sewa ${modelName} · ${booking.days} hari`, description: period },
     { amountSen: booking.service_fee_sen, name: en ? 'Service fee' : 'Caj perkhidmatan', description: undefined },
+    { amountSen: (booking.pickup_fee_sen ?? 0) + (booking.return_fee_sen ?? 0), name: en ? 'Delivery and collection' : 'Penghantaran dan pengambilan', description: undefined },
     {
       amountSen: booking.deposit_online ? booking.deposit_sen : 0,
       name: en ? 'Refundable deposit' : 'Deposit boleh dipulangkan',

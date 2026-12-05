@@ -2,12 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeSupabase } from './fake-supabase';
 
 const state = vi.hoisted(() => ({ client: null as unknown, stripeArgs: null as unknown, billplzArgs: null as unknown }));
+const getQuote = vi.hoisted(() => vi.fn());
 const audit = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/supabase/server', () => ({ createServiceClient: () => state.client }));
 vi.mock('@/lib/agreements', () => ({ ensureAgreementCurrent: vi.fn() }));
 vi.mock('@/lib/audit', () => ({ audit }));
 vi.mock('@/lib/auth', () => ({ getSessionUser: async () => ({ id: 'u1', email: 'aina@example.test' }) }));
-vi.mock('@/lib/catalogue', () => ({ errorCode: (message?: string) => message ?? 'FAILED' }));
+vi.mock('@/lib/catalogue', () => ({ errorCode: (message?: string) => message ?? 'FAILED', getQuote }));
 vi.mock('@/lib/settings', () => ({
   getLaunchStatus: async () => ({ paymentMode: 'test', bookingsOpen: true, provider: 'stripe', backup: null }),
   getSettings: async () => ({}),
@@ -55,6 +56,8 @@ const booking = {
   service_fee_sen: 3500,
   deposit_sen: 50000,
   deposit_online: true,
+  pickup_fee_sen: 0,
+  return_fee_sen: 0,
   total_sen: 123500,
   days: 2,
   starts_at: '2031-01-03T02:00:00Z',
@@ -121,6 +124,16 @@ describe('the amount charged at checkout', () => {
     logged.mockRestore();
   });
 
+  it('adds the delivery and collection fees as one line, and the lines still add up to the total', async () => {
+    newFake();
+    await createCheckout('stripe', input({ pickup_fee_sen: 5000, return_fee_sen: 2950, total_sen: 131450 }));
+    expect(lines().map((l) => l.price_data.unit_amount)).toEqual([70000, 3500, 7950, 50000]);
+    expect(lines()[2].price_data.product_data.name).toBe('Penghantaran dan pengambilan');
+    expect(lines().reduce((sum, l) => sum + l.price_data.unit_amount, 0)).toBe(131450);
+    await createCheckout('stripe', { ...input({ pickup_fee_sen: 7950, total_sen: 131450 }), locale: 'en' });
+    expect(lines()[2].price_data.product_data.name).toBe('Delivery and collection');
+  });
+
   it('charges Billplz the total, described as before', async () => {
     const fake = newFake();
     await createCheckout('billplz', input());
@@ -131,39 +144,90 @@ describe('the amount charged at checkout', () => {
 });
 
 describe('starting a checkout', () => {
-  it('records what was charged in the audit trail and sends the renter to pay the total', async () => {
-    const fake = fakeSupabase((call) => {
-      if (call.op === 'rpc' && call.table === 'create_vehicle_hold') {
-        return {
-          data: {
-            booking_id: 'b1',
-            reference: 'BCR-TEST22',
-            hold_minutes: 30,
-            quote: { model_name: 'Nissan Serena', days: 2, rental_total_sen: 70000, service_fee_sen: 3500, deposit_sen: 50000, deposit_online: true, total_sen: 123500 },
-          },
-        };
-      }
-      return {};
-    });
-    state.client = fake.client;
+  const held = {
+    booking_id: 'b1',
+    reference: 'BCR-TEST22',
+    hold_minutes: 30,
+    quote: { model_name: 'Nissan Serena', days: 2, rental_total_sen: 70000, service_fee_sen: 3500, deposit_sen: 50000, deposit_online: true, pickup_fee_sen: 0, return_fee_sen: 0, delivery_fee_sen: 0, total_sen: 123500 },
+  };
+  function checkoutForm(over: Record<string, string> = {}) {
     const form = new FormData();
-    form.set('name', 'Aina Binti Ali');
-    form.set('phone', '012-345 6789');
-    form.set('agree', 'on');
-    form.set('vehicle_id', '11111111-1111-4111-8111-111111111111');
-    form.set('from', '2031-01-03T10:00');
-    form.set('to', '2031-01-05T10:00');
-    form.set('locale', 'ms');
+    const values = {
+      name: 'Aina Binti Ali',
+      phone: '012-345 6789',
+      agree: 'on',
+      vehicle_id: '11111111-1111-4111-8111-111111111111',
+      from: '2031-01-03T10:00',
+      to: '2031-01-05T10:00',
+      locale: 'ms',
+      pickup: 'host',
+      return: 'host',
+      expected_total: '123500',
+      ...over,
+    };
+    for (const [key, value] of Object.entries(values)) form.set(key, value);
+    return form;
+  }
 
-    await expect(startCheckout({}, form)).rejects.toThrow('REDIRECT https://checkout.stripe.test/cs_test_1');
+  it('records what was charged in the audit trail and sends the renter to pay the total', async () => {
+    const fake = fakeSupabase((call) => (call.op === 'rpc' && call.table === 'book_vehicle' ? { data: held } : {}));
+    state.client = fake.client;
+
+    await expect(startCheckout({}, checkoutForm())).rejects.toThrow('REDIRECT https://checkout.stripe.test/cs_test_1');
     expect(lines().map((l) => l.price_data.unit_amount)).toEqual([70000, 3500, 50000]);
     expect(payment(fake)).toMatchObject({ amount_sen: 123500 });
     expect(audit).toHaveBeenCalledWith(
       expect.objectContaining({
         action: 'booking.hold_created',
         bookingId: 'b1',
-        metadata: { provider: 'stripe', rental_total_sen: 70000, service_fee_sen: 3500, deposit_sen: 50000, total_sen: 123500 },
+        metadata: { provider: 'stripe', rental_total_sen: 70000, service_fee_sen: 3500, deposit_sen: 50000, delivery_fee_sen: 0, total_sen: 123500, pickup_place: 'host', return_place: 'host' },
       }),
     );
+  });
+
+  it('books with the trip and the total the renter was shown, never the old hold function', async () => {
+    const fake = fakeSupabase((call) => (call.op === 'rpc' && call.table === 'book_vehicle' ? { data: held } : {}));
+    state.client = fake.client;
+    await expect(startCheckout({}, checkoutForm())).rejects.toThrow('REDIRECT');
+    const rpcs = fake.calls.filter((c) => c.op === 'rpc');
+    expect(rpcs.some((c) => c.table === 'create_vehicle_hold')).toBe(false);
+    expect(rpcs.find((c) => c.table === 'book_vehicle')?.payload).toMatchObject({
+      p_vehicle_id: '11111111-1111-4111-8111-111111111111',
+      p_starts_at: '2031-01-03T02:00:00.000Z',
+      p_ends_at: '2031-01-05T02:00:00.000Z',
+      p_mode: 'instant',
+      p_trip: { pickup: { place: 'host' }, return: { place: 'host' } },
+      p_expected_total_sen: 123500,
+    });
+  });
+
+  it('sends a KLIA pickup with its flight and the arrival time with its offset', async () => {
+    const fake = fakeSupabase((call) => (call.op === 'rpc' && call.table === 'book_vehicle' ? { data: held } : {}));
+    state.client = fake.client;
+    await expect(startCheckout({}, checkoutForm({ pickup: 'klia_t1', flight: 'MH123', arrives: '2031-01-03T09:00' }))).rejects.toThrow('REDIRECT');
+    expect(fake.calls.find((c) => c.table === 'book_vehicle')?.payload).toMatchObject({
+      p_trip: { pickup: { place: 'klia_t1' }, return: { place: 'host' }, flight_number: 'MH123', flight_arrives_at: '2031-01-03T01:00:00.000Z' },
+    });
+  });
+
+  it('tells the renter the price changed, with the new total, and starts no payment', async () => {
+    const fake = fakeSupabase((call) => (call.op === 'rpc' && call.table === 'book_vehicle' ? { error: { message: 'PRICE_CHANGED' } } : {}));
+    state.client = fake.client;
+    getQuote.mockResolvedValue({ ok: true, available: true, quote: { total_sen: 131450 } });
+
+    const result = await startCheckout({}, checkoutForm({ pickup: 'klia_t1', flight: 'MH123', arrives: '2031-01-03T09:00' }));
+    expect(result).toEqual({ error: 'PRICE_CHANGED', newTotalSen: 131450, values: { name: 'Aina Binti Ali', email: 'aina@example.test', phone: '012-345 6789' } });
+    // The new price is the server's quote for the same trip.
+    expect(getQuote.mock.calls[0][3]).toMatchObject({ pickup: { place: 'klia_t1' }, flight_number: 'MH123' });
+    expect(state.stripeArgs).toBeNull();
+    expect(payment(fake)).toBeUndefined();
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it('refuses a form without the total the renter was shown', async () => {
+    const fake = fakeSupabase(() => ({}));
+    state.client = fake.client;
+    expect(await startCheckout({}, checkoutForm({ expected_total: '' }))).toMatchObject({ error: 'PRICE_CHANGED' });
+    expect(fake.calls.some((c) => c.op === 'rpc' && c.table === 'book_vehicle')).toBe(false);
   });
 });

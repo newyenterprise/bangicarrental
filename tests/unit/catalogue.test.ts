@@ -26,6 +26,14 @@ describe('booking error codes', () => {
     expect(errorCode('something else')).toBe('generic');
     expect(errorCode(undefined)).toBe('generic');
   });
+
+  it('knows the trip codes, and never mistakes one that contains another for it', () => {
+    for (const code of ['KLIA_UNAVAILABLE', 'DELIVERY_UNAVAILABLE', 'TOO_FAR', 'FLIGHT_REQUIRED', 'FLIGHT_TIME', 'INVALID_TRIP', 'PRICE_CHANGED']) {
+      expect(KNOWN_CODES).toContain(code);
+      expect(errorCode(code)).toBe(code);
+    }
+    expect(errorCode('UNAVAILABLE')).toBe('UNAVAILABLE');
+  });
 });
 
 describe('place filters', () => {
