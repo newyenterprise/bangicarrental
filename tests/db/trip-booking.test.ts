@@ -152,13 +152,21 @@ describe('book_vehicle', () => {
     expect((await one<{ n: number }>('select count(*)::int as n from occupancy where vehicle_id = $1 and period && tstzrange($2, $3)', [kliaCar, at(18), at(20)])).n).toBe(0);
   });
 
+  it('refuses PRICE_CHANGED when no total shown is given, and stores nothing', async () => {
+    const trip = kliaThenAddress(at(18));
+    await expect(book(kliaCar, at(18), at(20), trip, null, { email: 'no-total@example.test' })).rejects.toThrow(/PRICE_CHANGED/);
+    await expect(book(plainCar, at(18), at(20), null, null, { email: 'no-total@example.test' })).rejects.toThrow(/PRICE_CHANGED/);
+    expect((await one<{ n: number }>("select count(*)::int as n from bookings where customer_email = 'no-total@example.test'")).n).toBe(0);
+  });
+
   it('refuses KLIA on a car with KLIA off', async () => {
     await expect(book(plainCar, at(14), at(16), kliaThenAddress(at(14)), null)).rejects.toThrow(/KLIA_UNAVAILABLE/);
   });
 
   it('queues the host\'s email and audits a request, as create_vehicle_request does', async () => {
     const trip = { pickup: { place: 'host' }, return: { place: 'klia_t2' }, return_flight_number: 'ak 52' };
-    const r = await book(requestCar, at(14), at(16), trip, null, { email: 'request-trip@example.test', mode: 'request' });
+    const q = await quoteTrip(requestCar, at(14), at(16), trip);
+    const r = await book(requestCar, at(14), at(16), trip, q.total_sen, { email: 'request-trip@example.test', mode: 'request' });
     expect(r.host_respond_by).not.toBeNull();
     expect(
       (await db.query('select dedupe_key, to_email, template from email_outbox where booking_id = $1', [r.booking_id])).rows,
@@ -240,5 +248,39 @@ describe('request_booking_refund', () => {
     await expect(refund(2, `last-over-${r.booking_id}`)).rejects.toThrow(/EXCEEDS_PAID/);
     await refund(1, `last-${r.booking_id}`);
     expect((await one<{ n: number }>("select sum(amount_sen)::int as n from refunds where booking_id = $1 and purpose = 'rental'", [r.booking_id])).n).toBe(cap);
+  });
+});
+
+describe('sync_refund_totals', () => {
+  it('keeps the payment partly refunded until the rental, both delivery fees and the service fee are all back', async () => {
+    const admin = await createUser(db, 'sync-refund-admin@example.test', true);
+    // One day: rental 12000 and service fee 600, so the rental and one KLIA leg pass rental + service fee.
+    const trip = kliaThenAddress(at(32));
+    const q = await quoteTrip(kliaCar, at(32), at(33), trip);
+    const r = await book(kliaCar, at(32), at(33), trip, q.total_sen, { email: 'sync-refund@example.test' });
+    const bill = `bill_${r.booking_id}`;
+    await db.query("insert into payments (booking_id, provider, checkout_session_id, amount_sen, status) values ($1, 'billplz', $2, $3, 'open')", [r.booking_id, bill, q.total_sen]);
+    expect((await one<{ r: string }>('select public.record_payment_success($1,$2,$3,$4) as r', [r.booking_id, bill, bill, q.total_sen])).r).toBe('paid');
+
+    const refund = async (purpose: string, amount: number, key: string) => {
+      const id = (
+        await one<{ r: { refund_id: string } }>('select public.request_booking_refund($1,$2,$3,$4,$5,$6) as r', [r.booking_id, purpose, amount, 'Cancelled', key, admin])
+      ).r.refund_id;
+      await db.query('select public.complete_manual_refund($1, $2, $3)', [id, `TRX-${key}`, admin]);
+    };
+    const status = () => one('select payment_status, refunded_sen from bookings where id = $1', [r.booking_id]);
+
+    expect(q.rental_total_sen + q.pickup_fee_sen).toBeGreaterThan(q.rental_total_sen + q.service_fee_sen);
+    await refund('rental', q.rental_total_sen + q.pickup_fee_sen, `sync-rental-${r.booking_id}`);
+    expect(await status()).toEqual({ payment_status: 'partially_refunded', refunded_sen: q.rental_total_sen + q.pickup_fee_sen });
+
+    await refund('rental', q.return_fee_sen, `sync-return-${r.booking_id}`);
+    expect((await status()).payment_status).toBe('partially_refunded');
+
+    await refund('service_fee', q.service_fee_sen, `sync-fee-${r.booking_id}`);
+    expect(await status()).toEqual({
+      payment_status: 'refunded',
+      refunded_sen: q.rental_total_sen + q.pickup_fee_sen + q.return_fee_sen + q.service_fee_sen,
+    });
   });
 });

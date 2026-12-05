@@ -11,6 +11,9 @@
 -- rental_total_sen + pickup_fee_sen + return_fee_sen, less the rental refunds
 -- that have not failed. All the refunds together still never exceed what was
 -- received.
+--
+-- sync_refund_totals is replaced in place too (at the end): the payment is
+-- refunded once the rental, both delivery fees and the service fee are back.
 
 -- ---------------------------------------------------------------------------
 -- Admin: reserve a refund of one part of the payment. Counting refunds that
@@ -114,3 +117,52 @@ begin
                             'payment_intent_id', v_payment.payment_intent_id);
 end;
 $$;
+
+-- ---------------------------------------------------------------------------
+-- Recomputes the refunded total and the payment status. Replaced in place
+-- (same signature, so its service_role-only grant carries over; it is
+-- restated below). It is the definition of 20261204000300_refund_purposes.sql
+-- with one change: since the rental purpose also carries the delivery fees,
+-- the payment is refunded once the rental, both delivery fees and the service
+-- fee are all back. Before, a rental refund of one KLIA leg on a short rental
+-- could reach rental + service fee and mark the payment refunded while the
+-- booking still stood. refunded_sen counts the rental (with its delivery fees)
+-- and the service fee only: a returned deposit is the renter's own money
+-- coming back and never changes the payment status. The payment is also
+-- refunded when everything received has gone back (a payment short of the
+-- total).
+-- ---------------------------------------------------------------------------
+create or replace function public.sync_refund_totals(p_booking_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_refunded int;
+  v_refunded_all int;
+  v_received int;
+begin
+  perform 1 from public.bookings where id = p_booking_id for update;
+  select coalesce(sum(amount_sen) filter (where purpose in ('rental', 'service_fee')), 0), coalesce(sum(amount_sen), 0)
+    into v_refunded, v_refunded_all
+    from public.refunds where booking_id = p_booking_id and status = 'succeeded';
+  select coalesce(sum(amount_sen), 0) into v_received
+    from public.payments where booking_id = p_booking_id and status = 'succeeded';
+  update public.bookings
+    set refunded_sen = v_refunded,
+        payment_status = case
+          when v_refunded <= 0 then payment_status
+          when v_refunded >= rental_total_sen + pickup_fee_sen + return_fee_sen + service_fee_sen then 'refunded'
+          when v_received > 0 and v_refunded_all >= v_received then 'refunded'
+          when payment_status = 'needs_attention' then 'needs_attention'
+          else 'partially_refunded'
+        end,
+        updated_at = now()
+    where id = p_booking_id;
+end;
+$$;
+
+-- Only the service role (server-side code) may execute it, as before.
+revoke all on function public.sync_refund_totals(uuid) from public, anon, authenticated;
+grant execute on function public.sync_refund_totals(uuid) to service_role;

@@ -216,7 +216,7 @@ $$;
 -- An instant hold or a request for a trip. As place_vehicle_booking in
 -- 20261205000310, on a quote_trip quote, with the places, fees and flights
 -- stored on the booking. p_expected_total_sen is the total the renter was
--- shown: when it is given and the quote's total differs (a fee or the road
+-- shown: when it is missing, or the quote's total differs (a fee or the road
 -- distance changed), PRICE_CHANGED and nothing is stored. A request also
 -- tells the host and is audited, as create_vehicle_request does. Returns what
 -- create_vehicle_request returns; host_respond_by is null for an instant hold.
@@ -269,8 +269,9 @@ begin
     raise exception 'INSTANT_ONLY';
   end if;
 
-  -- The renter is never booked for an amount they were not shown.
-  if p_expected_total_sen is not null and p_expected_total_sen <> (v_quote ->> 'total_sen')::int then
+  -- The renter is never booked for an amount they were not shown, and without
+  -- the total shown there is nothing to hold the price to.
+  if p_expected_total_sen is null or p_expected_total_sen <> (v_quote ->> 'total_sen')::int then
     raise exception 'PRICE_CHANGED';
   end if;
 
