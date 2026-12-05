@@ -201,6 +201,8 @@ describe('listings', () => {
         'id', 'reference', 'vehicle_id', 'starts_at', 'ends_at', 'status', 'payment_status', 'rental_status', 'days',
         'rental_total_sen', 'deposit_sen', 'customer_name', 'customer_phone', 'ready_for_pickup', 'handover_refused_at',
         'handover_refused_note', 'commission_sen', 'host_earnings_sen', 'approval_status', 'host_respond_by', 'pay_by',
+        'pickup_place', 'return_place', 'pickup_address', 'return_address', 'pickup_distance_m', 'return_distance_m',
+        'pickup_fee_sen', 'return_fee_sen', 'flight_number', 'flight_arrives_at', 'return_flight_number',
       ].sort(),
     );
   });

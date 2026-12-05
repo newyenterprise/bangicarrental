@@ -10,9 +10,9 @@ export function pct(amountSen: number, percent: number): number {
   return Math.round((amountSen * Math.round(percent * 100)) / 10000);
 }
 
-/** The lines a renter sees for a quote: what they pay online, and in all. */
-export function priceBreakdown(q: Quote): { rental: number; serviceFee: number; deposit: number; total: number } {
-  return { rental: q.rental_total_sen, serviceFee: q.service_fee_sen, deposit: q.deposit_sen, total: q.total_sen };
+/** The lines a renter sees for a quote: what they pay online, and in all. The delivery fees are already in the total. */
+export function priceBreakdown(q: Quote): { rental: number; serviceFee: number; delivery: number; deposit: number; total: number } {
+  return { rental: q.rental_total_sen, serviceFee: q.service_fee_sen, delivery: q.delivery_fee_sen ?? 0, deposit: q.deposit_sen, total: q.total_sen };
 }
 
 /**

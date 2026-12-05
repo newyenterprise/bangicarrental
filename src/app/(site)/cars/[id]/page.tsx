@@ -12,6 +12,7 @@ import { getI18n } from '@/lib/i18n/server';
 import { formatRM } from '@/lib/money';
 import { getLaunchStatus, getSettings } from '@/lib/settings';
 import { createServiceClient } from '@/lib/supabase/server';
+import { effectiveOptions } from '@/lib/trip-rules';
 
 // Read once per request: the metadata and the page both need the car.
 const loadCar = cache(getPublicCar);
@@ -53,14 +54,11 @@ export default async function CarPage({ params, searchParams }: PageProps<'/cars
     presets && isPresetName(preset?.cancellation_preset) ? describePolicy(policyFor(preset.cancellation_preset, presets), locale) : [];
   const transmission = car.transmission === 'manual' ? d.common.manual : d.common.automatic;
   // The places the car offers besides the host's own, at what a quote would charge: the lower of the car's value and the cap.
+  const options = effectiveOptions(car, settings);
   const places = [
-    car.klia_enabled ? fmt(d.cars.placeKlia, { amount: formatRM(Math.min(car.klia_fee_sen, settings.klia_fee_cap_sen)) }) : '',
-    car.delivery_enabled
-      ? fmt(d.cars.placeDelivery, {
-          base: formatRM(Math.min(car.delivery_base_fee_sen, settings.delivery_base_fee_cap_sen)),
-          perKm: formatRM(Math.min(car.delivery_per_km_sen, settings.delivery_per_km_cap_sen)),
-          km: Math.min(car.delivery_max_km, settings.delivery_max_km_cap),
-        })
+    options.kliaEnabled ? fmt(d.cars.placeKlia, { amount: formatRM(options.kliaFeeSen) }) : '',
+    options.deliveryEnabled
+      ? fmt(d.cars.placeDelivery, { base: formatRM(options.baseFeeSen), perKm: formatRM(options.perKmSen), km: options.maxKm })
       : '',
   ].filter(Boolean);
 

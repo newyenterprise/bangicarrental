@@ -35,7 +35,20 @@ describe('priceBreakdown', () => {
       deposit_online: true,
       total_sen: 45200,
     } as Quote;
-    expect(priceBreakdown(q)).toEqual({ rental: 24000, serviceFee: 1200, deposit: 20000, total: 45200 });
+    expect(priceBreakdown(q)).toEqual({ rental: 24000, serviceFee: 1200, delivery: 0, deposit: 20000, total: 45200 });
+  });
+
+  it('shows the delivery fees of a trip as their own line, already in the total', () => {
+    const q = {
+      rental_total_sen: 24000,
+      service_fee_sen: 1200,
+      deposit_sen: 20000,
+      pickup_fee_sen: 5000,
+      return_fee_sen: 2950,
+      delivery_fee_sen: 7950,
+      total_sen: 53150,
+    } as Quote;
+    expect(priceBreakdown(q)).toEqual({ rental: 24000, serviceFee: 1200, delivery: 7950, deposit: 20000, total: 53150 });
   });
 });
 

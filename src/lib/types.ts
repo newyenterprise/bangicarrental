@@ -1,5 +1,6 @@
 import type { CancellationOutcome, CancellationPolicy, CancellationPresetName, CancellationPresets } from './cancellation-rules';
 import type { Locale } from './i18n/config';
+import type { PlaceKind, Trip } from './trip-rules';
 
 export type ModelStatus = 'hidden' | 'preview' | 'bookable';
 export type BookingStatus = 'pending_payment' | 'confirmed' | 'cancelled' | 'expired';
@@ -227,13 +228,29 @@ export type HostBooking = {
   handover_refused_note: string | null;
   /** The platform's commission on the rental, as quoted. */
   commission_sen: number;
-  /** What the host earns from the booking: the rental less the commission. */
+  /** What the host earns from the booking: the rental less the commission, plus any delivery fees. */
   host_earnings_sen: number;
   approval_status: ApprovalStatus;
   /** When an unanswered request lapses. */
   host_respond_by: string | null;
   /** When an accepted request's payment window closes. */
   pay_by: string | null;
+  /** Where the car is handed over each way ('host' on every booking made before places existed). */
+  pickup_place: PlaceKind;
+  return_place: PlaceKind;
+  /** The renter's address for an address leg, only once the booking is confirmed (as the phone). */
+  pickup_address: string | null;
+  return_address: string | null;
+  /** The road distance from the car's home location for an address leg, in metres. */
+  pickup_distance_m: number | null;
+  return_distance_m: number | null;
+  /** The delivery fee of each direction, in sen; the host earns it in full. */
+  pickup_fee_sen: number;
+  return_fee_sen: number;
+  /** The arriving flight of a KLIA pickup, and the departing flight of a KLIA return when given. */
+  flight_number: string | null;
+  flight_arrives_at: string | null;
+  return_flight_number: string | null;
 };
 
 /** A row of the host_booking_drivers view (added with account-level drivers): no ID number, only the licence tail. */
@@ -263,16 +280,25 @@ export type Quote = {
   /** The host's own rate, or the setting when the host has none. */
   commission_pct: number;
   commission_sen: number;
-  /** The rental less the commission. */
+  /** The rental less the commission, plus any delivery fees. */
   host_earnings_sen: number;
   /** Whether the deposit is charged with the rental online. */
   deposit_online: boolean;
-  /** What the renter pays online: rental, service fee and deposit. */
+  /** What the renter pays online: rental, service fee, delivery fees and deposit. */
   total_sen: number;
   /** The car's cancellation rule with the settings' numbers at the time of the quote. */
   cancellation_policy: CancellationPolicy;
   /** Whether the car is held and paid at once or requested first. */
   booking_mode: BookingMode;
+  /**
+   * The trip a quote_trip quote is for, as stored, and its fees per direction and in all. The delivery fees are in
+   * total_sen and host_earnings_sen, never in the service fee. Absent from a quote_vehicle quote and from the quote
+   * stored on a booking made before places existed.
+   */
+  trip?: Trip;
+  pickup_fee_sen?: number;
+  return_fee_sen?: number;
+  delivery_fee_sen?: number;
 };
 
 export type Booking = {
@@ -304,7 +330,7 @@ export type Booking = {
   /** The host's own rate, or the setting when the host has none. */
   commission_pct: number;
   commission_sen: number;
-  /** The rental less the commission. */
+  /** The rental less the commission, plus any delivery fees. */
   host_earnings_sen: number;
   /** Whether the deposit is charged with the rental online. */
   deposit_online: boolean;
@@ -332,6 +358,23 @@ export type Booking = {
   host_respond_by: string | null;
   /** When an accepted request's payment window closes. */
   pay_by: string | null;
+  /** Where the car is handed over each way; 'host' and no fees on a booking made by the old booking functions. */
+  pickup_place: PlaceKind;
+  return_place: PlaceKind;
+  /** For an address leg: the place picked from suggestions and the road distance in metres the fee was worked out from. */
+  pickup_address: string | null;
+  pickup_place_id: string | null;
+  pickup_distance_m: number | null;
+  return_address: string | null;
+  return_place_id: string | null;
+  return_distance_m: number | null;
+  /** The delivery fee of each direction, in sen: part of total_sen and of host_earnings_sen. */
+  pickup_fee_sen: number;
+  return_fee_sen: number;
+  /** The arriving flight of a KLIA pickup, and the departing flight of a KLIA return when given. */
+  flight_number: string | null;
+  flight_arrives_at: string | null;
+  return_flight_number: string | null;
   paid_at: string | null;
   cancelled_at: string | null;
   cancellation_reason: string | null;
