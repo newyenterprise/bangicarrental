@@ -77,6 +77,11 @@ export function itemsOpenAfterSave(items: LaunchItem[], hostTermsSaved: boolean)
 /** The placeholders the agreement needs before KLIA and address delivery are offered. */
 export const PLACE_PLACEHOLDERS = ['pickup_place', 'return_place', 'delivery_fees'] as const;
 
+/** Which of the place placeholders a template body lacks (spaces inside the braces are allowed, as when it is filled in). */
+export function missingPlacePlaceholders(body: string): string[] {
+  return PLACE_PLACEHOLDERS.filter((name) => !new RegExp(`\\{\\{\\s*${name}\\s*\\}\\}`).test(body));
+}
+
 type PlacesTemplate = { locale: string; version: number; body: string; status: string };
 
 /**
@@ -89,7 +94,7 @@ export function placesAgreementGaps(templates: PlacesTemplate[]): { locale: 'ms'
     const newest = templates
       .filter((t) => t.locale === locale && t.status === 'published')
       .sort((a, b) => b.version - a.version)[0];
-    const missing = PLACE_PLACEHOLDERS.filter((name) => !newest || !new RegExp(`\\{\\{\\s*${name}\\s*\\}\\}`).test(newest.body));
+    const missing = newest ? missingPlacePlaceholders(newest.body) : [...PLACE_PLACEHOLDERS];
     return missing.length ? [{ locale, missing }] : [];
   });
 }

@@ -6,6 +6,7 @@ import { GENERIC_ERROR, INVALID_INPUT, echo, str, type FormState, type Msg } fro
 import { normalizeTemplateText } from '@/lib/agreements';
 import { audit } from '@/lib/audit';
 import { assertAdmin, type SessionUser } from '@/lib/auth';
+import { missingPlacePlaceholders } from '@/lib/launch';
 import { createServiceClient } from '@/lib/supabase/server';
 
 const FORBIDDEN: Msg = ['Anda tidak dibenarkan melakukan tindakan ini.', 'You are not allowed to do this.'];
@@ -87,6 +88,31 @@ export async function publishAction(_prev: FormState, form: FormData): Promise<F
   const db = createServiceClient();
   const { data: draft } = await db.from('agreement_templates').select('*').eq('id', id.data).maybeSingle();
   if (!draft || draft.status !== 'draft') return { warn: ['Versi ini bukan draf.', 'This version is not a draft.'] };
+
+  // KLIA and address delivery put the places in unsigned agreements, so while any car offers them, or a booking that is
+  // still to be handed over or returned is away from the host, the text in force must name them.
+  const missing = missingPlacePlaceholders(draft.body);
+  if (missing.length > 0) {
+    const [cars, trips] = await Promise.all([
+      db.from('vehicles').select('id', { count: 'exact', head: true }).or('klia_enabled.eq.true,delivery_enabled.eq.true'),
+      db
+        .from('bookings')
+        .select('id', { count: 'exact', head: true })
+        .not('status', 'in', '(cancelled,expired)')
+        .neq('rental_status', 'returned')
+        .or('pickup_place.neq.host,return_place.neq.host'),
+    ]);
+    if (cars.error || trips.error) return { error: GENERIC_ERROR };
+    if ((cars.count ?? 0) > 0 || (trips.count ?? 0) > 0) {
+      const names = missing.map((name) => `{{${name}}}`).join(', ');
+      return {
+        error: [
+          `Versi ini tidak boleh diterbitkan: ia tiada ${names}. Ada kereta yang menawarkan KLIA atau penghantaran ke alamat, atau tempahan yang belum selesai di tempat selain hos, dan perjanjian yang belum ditandatangani akan hilang tempatnya. Tambah ${names} dalam teks, lalu terbitkan semula.`,
+          `This version cannot be published: it lacks ${names}. A car offers KLIA or address delivery, or a booking not yet finished is away from the host, and unsigned agreements would lose their places. Add ${names} to the text and publish again.`,
+        ],
+      };
+    }
+  }
 
   const now = new Date().toISOString();
   // Archive first: the database allows only one published version per language.

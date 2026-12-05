@@ -48,6 +48,7 @@ export function fakeSupabase(handler: FakeHandler) {
         call.filters.push(['not', column, `${operator}.${value}`]);
         return builder;
       },
+      or: filter('or'),
       lt: filter('lt'),
       lte: filter('lte'),
       gt: filter('gt'),
