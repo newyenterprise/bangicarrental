@@ -293,8 +293,8 @@ export async function savePlacesSettingsAction(_prev: FormState, form: FormData)
     if ((count ?? 0) > 0) {
       return {
         error: [
-          `Arahan tempat bertemu di KLIA tidak boleh dikosongkan selagi ada kereta yang menawarkan KLIA. Masih kosong: ${empty.map((e) => e[1]).join(', ')}.`,
-          `The KLIA meeting-point instructions cannot be empty while a car offers KLIA. Still empty: ${empty.map((e) => e[2]).join(', ')}.`,
+          `Arahan tempat bertemu di KLIA tidak boleh dikosongkan selagi ada kereta yang menawarkan KLIA. Isi dahulu: ${empty.map((e) => e[1]).join(', ')}, kemudian simpan semula (ini juga berlaku jika anda hanya mengubah had).`,
+          `The KLIA meeting-point instructions cannot be empty while a car offers KLIA. Fill in first: ${empty.map((e) => e[2]).join(', ')}, then save again (this also applies when you only changed a cap).`,
         ],
         values,
       };

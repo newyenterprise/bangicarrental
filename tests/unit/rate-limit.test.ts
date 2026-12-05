@@ -33,35 +33,51 @@ describe('clientKey', () => {
   const key = (headers: Record<string, string>) => clientKey(new Headers(headers));
   const EDGE = '104.16.1.1';
 
-  it('keys on the visitor Cloudflare saw when the connection came from Cloudflare, whatever x-forwarded-for the client sends', () => {
-    expect(key({ 'x-real-ip': EDGE, 'cf-connecting-ip': '203.0.113.9' })).toBe('203.0.113.9');
-    expect(key({ 'x-real-ip': EDGE, 'cf-connecting-ip': '203.0.113.9', 'x-forwarded-for': '1.2.3.4, 203.0.113.9' })).toBe('203.0.113.9');
-    expect(key({ 'x-real-ip': '2606:4700::1', 'cf-connecting-ip': '2001:db8::7', 'x-forwarded-for': '9.9.9.9' })).toBe('2001:db8::7');
-    expect(key({ 'x-real-ip': `::ffff:${EDGE}`, 'cf-connecting-ip': '203.0.113.9' })).toBe('203.0.113.9');
+  it('through Cloudflare: keys on the visitor in cf-connecting-ip when the last x-forwarded-for hop (the peer) is a Cloudflare edge', () => {
+    expect(key({ 'x-forwarded-for': EDGE, 'cf-connecting-ip': '203.0.113.9' })).toBe('203.0.113.9');
+    expect(key({ 'x-forwarded-for': `9.9.9.9, 1.2.3.4, ${EDGE}`, 'cf-connecting-ip': '203.0.113.9' })).toBe('203.0.113.9');
+    expect(key({ 'x-forwarded-for': '2606:4700::1', 'cf-connecting-ip': '2001:db8::7' })).toBe('2001:db8::7');
+    expect(key({ 'x-forwarded-for': `::ffff:${EDGE}`, 'cf-connecting-ip': '203.0.113.9' })).toBe('203.0.113.9');
   });
 
-  it('ignores cf-connecting-ip from a connection that is not Cloudflare, counting the connection itself', () => {
-    expect(key({ 'x-real-ip': '203.0.113.50', 'cf-connecting-ip': '198.51.100.1' })).toBe('203.0.113.50');
-    expect(key({ 'x-real-ip': '203.0.113.50', 'cf-connecting-ip': '198.51.100.2' })).toBe('203.0.113.50');
-    // A header with no x-real-ip at all (not behind our proxy) is not believed either.
-    expect(key({ 'cf-connecting-ip': '198.51.100.1', 'x-forwarded-for': '1.2.3.4, 198.51.100.8' })).toBe('198.51.100.8');
-    expect(key({ 'cf-connecting-ip': '198.51.100.1' })).toBe('unknown');
+  it('through Cloudflare: a forged x-real-ip, or forged first x-forwarded-for hops, change nothing', () => {
+    const real = { 'x-forwarded-for': `${EDGE}`, 'cf-connecting-ip': '203.0.113.9' };
+    expect(key({ ...real, 'x-real-ip': '1.2.3.4' })).toBe('203.0.113.9');
+    expect(key({ ...real, 'x-real-ip': '5.6.7.8' })).toBe('203.0.113.9');
+    expect(key({ 'x-forwarded-for': `1.2.3.4, ${EDGE}`, 'x-real-ip': '1.2.3.4', 'cf-connecting-ip': '203.0.113.9' })).toBe('203.0.113.9');
+    // Without a visitor header the peer, the Cloudflare edge, is the key.
+    expect(key({ 'x-forwarded-for': `1.2.3.4, ${EDGE}`, 'x-real-ip': '1.2.3.4' })).toBe(EDGE);
   });
 
-  it('uses the Cloudflare address itself when the connection is Cloudflare but sent no visitor', () => {
-    expect(key({ 'x-real-ip': EDGE })).toBe(EDGE);
+  it('direct connection: a forged cf-connecting-ip is not believed, the last hop is the key', () => {
+    expect(key({ 'x-forwarded-for': '203.0.113.50', 'cf-connecting-ip': '198.51.100.1' })).toBe('203.0.113.50');
+    expect(key({ 'x-forwarded-for': '203.0.113.50', 'cf-connecting-ip': '198.51.100.2', 'x-real-ip': EDGE })).toBe('203.0.113.50');
+    expect(key({ 'x-forwarded-for': `${EDGE}, 203.0.113.50`, 'cf-connecting-ip': '198.51.100.3' })).toBe('203.0.113.50');
   });
 
-  it('falls back to x-real-ip, then to the last x-forwarded-for hop (the one our own proxy added)', () => {
-    expect(key({ 'x-real-ip': '198.51.100.7', 'x-forwarded-for': '1.2.3.4' })).toBe('198.51.100.7');
+  it('ignores forged first x-forwarded-for hops', () => {
     expect(key({ 'x-forwarded-for': '1.2.3.4, 5.6.7.8,  198.51.100.8 ' })).toBe('198.51.100.8');
     expect(key({ 'x-forwarded-for': 'spoofed, 198.51.100.8' })).toBe(key({ 'x-forwarded-for': 'other, 198.51.100.8' }));
+  });
+
+  it('never lets x-real-ip override a present x-forwarded-for', () => {
+    expect(key({ 'x-forwarded-for': '198.51.100.8', 'x-real-ip': '1.2.3.4' })).toBe('198.51.100.8');
+    expect(key({ 'x-forwarded-for': '198.51.100.8', 'x-real-ip': EDGE, 'cf-connecting-ip': '198.51.100.1' })).toBe('198.51.100.8');
+  });
+
+  it('with no x-forwarded-for at all (local development, tests) uses x-real-ip, as the peer', () => {
+    expect(key({ 'x-real-ip': '198.51.100.7' })).toBe('198.51.100.7');
+    expect(key({ 'x-real-ip': EDGE, 'cf-connecting-ip': '203.0.113.9' })).toBe('203.0.113.9');
+    expect(key({ 'x-real-ip': '198.51.100.7', 'cf-connecting-ip': '203.0.113.9' })).toBe('198.51.100.7');
+    // A visitor header with no peer at all is not believed.
+    expect(key({ 'cf-connecting-ip': '198.51.100.1' })).toBe('unknown');
   });
 
   it('gives one shared key with no address at all, and never more than 64 characters', () => {
     expect(key({})).toBe('unknown');
     expect(key({ 'x-real-ip': '  ', 'cf-connecting-ip': '  ', 'x-forwarded-for': ' , ' })).toBe('unknown');
-    expect(key({ 'x-real-ip': EDGE, 'cf-connecting-ip': 'x'.repeat(100) })).toHaveLength(64);
+    expect(key({ 'x-forwarded-for': EDGE, 'cf-connecting-ip': 'x'.repeat(100) })).toHaveLength(64);
+    expect(key({ 'x-forwarded-for': 'y'.repeat(100) })).toHaveLength(64);
     expect(key({ 'x-real-ip': 'y'.repeat(100) })).toHaveLength(64);
   });
 });

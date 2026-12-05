@@ -332,7 +332,7 @@ export default async function BookPage({ searchParams }: PageProps<'/book'>) {
                 vehicleId={car.id}
                 from={period.from}
                 to={period.to}
-                trip={tripParams(input)}
+                trip={tripParams({ ...input, pickupSessionToken: undefined, returnSessionToken: undefined })}
                 expectedTotalSen={quote.total_sen}
                 reloadHref={pageHref}
                 maxKm={options.maxKm}

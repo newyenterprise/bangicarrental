@@ -87,6 +87,7 @@ describe('savePlacesSettingsAction', () => {
       const result = await savePlacesSettingsAction({}, form({ ...filled, klia_t2_instructions_en: '   ', klia_t1_instructions_ms: '' }));
       expect(result.ok).toBeUndefined();
       expect(result.error?.[1]).toMatch(/cannot be empty while a car offers KLIA/);
+      expect(result.error?.[1]).toContain('Fill in first: T1 BM');
       expect(result.error?.[1]).toContain('T1 BM');
       expect(result.error?.[1]).toContain('T2 English');
       expect(result.error?.[1]).not.toContain('T1 English');

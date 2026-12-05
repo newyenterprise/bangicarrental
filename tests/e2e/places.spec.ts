@@ -235,12 +235,17 @@ test.describe('handover places and a foreign licence', () => {
     await expect(renter.getByRole('listbox')).toHaveCount(0);
     await expect(search).toHaveAttribute('aria-expanded', 'false');
     // Typing again searches again; Enter with nothing highlighted sends nothing, Enter on the highlighted one picks it.
+    // The old suggestions show at once; the refetch 300 ms later resets the highlight, so wait for its answer first.
+    const refetched = renter.waitForResponse((response) => response.url().includes('/api/places/autocomplete') && response.status() === 200);
     await search.fill('Bangi Avenue ');
+    await refetched;
     await expect(option).toBeVisible();
+    await expect(option).toHaveAttribute('aria-selected', 'false');
     await search.press('Enter');
     await expect(renter).toHaveURL(/return=address/);
     await expect(renter.getByTestId('return-address')).toHaveCount(0);
     await search.press('ArrowDown');
+    await expect(option).toHaveAttribute('aria-selected', 'true');
     await search.press('Enter');
     await expect(renter).toHaveURL(/return_pid=fake%3Abangi-2|return_pid=fake:bangi-2/);
     await expect(renter.getByTestId('return-address')).toHaveText(`${AVENUE} · 4 km dari kereta ikut jalan raya`);

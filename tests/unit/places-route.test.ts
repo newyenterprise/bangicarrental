@@ -80,14 +80,14 @@ describe('GET /api/places/autocomplete', () => {
   });
 
   it('counts a client by the address Cloudflare saw, so a new x-forwarded-for each time does not get round the limit', async () => {
-    const spoofed = (i: number) => ({ 'x-real-ip': '172.68.4.5', 'cf-connecting-ip': '198.51.100.20', 'x-forwarded-for': `192.0.2.${i}` });
+    const spoofed = (i: number) => ({ 'x-real-ip': `192.0.2.${i}`, 'cf-connecting-ip': '198.51.100.20', 'x-forwarded-for': `192.0.2.${i}, 172.68.4.5` });
     for (let i = 0; i < 30; i += 1) expect((await call({}, spoofed(i))).status).toBe(200);
     expect((await call({}, spoofed(99))).status).toBe(429);
     expect(maps.autocomplete).toHaveBeenCalledTimes(30);
   });
 
   it('does not believe cf-connecting-ip from a connection that did not come through Cloudflare', async () => {
-    const forged = (i: number) => ({ 'x-real-ip': '203.0.113.50', 'cf-connecting-ip': `198.51.100.${i}` });
+    const forged = (i: number) => ({ 'x-forwarded-for': `10.1.1.${i}, 203.0.113.50`, 'x-real-ip': `172.68.4.${i}`, 'cf-connecting-ip': `198.51.100.${i}` });
     for (let i = 0; i < 30; i += 1) expect((await call({}, forged(i))).status).toBe(200);
     expect((await call({}, forged(200))).status).toBe(429);
   });

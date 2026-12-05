@@ -6,7 +6,7 @@ Plan: `docs/superpowers/plans/2026-12-05-marketplace-stage-3-places-and-foreign-
 
 ## Before KLIA or delivery is offered widely
 
-- The limits on address look-ups count a visitor by Cloudflare's `cf-connecting-ip` only when the connection came from one of Cloudflare's own addresses (`x-real-ip`, which Coolify's Traefik sets to the connecting address), so they hold without a firewall on the origin, as long as Traefik keeps replacing `X-Real-Ip`. Check this again if the proxy or the hosting changes, and refresh `src/lib/cloudflare-ips.ts` if Cloudflare publishes new ranges. The Google quotas and budget alert in the README remain the backstop.
+- The limits on address look-ups count a visitor by Cloudflare's `cf-connecting-ip` only when the connection that reached Traefik came from one of Cloudflare's own addresses, taken from the last `x-forwarded-for` hop (Traefik appends the peer there; `x-real-ip` is not used, because coolify-proxy's `trustedIPs` makes it keep a client-written one on the Cloudflare path). So they hold without a firewall on the origin, as long as the `trustedIPs` list in coolify-proxy stays Cloudflare-only and Traefik keeps appending the peer. Refresh `src/lib/cloudflare-ips.ts` if Cloudflare publishes new ranges. The Google quotas and budget alert in the README remain the backstop.
 - Renters behind one shared mobile address (carrier NAT) share one allowance of 20 priced addresses a minute. Unlikely to matter at this size.
 - The agreement draft says the delivery fees were "paid at booking"; for a request-first booking they are paid when the request is accepted. Fix the wording when reviewing the drafts.
 
@@ -38,7 +38,6 @@ Plan: `docs/superpowers/plans/2026-12-05-marketplace-stage-3-places-and-foreign-
 - The arrival time field has no minimum; KLIA instructions are hidden on an address pickup; the admin's flight email gives the time in English only.
 - `isKlia` is written four times and the host's locale is rebuilt in one place.
 - The settings page ignores the error of reading the published agreement (only a misleading warning).
-- The placeholder guard matches only unspaced placeholders.
 - The book page and the sign-in link build the `/book` URL in two places.
 
 ## Tests

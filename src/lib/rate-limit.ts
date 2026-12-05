@@ -32,22 +32,28 @@ export function takeToken(key: string, limit: number, windowMs: number, now = Da
 }
 
 /**
- * The key a client is counted under in takeToken. The origin can be reached directly as well as through Cloudflare, and
- * a client may send any `cf-connecting-ip` it likes, so that header is believed only when the connection itself came
- * from Cloudflare: `x-real-ip` is the address that connected (our proxy, Traefik, replaces whatever the client sent),
- * and when it is one of Cloudflare's own (isCloudflareIp) `cf-connecting-ip` is the visitor Cloudflare saw. Otherwise
- * the key is `x-real-ip` itself, else the last `x-forwarded-for` hop, the one our own proxy added; the first hop is
- * never used, the client writes it. With no address at all every such caller shares the key `unknown`. At most 64
- * characters, so a long header cannot grow the limiter's memory.
+ * The key a client is counted under in takeToken. Only the address that actually connected to our proxy can be trusted:
+ * Traefik (coolify-proxy) appends it as the LAST hop of `x-forwarded-for`, whatever the client sent before it. Not
+ * `x-real-ip`: the proxy runs with `forwardedHeaders.trustedIPs` set to Cloudflare's ranges, so for a request that
+ * arrives from a Cloudflare edge it keeps a client-written `X-Real-Ip` (and the earlier `x-forwarded-for` hops), and a
+ * visitor could send a new one each time. So:
+ *   1. the peer is the last `x-forwarded-for` hop; with no `x-forwarded-for` at all (local development, tests) it is
+ *      `x-real-ip`, which a present `x-forwarded-for` never loses to;
+ *   2. if the peer is one of Cloudflare's addresses (isCloudflareIp) and `cf-connecting-ip` is present, the key is that
+ *      header, the visitor Cloudflare saw (a client cannot set it through Cloudflare, and a direct connection has a
+ *      non-Cloudflare peer, so a forged one is not believed);
+ *   3. otherwise the key is the peer itself, else `unknown` (every such caller shares it).
+ * The trustedIPs list in coolify-proxy must stay Cloudflare-only: trusting any other address would let it write the
+ * last hop. At most 64 characters, so a long header cannot grow the limiter's memory.
  */
 export function clientKey(headers: { get(name: string): string | null }): string {
   const clean = (value: string | null | undefined) => value?.trim().slice(0, 64) || null;
-  const peer = clean(headers.get('x-real-ip'));
-  const visitor = clean(headers.get('cf-connecting-ip'));
-  if (visitor && peer && isCloudflareIp(peer)) return visitor;
   const hops = (headers.get('x-forwarded-for') ?? '')
     .split(',')
     .map((hop) => hop.trim())
     .filter(Boolean);
-  return peer ?? clean(hops[hops.length - 1]) ?? 'unknown';
+  const peer = hops.length > 0 ? clean(hops[hops.length - 1]) : clean(headers.get('x-real-ip'));
+  const visitor = clean(headers.get('cf-connecting-ip'));
+  if (visitor && peer && isCloudflareIp(peer)) return visitor;
+  return peer ?? 'unknown';
 }
