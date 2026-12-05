@@ -225,6 +225,18 @@ type PlaceOptions = Pick<Vehicle, 'klia_enabled' | 'klia_fee_sen' | 'delivery_en
 const KLIA_INSTRUCTIONS = ['klia_t1_instructions_ms', 'klia_t1_instructions_en', 'klia_t2_instructions_ms', 'klia_t2_instructions_en'] as const;
 
 /**
+ * Set when a car has KLIA on while a meeting-point instruction is empty: the renter's "ready for pickup" email would
+ * have no meeting text. Refused for hosts and admins alike, unlike the caps, which only bind hosts.
+ */
+export function kliaInstructionsIssue(p: Pick<PlaceOptions, 'klia_enabled'>, s: Settings): Msg | null {
+  if (!p.klia_enabled || KLIA_INSTRUCTIONS.every((key) => (s[key] ?? '').trim())) return null;
+  return [
+    'KLIA belum boleh dihidupkan: arahan tempat bertemu di KLIA (T1 dan T2, BM dan English) belum ditetapkan.',
+    'KLIA cannot be turned on yet: the KLIA meeting-point instructions (T1 and T2, BM and English) are not set.',
+  ];
+}
+
+/**
  * What is wrong with a car's place options under the owner's caps. Only what is turned on is checked: a fee kept while
  * an option is off does nothing, and a quote takes the lower of the car's value and the cap anyway.
  */
@@ -233,12 +245,6 @@ function placeIssues(p: PlaceOptions, s: Settings): Msg[] {
   if (p.klia_enabled) {
     if (p.klia_fee_sen > s.klia_fee_cap_sen) {
       issues.push([`Bayaran KLIA paling tinggi ${formatRM(s.klia_fee_cap_sen)}.`, `The KLIA fee can be at most ${formatRM(s.klia_fee_cap_sen)}.`]);
-    }
-    if (KLIA_INSTRUCTIONS.some((key) => !(s[key] ?? '').trim())) {
-      issues.push([
-        'KLIA belum boleh dihidupkan: arahan tempat bertemu di KLIA (T1 dan T2, BM dan English) belum ditetapkan.',
-        'KLIA cannot be turned on yet: the KLIA meeting-point instructions (T1 and T2, BM and English) are not set.',
-      ]);
     }
   }
   if (p.delivery_enabled) {
@@ -282,7 +288,7 @@ export type SaveCarResult = { state: FormState; id?: string; created?: boolean }
  * the save goes through, and an admin's save never sends a listed car back to review. A host's save never changes
  * the status by itself, except that a listed car goes back to review when what it is, or its papers' dates, changed.
  * The KLIA and address-delivery options are held to the owner's caps the same way (host refused, admin warned) and
- * are never reviewed; a car saved with delivery on must be found on the map, for hosts and admins alike.
+ * are never reviewed; KLIA with an empty meeting-point text is refused for an admin too; a car saved with delivery on must be found on the map, for hosts and admins alike.
  */
 export async function saveCar(input: {
   form: FormData;
@@ -369,9 +375,12 @@ export async function saveCar(input: {
     warnings.push(...messages);
   }
   // The place options are held to the owner's caps like the prices: a host is refused, an admin warned.
+  // Turning KLIA on while a meeting text is empty is refused for an admin too (see kliaInstructionsIssue).
   const placeMessages = placeIssues(places, settings);
+  const kliaEmpty = kliaInstructionsIssue(places, settings);
+  if (kliaEmpty) placeMessages.push(kliaEmpty);
   if (placeMessages.length > 0) {
-    if (mode === 'host') return fail([placeMessages.map((m) => m[0]).join('\n'), placeMessages.map((m) => m[1]).join('\n')]);
+    if (mode === 'host' || kliaEmpty) return fail([placeMessages.map((m) => m[0]).join('\n'), placeMessages.map((m) => m[1]).join('\n')]);
     warnings.push(...placeMessages);
   }
 

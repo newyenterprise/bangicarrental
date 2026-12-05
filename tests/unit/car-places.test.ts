@@ -130,6 +130,25 @@ describe('saveCar: KLIA', () => {
     expect(saved()).toBeUndefined();
   });
 
+  it('refuses an admin too, not just warns, while a meeting-point instruction is empty', async () => {
+    for (const key of ['klia_t1_instructions_ms', 'klia_t1_instructions_en', 'klia_t2_instructions_ms', 'klia_t2_instructions_en']) {
+      state.settings = { ...settings, [key]: '  ' };
+      const result = await saveCar({ form: form({ klia_enabled: 'on', klia_fee: '50' }), actor, mode: 'admin', host, existing: existing() });
+      expect(result.state.error?.[1], key).toMatch(/KLIA cannot be turned on yet/);
+      expect(saved(), key).toBeUndefined();
+    }
+  });
+
+  it('refuses an admin who keeps KLIA on with an empty text, but saves a car with KLIA off', async () => {
+    state.settings = { ...settings, klia_t1_instructions_ms: '' };
+    const kept = await saveCar({ form: form({ klia_enabled: 'on', klia_fee: '50' }), actor, mode: 'admin', host, existing: existing({ klia_enabled: true, klia_fee_sen: 5000 }) });
+    expect(kept.state.error).toBeDefined();
+    expect(saved()).toBeUndefined();
+    const off = await saveCar({ form: form(), actor, mode: 'admin', host, existing: existing({ klia_enabled: true, klia_fee_sen: 5000 }) });
+    expect(off.state.error).toBeUndefined();
+    expect(saved()).toMatchObject({ klia_enabled: false });
+  });
+
   it('refuses a KLIA fee above the cap', async () => {
     const result = await saveCar({ form: form({ klia_enabled: 'on', klia_fee: '80.01' }), actor, mode: 'host', host, existing: existing() });
     expect(result.state.error?.[1]).toMatch(/at most RM80\./);

@@ -40,10 +40,12 @@ function form(over: Record<string, string> = {}) {
 }
 
 let calls: FakeCall[];
+let kliaCars = 0;
 beforeEach(() => {
   vi.clearAllMocks();
+  kliaCars = 0;
   state.settings = { ...stored };
-  const fake = fakeSupabase(() => ({}));
+  const fake = fakeSupabase((call) => (call.table === 'vehicles' ? { count: kliaCars } : {}));
   calls = fake.calls;
   state.client = fake.client;
 });
@@ -74,6 +76,41 @@ describe('savePlacesSettingsAction', () => {
       expect(result.error, JSON.stringify(over)).toBeDefined();
     }
     expect(update()).toBeUndefined();
+  });
+
+  describe('the KLIA meeting-point texts', () => {
+    const filled = { klia_t1_instructions_ms: 'Pintu 3', klia_t1_instructions_en: 'Door 3', klia_t2_instructions_ms: 'Pintu 1', klia_t2_instructions_en: 'Door 1' };
+
+    it('refuses to leave a text empty while a car offers KLIA, naming which, and saves nothing', async () => {
+      kliaCars = 2;
+      state.settings = { ...stored, ...filled };
+      const result = await savePlacesSettingsAction({}, form({ ...filled, klia_t2_instructions_en: '   ', klia_t1_instructions_ms: '' }));
+      expect(result.ok).toBeUndefined();
+      expect(result.error?.[1]).toMatch(/cannot be empty while a car offers KLIA/);
+      expect(result.error?.[1]).toContain('T1 BM');
+      expect(result.error?.[1]).toContain('T2 English');
+      expect(result.error?.[1]).not.toContain('T1 English');
+      expect(result.error?.[0]).toContain('T1 BM');
+      expect(update()).toBeUndefined();
+      expect(audit).not.toHaveBeenCalled();
+      const query = calls.find((c) => c.table === 'vehicles');
+      expect(query && hasFilter(query, 'eq', 'klia_enabled', true)).toBe(true);
+    });
+
+    it('allows emptying them when no car is on KLIA', async () => {
+      state.settings = { ...stored, ...filled };
+      const result = await savePlacesSettingsAction({}, form());
+      expect(result.ok?.[1]).toBe('Handover places saved.');
+      expect(update()?.payload).toMatchObject({ klia_t1_instructions_ms: '', klia_t2_instructions_en: '' });
+    });
+
+    it('saves with all four filled even while cars are on KLIA, without looking for cars', async () => {
+      kliaCars = 3;
+      const result = await savePlacesSettingsAction({}, form(filled));
+      expect(result.ok?.[1]).toBe('Handover places saved.');
+      expect(update()?.payload).toMatchObject(filled);
+      expect(calls.some((c) => c.table === 'vehicles')).toBe(false);
+    });
   });
 
   it('says nothing changed when nothing did', async () => {

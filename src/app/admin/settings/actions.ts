@@ -250,6 +250,14 @@ const PlacesSettings = z.object({
   klia_t2_instructions_en: text(MAX_PICKUP_INSTRUCTIONS),
 });
 
+/** The four meeting-point texts, with how the refusal names each one. */
+const KLIA_TEXTS = [
+  ['klia_t1_instructions_ms', 'T1 BM', 'T1 BM'],
+  ['klia_t1_instructions_en', 'T1 English', 'T1 English'],
+  ['klia_t2_instructions_ms', 'T2 BM', 'T2 BM'],
+  ['klia_t2_instructions_en', 'T2 English', 'T2 English'],
+] as const;
+
 /** The caps are numbers, so the audit log keeps what they were and what they became; the instructions are named only. */
 const PLACE_CAPS = ['klia_fee_cap_sen', 'delivery_base_fee_cap_sen', 'delivery_per_km_cap_sen', 'delivery_max_km_cap'] as const;
 
@@ -276,6 +284,22 @@ export async function savePlacesSettingsAction(_prev: FormState, form: FormData)
     return { error: [`Semak medan ini: ${fields}`, `Check these fields: ${fields}`], values };
   }
   const next = parsed.data;
+  // A meeting text cannot be emptied while a car offers KLIA: the renter's "ready for pickup" email would have no
+  // text to say where to meet. (The same rule keeps a car from turning KLIA on while one is empty.)
+  const empty = KLIA_TEXTS.filter(([key]) => !next[key].trim());
+  if (empty.length > 0) {
+    const { count, error: countError } = await createServiceClient().from('vehicles').select('id', { count: 'exact', head: true }).eq('klia_enabled', true);
+    if (countError) return { error: GENERIC_ERROR, values };
+    if ((count ?? 0) > 0) {
+      return {
+        error: [
+          `Arahan tempat bertemu di KLIA tidak boleh dikosongkan selagi ada kereta yang menawarkan KLIA. Masih kosong: ${empty.map((e) => e[1]).join(', ')}.`,
+          `The KLIA meeting-point instructions cannot be empty while a car offers KLIA. Still empty: ${empty.map((e) => e[2]).join(', ')}.`,
+        ],
+        values,
+      };
+    }
+  }
   const before = (await getSettings()) as unknown as Record<string, unknown>;
   const changed = Object.keys(next).filter((key) => String(before[key] ?? '') !== String((next as Record<string, unknown>)[key]));
   if (changed.length === 0) return { ok: ['Tiada perubahan.', 'Nothing changed.'], values };
