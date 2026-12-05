@@ -133,15 +133,14 @@ test.describe('handover places and a foreign licence', () => {
     if (bookingIds.length) await db.from('bookings').delete().in('id', bookingIds);
     if (car) await car.remove();
     await db.from('email_outbox').delete().in('to_email', emails);
-    // The renters and the host first, the admin last, and a failed delete fails the run rather than leaving accounts behind.
-    const failed: string[] = [];
+    // The renters and the host first, the admin last. A failed delete is warned about (id and message only) and does not fail
+    // the run, as in the other specs: what is left on the local stack is removed by `cleanup:test-data`.
     const remove = async (id: string) => {
       const { error } = await db.auth.admin.deleteUser(id);
-      if (error) failed.push(`${id}: ${error.message}`);
+      if (error) console.warn(`[places.spec] could not delete test user ${id}: ${error.message}`);
     };
     for (const id of new Set(userIds)) if (id !== adminUserId) await remove(id);
     if (adminUserId) await remove(adminUserId);
-    if (failed.length) throw new Error(`Could not delete test users: ${failed.join('; ')}`);
   });
 
   test('KLIA pickup and address return: set up, quoted, booked, shown to all three, and a driver with a UK licence', async ({ browser }, testInfo) => {
