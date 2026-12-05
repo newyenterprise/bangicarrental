@@ -56,6 +56,8 @@ test.describe('handover places and a foreign licence', () => {
   const publishedForTest: string[] = [];
   const bookingIds: string[] = [];
   const userIds: string[] = [];
+  /** The admin account of the first test, deleted after every other account. */
+  let adminUserId: string | null = null;
   const emails: string[] = [];
   let hostEmail = '';
   let from = '';
@@ -90,7 +92,7 @@ test.describe('handover places and a foreign licence', () => {
     const all = (templates ?? []) as Template[];
     for (const locale of ['ms', 'en']) {
       const published = all.find((t) => t.locale === locale && t.status === 'published');
-      if (published?.body.includes('{{pickup_place}}') && published.body.includes('{{delivery_fees}}')) continue;
+      if (published?.body.includes('{{pickup_place}}') && published.body.includes('{{return_place}}') && published.body.includes('{{delivery_fees}}')) continue;
       const draft = all
         .filter((t) => t.locale === locale && t.status === 'draft' && t.body.includes('{{pickup_place}}'))
         .sort((a, b) => b.version - a.version)[0];
@@ -131,7 +133,15 @@ test.describe('handover places and a foreign licence', () => {
     if (bookingIds.length) await db.from('bookings').delete().in('id', bookingIds);
     if (car) await car.remove();
     await db.from('email_outbox').delete().in('to_email', emails);
-    for (const id of new Set(userIds)) await db.auth.admin.deleteUser(id);
+    // The renters and the host first, the admin last, and a failed delete fails the run rather than leaving accounts behind.
+    const failed: string[] = [];
+    const remove = async (id: string) => {
+      const { error } = await db.auth.admin.deleteUser(id);
+      if (error) failed.push(`${id}: ${error.message}`);
+    };
+    for (const id of new Set(userIds)) if (id !== adminUserId) await remove(id);
+    if (adminUserId) await remove(adminUserId);
+    if (failed.length) throw new Error(`Could not delete test users: ${failed.join('; ')}`);
   });
 
   test('KLIA pickup and address return: set up, quoted, booked, shown to all three, and a driver with a UK licence', async ({ browser }, testInfo) => {
@@ -143,6 +153,7 @@ test.describe('handover places and a foreign licence', () => {
 
     // --- Admin: the four KLIA meeting points, in Handover places (the local stack's made-up places are said to be so) ---
     const { page: admin, id: adminId } = await newPage(browser, adminEmail);
+    adminUserId = adminId;
     await db.from('profiles').update({ role: 'admin' }).eq('id', adminId);
     await admin.goto('/admin/settings#places');
     await expect(admin.getByTestId('maps-status')).toContainText('Ujian tempatan');
@@ -207,8 +218,30 @@ test.describe('handover places and a foreign licence', () => {
     await expect(renter).toHaveURL(/return=address/);
     await expect(renter.locator('main')).toContainText('Cari alamat anda dan pilih daripada cadangan');
     await settled(renter);
-    await renter.getByTestId('return-place').getByRole('combobox').fill('Bangi Avenue');
-    await renter.getByTestId('address-suggestions').getByRole('button', { name: /Taman Bangi Avenue/ }).click();
+    // The search is a combobox with a listbox, driven here from the keyboard: Down highlights, Escape closes, Enter picks.
+    const search = renter.getByTestId('return-place').getByRole('combobox');
+    await expect(search).toHaveAttribute('aria-autocomplete', 'list');
+    await expect(search).toHaveAttribute('aria-expanded', 'false');
+    await search.fill('Bangi Avenue');
+    const option = renter.getByRole('listbox').getByRole('option', { name: /Taman Bangi Avenue/ });
+    await expect(option).toBeVisible();
+    await expect(search).toHaveAttribute('aria-expanded', 'true');
+    await expect(option).toHaveAttribute('aria-selected', 'false');
+    await search.press('ArrowDown');
+    await expect(option).toHaveAttribute('aria-selected', 'true');
+    expect(await search.getAttribute('aria-activedescendant')).toBe(await option.getAttribute('id'));
+    expect(await search.getAttribute('aria-controls')).toBe(await renter.getByRole('listbox').getAttribute('id'));
+    await search.press('Escape');
+    await expect(renter.getByRole('listbox')).toHaveCount(0);
+    await expect(search).toHaveAttribute('aria-expanded', 'false');
+    // Typing again searches again; Enter with nothing highlighted sends nothing, Enter on the highlighted one picks it.
+    await search.fill('Bangi Avenue ');
+    await expect(option).toBeVisible();
+    await search.press('Enter');
+    await expect(renter).toHaveURL(/return=address/);
+    await expect(renter.getByTestId('return-address')).toHaveCount(0);
+    await search.press('ArrowDown');
+    await search.press('Enter');
     await expect(renter).toHaveURL(/return_pid=fake%3Abangi-2|return_pid=fake:bangi-2/);
     await expect(renter.getByTestId('return-address')).toHaveText(`${AVENUE} · 4 km dari kereta ikut jalan raya`);
     // RM50 to KLIA, RM10 + 4 km × RM1.50 = RM16 to the address.
@@ -369,8 +402,13 @@ test.describe('handover places and a foreign licence', () => {
     const renterEmail = testEmail(`places-abroad-${testInfo.project.name}`);
     emails.push(renterEmail);
     const { page: renter } = await newPage(browser, renterEmail);
+    // Dates nobody has booked (the first test booked `from` to `to`), so a missing price is the refusal and not a taken car.
+    const freeFrom = klLocal(20, 10);
+    const freeTo = klLocal(22, 10);
+    await renter.goto(`/book?car=${car!.id}&from=${freeFrom}&to=${freeTo}&pickup=host&return=host`);
+    await expect(renter.getByTestId('pay-now')).toBeVisible();
     // The made-up Singapore place is never suggested; it is reached by its id, as a link with it would be.
-    await renter.goto(`/book?car=${car!.id}&from=${from}&to=${to}&pickup=host&return=address&return_pid=fake:singapore`);
+    await renter.goto(`/book?car=${car!.id}&from=${freeFrom}&to=${freeTo}&pickup=host&return=address&return_pid=fake:singapore`);
     await expect(renter.locator('main')).toContainText('Alamat ini di luar Malaysia. Pilih alamat di Malaysia.');
     await expect(renter.getByTestId('place-picker')).toBeVisible();
     await expect(renter.getByTestId('pay-now')).toHaveCount(0);

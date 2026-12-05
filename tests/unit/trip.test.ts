@@ -158,18 +158,27 @@ describe('addressLookupAllowed', () => {
 
   it('lets a client look addresses up a few times a minute, then refuses, whatever x-forwarded-for it sends', async () => {
     for (let i = 0; i < ADDRESS_LOOKUPS_PER_MINUTE; i += 1) {
-      request.headers = { 'cf-connecting-ip': '198.51.100.30', 'x-forwarded-for': `192.0.2.${i}` };
+      request.headers = { 'x-real-ip': '104.16.1.1', 'cf-connecting-ip': '198.51.100.30', 'x-forwarded-for': `192.0.2.${i}` };
       expect(await addressLookupAllowed(address)).toBe(true);
     }
-    request.headers = { 'cf-connecting-ip': '198.51.100.30', 'x-forwarded-for': '192.0.2.200' };
+    request.headers = { 'x-real-ip': '104.16.1.1', 'cf-connecting-ip': '198.51.100.30', 'x-forwarded-for': '192.0.2.200' };
     expect(await addressLookupAllowed(address)).toBe(false);
     // Another client is not affected.
-    request.headers = { 'cf-connecting-ip': '198.51.100.31' };
+    request.headers = { 'x-real-ip': '104.16.1.1', 'cf-connecting-ip': '198.51.100.31' };
     expect(await addressLookupAllowed(address)).toBe(true);
   });
 
+  it('does not let a script that reaches the origin directly get round the limit with a made-up cf-connecting-ip', async () => {
+    for (let i = 0; i < ADDRESS_LOOKUPS_PER_MINUTE; i += 1) {
+      request.headers = { 'x-real-ip': '203.0.113.77', 'cf-connecting-ip': `198.51.100.${i}` };
+      expect(await addressLookupAllowed(address)).toBe(true);
+    }
+    request.headers = { 'x-real-ip': '203.0.113.77', 'cf-connecting-ip': '198.51.100.250' };
+    expect(await addressLookupAllowed(address)).toBe(false);
+  });
+
   it('never counts a trip with no address, which asks Google nothing', async () => {
-    request.headers = { 'cf-connecting-ip': '198.51.100.32' };
+    request.headers = { 'x-real-ip': '104.16.1.1', 'cf-connecting-ip': '198.51.100.32' };
     for (let i = 0; i < ADDRESS_LOOKUPS_PER_MINUTE * 2; i += 1) {
       expect(await addressLookupAllowed({ pickup: 'klia_t1', return: 'host', flightNumber: 'MH1' })).toBe(true);
     }

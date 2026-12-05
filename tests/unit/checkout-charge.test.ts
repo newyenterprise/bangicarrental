@@ -20,7 +20,7 @@ vi.mock('next/navigation', () => ({
   },
 }));
 vi.mock('@/lib/email/outbox', () => ({ enqueueEmail: vi.fn() }));
-vi.mock('next/headers', () => ({ headers: async () => new Headers({ 'cf-connecting-ip': '198.51.100.40', 'x-forwarded-for': `192.0.2.${Math.floor(Math.random() * 250)}` }) }));
+vi.mock('next/headers', () => ({ headers: async () => new Headers({ 'x-real-ip': '104.16.1.1', 'cf-connecting-ip': '198.51.100.40', 'x-forwarded-for': `192.0.2.${Math.floor(Math.random() * 250)}` }) }));
 vi.mock('@/lib/billplz', () => ({
   billplzBaseUrl: () => 'https://billplz.test',
   createBill: async (args: unknown) => {

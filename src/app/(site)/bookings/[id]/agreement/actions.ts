@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { headers } from 'next/headers';
 import { signAgreement } from '@/lib/agreements';
+import { clientKey } from '@/lib/rate-limit';
 import { UUID, getOwnedBooking } from '@/lib/renter/data';
 import { createServiceClient } from '@/lib/supabase/server';
 
@@ -39,7 +40,9 @@ export async function sign(_prev: SignState, form: FormData): Promise<SignState>
   }
 
   const h = await headers();
-  const ip = (h.get('cf-connecting-ip') ?? h.get('x-forwarded-for')?.split(',')[0] ?? '').trim().slice(0, 64) || null;
+  // The address recorded with the signature is the one the limits count (clientKey), never a header the client wrote.
+  const key = clientKey(h);
+  const ip = key === 'unknown' ? null : key;
   const result = await signAgreement({
     agreementId,
     user: owned.user,

@@ -1,3 +1,5 @@
+import { isCloudflareIp } from './cloudflare-ips';
+
 type Window = { count: number; resetAt: number };
 
 const MAX_KEYS = 10_000;
@@ -30,16 +32,22 @@ export function takeToken(key: string, limit: number, windowMs: number, now = Da
 }
 
 /**
- * The key a client is counted under in takeToken: the address Cloudflare saw (`cf-connecting-ip`, which a client
- * cannot set through Cloudflare), else `x-real-ip`, else the last `x-forwarded-for` hop, the one our own proxy added.
- * The first hop is never used: the client writes it. With no address at all every such caller shares the key
- * `unknown`. At most 64 characters, so a long header cannot grow the limiter's memory.
+ * The key a client is counted under in takeToken. The origin can be reached directly as well as through Cloudflare, and
+ * a client may send any `cf-connecting-ip` it likes, so that header is believed only when the connection itself came
+ * from Cloudflare: `x-real-ip` is the address that connected (our proxy, Traefik, replaces whatever the client sent),
+ * and when it is one of Cloudflare's own (isCloudflareIp) `cf-connecting-ip` is the visitor Cloudflare saw. Otherwise
+ * the key is `x-real-ip` itself, else the last `x-forwarded-for` hop, the one our own proxy added; the first hop is
+ * never used, the client writes it. With no address at all every such caller shares the key `unknown`. At most 64
+ * characters, so a long header cannot grow the limiter's memory.
  */
 export function clientKey(headers: { get(name: string): string | null }): string {
   const clean = (value: string | null | undefined) => value?.trim().slice(0, 64) || null;
+  const peer = clean(headers.get('x-real-ip'));
+  const visitor = clean(headers.get('cf-connecting-ip'));
+  if (visitor && peer && isCloudflareIp(peer)) return visitor;
   const hops = (headers.get('x-forwarded-for') ?? '')
     .split(',')
     .map((hop) => hop.trim())
     .filter(Boolean);
-  return clean(headers.get('cf-connecting-ip')) ?? clean(headers.get('x-real-ip')) ?? clean(hops[hops.length - 1]) ?? 'unknown';
+  return peer ?? clean(hops[hops.length - 1]) ?? 'unknown';
 }
