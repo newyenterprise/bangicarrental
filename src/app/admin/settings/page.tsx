@@ -5,6 +5,7 @@ import { PageTitle, Row, Section } from '@/components/admin/ui';
 import { requireAdmin } from '@/lib/auth';
 import { DEFAULT_PRESETS, MAX_TIERS, PRESET_NAMES, presetFieldValues, validatePresets } from '@/lib/cancellation-rules';
 import { getLocale, pick } from '@/lib/i18n/server';
+import { placesAgreementGaps } from '@/lib/launch';
 import { mapsMode } from '@/lib/maps';
 import { getLaunchStatus, getSettings } from '@/lib/settings';
 import { createServiceClient } from '@/lib/supabase/server';
@@ -13,12 +14,15 @@ import { saveHostSettingsAction, savePlacesSettingsAction, saveSettingsAction, s
 export default async function AdminSettingsPage() {
   await requireAdmin('/admin/settings');
   const L = pick(await getLocale());
-  const [settings, launch, failed, pending] = await Promise.all([
+  const [settings, launch, failed, pending, published] = await Promise.all([
     getSettings(),
     getLaunchStatus(),
     createServiceClient().from('email_outbox').select('id', { count: 'exact', head: true }).eq('status', 'failed'),
     createServiceClient().from('email_outbox').select('id', { count: 'exact', head: true }).in('status', ['pending', 'sending']),
+    createServiceClient().from('agreement_templates').select('locale, version, body, status').eq('status', 'published'),
   ]);
+  // KLIA and address delivery are offered only while the agreement in force names the places (placesAgreementReady).
+  const placeGaps = placesAgreementGaps((published.data ?? []) as { locale: string; version: number; body: string; status: string }[]);
 
   // Presence only. Secret values are never read into the page.
   const has = (name: string) => !!process.env[name];
@@ -210,6 +214,27 @@ export default async function AdminSettingsPage() {
             </>
           )}
         </p>
+        {placeGaps.length > 0 && (
+          <div className="notice notice-warn mb-3 text-sm leading-relaxed" data-testid="places-agreement-warning">
+            <strong className="block">
+              {L(
+                'KLIA dan penghantaran ke alamat tidak ditawarkan kepada penyewa sehingga perjanjian yang diterbitkan menamakan tempat dan bayaran penghantaran.',
+                'KLIA and address delivery are not offered to renters until the published agreement names the places and the delivery fees.',
+              )}
+            </strong>
+            <ul className="mt-1 list-disc pl-5">
+              {placeGaps.map((gap) => (
+                <li key={gap.locale}>
+                  {gap.locale === 'ms' ? 'BM' : 'English'}: {L('tiada ', 'missing ')}
+                  {gap.missing.map((name) => `{{${name}}}`).join(', ')}
+                </li>
+              ))}
+            </ul>
+            <Link href="/admin/agreement" className="underline">
+              {L('Semak dan terbitkan draf perjanjian', 'Review and publish the agreement draft')}
+            </Link>
+          </div>
+        )}
         <p className="field-hint mb-3">
           {L(
             'Had ini terpakai pada setiap kereta. Sebut harga mengambil nilai yang lebih rendah antara nilai kereta dan had, jadi had yang diturunkan terpakai serta-merta. Hos tidak boleh menghidupkan KLIA selagi mana-mana arahan di bawah kosong.',

@@ -74,13 +74,31 @@ export function itemsOpenAfterSave(items: LaunchItem[], hostTermsSaved: boolean)
   return items.filter((item) => !(item.key === 'host_terms' ? hostTermsSaved : item.key === 'fees' || item.key === 'presets' ? true : item.done));
 }
 
+/** The placeholders the agreement needs before KLIA and address delivery are offered. */
+export const PLACE_PLACEHOLDERS = ['pickup_place', 'return_place', 'delivery_fees'] as const;
+
+type PlacesTemplate = { locale: string; version: number; body: string; status: string };
+
 /**
- * The agreement check for KLIA and address delivery: whether the published agreement in both languages names both
- * places and the delivery fees (`{{pickup_place}}`, `{{return_place}}`, `{{delivery_fees}}`). KLIA and address are
- * offered only while it holds. Every agreement passes for now; the placeholders and the check itself come with the
- * agreement's place fields.
+ * For each language whose newest published agreement template lacks any of the place placeholders, which ones it
+ * lacks (all three when nothing is published in that language). Drafts and archived versions do not count. Empty
+ * when the agreement is ready.
  */
-export function placesAgreementReady(templates: { locale: string; body: string; status: string }[]): boolean {
-  void templates;
-  return true;
+export function placesAgreementGaps(templates: PlacesTemplate[]): { locale: 'ms' | 'en'; missing: string[] }[] {
+  return (['ms', 'en'] as const).flatMap((locale) => {
+    const newest = templates
+      .filter((t) => t.locale === locale && t.status === 'published')
+      .sort((a, b) => b.version - a.version)[0];
+    const missing = PLACE_PLACEHOLDERS.filter((name) => !newest || !new RegExp(`\\{\\{\\s*${name}\\s*\\}\\}`).test(newest.body));
+    return missing.length ? [{ locale, missing }] : [];
+  });
+}
+
+/**
+ * The agreement check for KLIA and address delivery: whether the newest published agreement template in each
+ * language names both places and the delivery fees (`{{pickup_place}}`, `{{return_place}}`, `{{delivery_fees}}`).
+ * KLIA and address are offered only while it holds.
+ */
+export function placesAgreementReady(templates: PlacesTemplate[]): boolean {
+  return placesAgreementGaps(templates).length === 0;
 }

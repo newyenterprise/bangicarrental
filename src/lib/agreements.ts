@@ -12,6 +12,7 @@ import { getSettings, localized } from './settings';
 import { BUCKETS, uploadPrivate } from './storage';
 import { createServiceClient } from './supabase/server';
 import { formatDateTime } from './time';
+import { placeLabel } from './trip-rules';
 import type { Agreement, AgreementTemplate, Booking, BookingDriver, Host, Vehicle, VehicleModel } from './types';
 
 export const AGREEMENT_PLACEHOLDERS = [
@@ -33,6 +34,9 @@ export const AGREEMENT_PLACEHOLDERS = [
   'deposit',
   'drivers',
   'pickup_area',
+  'pickup_place',
+  'return_place',
+  'delivery_fees',
   'cancellation_terms',
 ] as const;
 
@@ -50,6 +54,22 @@ export function normalizeTemplateText(text: string): string {
  */
 export function agreementMoneyValues(booking: Pick<Booking, 'service_fee_sen' | 'total_sen' | 'rental_total_sen'>): { service_fee: string; total_paid: string } {
   return { service_fee: formatRM(booking.service_fee_sen), total_paid: formatRM(booking.total_sen || booking.rental_total_sen) };
+}
+
+/**
+ * Where the car is handed over, in the agreement's language, and what the renter paid for delivery. A KLIA leg is its
+ * terminal and an address leg its address; a booking at the host both ways (every booking made before places) has
+ * "RM0" delivery fees.
+ */
+export function agreementPlaceValues(
+  booking: Pick<Booking, 'pickup_place' | 'return_place' | 'pickup_address' | 'return_address' | 'pickup_fee_sen' | 'return_fee_sen'>,
+  locale: Locale,
+): { pickup_place: string; return_place: string; delivery_fees: string } {
+  return {
+    pickup_place: placeLabel({ place: booking.pickup_place, address: booking.pickup_address ?? undefined }, locale),
+    return_place: placeLabel({ place: booking.return_place, address: booking.return_address ?? undefined }, locale),
+    delivery_fees: formatRM(booking.pickup_fee_sen + booking.return_fee_sen),
+  };
 }
 
 export function renderTemplate(body: string, values: Record<string, string>): string {
@@ -110,10 +130,16 @@ async function load(bookingId: string): Promise<Loaded | null> {
   return { booking: booking as Booking, drivers, host, model: model as VehicleModel, vehicle: vehicle as Vehicle };
 }
 
+/** Whether a booking is handed over anywhere but at the host, or has a delivery fee. */
+function hasPlaces(booking: Booking): boolean {
+  return booking.pickup_place !== 'host' || booking.return_place !== 'host' || booking.pickup_fee_sen !== 0 || booking.return_fee_sen !== 0;
+}
+
 /**
  * Fingerprint of everything material to the agreement, the host included. A change means a fresh signature.
  * A booking whose deposit is paid online also has its service fee and total in the fingerprint; one made before
- * the fees keeps the fingerprint it always had, so no signed agreement is asked to be signed again.
+ * the fees keeps the fingerprint it always had, so no signed agreement is asked to be signed again. Likewise both
+ * places and both delivery fees are in it only for a booking away from the host or with a fee.
  */
 export function detailsHash({ booking, drivers, host, vehicle }: Loaded, withHost = true): string {
   const material = {
@@ -122,6 +148,10 @@ export function detailsHash({ booking, drivers, host, vehicle }: Loaded, withHos
     period: [booking.starts_at, booking.ends_at],
     money: [booking.days, booking.daily_rate_sen, booking.rental_total_sen, booking.deposit_sen, ...(booking.deposit_online ? [booking.service_fee_sen, booking.total_sen] : [])],
     drivers: drivers.map((d) => [d.id, d.full_name, d.id_type, d.id_number, d.licence_number]),
+    // A booking at the host both ways (every booking made before places) keeps the fingerprint it always had.
+    ...(hasPlaces(booking)
+      ? { places: [booking.pickup_place, booking.pickup_address, booking.pickup_fee_sen, booking.return_place, booking.return_address, booking.return_fee_sen] }
+      : {}),
   };
   return createHash('sha256').update(JSON.stringify(material)).digest('hex');
 }
@@ -222,6 +252,7 @@ export async function ensureAgreementCurrent(bookingId: string, actor: SessionUs
     deposit: formatRM(booking.deposit_sen),
     drivers: drivers.map((d) => `${d.full_name} (${d.licence_number})`).join('; '),
     pickup_area: vehicle.area || settings.pickup_area,
+    ...agreementPlaceValues(booking, locale),
     cancellation_terms: localized(settings, 'cancellation_terms', locale) || '-',
   });
 

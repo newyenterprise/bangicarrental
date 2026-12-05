@@ -204,8 +204,22 @@ describe('starting a checkout', () => {
     });
   });
 
-  it('sends a KLIA pickup with its flight and the arrival time with its offset', async () => {
+  // The agreement in force names the places in both languages, so KLIA and an address may be offered.
+  const PLACES_READY = ['ms', 'en'].map((locale) => ({ locale, version: 4, status: 'published', body: '{{pickup_place}} {{return_place}} {{delivery_fees}}' }));
+
+  it('refuses a KLIA pickup while the agreement does not name the places, and starts nothing', async () => {
     const fake = fakeSupabase((call) => (call.op === 'rpc' && call.table === 'book_vehicle' ? { data: held } : {}));
+    state.client = fake.client;
+    const result = await startCheckout({}, checkoutForm({ pickup: 'klia_t1', flight: 'MH123', arrives: '2031-01-03T09:00' }));
+    expect(result).toMatchObject({ error: 'KLIA_UNAVAILABLE' });
+    expect(fake.calls.some((c) => c.table === 'book_vehicle')).toBe(false);
+    expect(state.stripeArgs).toBeNull();
+  });
+
+  it('sends a KLIA pickup with its flight and the arrival time with its offset', async () => {
+    const fake = fakeSupabase((call) =>
+      call.table === 'agreement_templates' ? { data: PLACES_READY } : call.op === 'rpc' && call.table === 'book_vehicle' ? { data: held } : {},
+    );
     state.client = fake.client;
     await expect(startCheckout({}, checkoutForm({ pickup: 'klia_t1', flight: 'MH123', arrives: '2031-01-03T09:00' }))).rejects.toThrow('REDIRECT');
     expect(fake.calls.find((c) => c.table === 'book_vehicle')?.payload).toMatchObject({
@@ -214,7 +228,9 @@ describe('starting a checkout', () => {
   });
 
   it('tells the renter the price changed, with the new total, and starts no payment', async () => {
-    const fake = fakeSupabase((call) => (call.op === 'rpc' && call.table === 'book_vehicle' ? { error: { message: 'PRICE_CHANGED' } } : {}));
+    const fake = fakeSupabase((call) =>
+      call.table === 'agreement_templates' ? { data: PLACES_READY } : call.op === 'rpc' && call.table === 'book_vehicle' ? { error: { message: 'PRICE_CHANGED' } } : {},
+    );
     state.client = fake.client;
     getQuote.mockResolvedValue({ ok: true, available: true, quote: { total_sen: 131450 } });
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { PDFDocument } from 'pdf-lib';
 import { bookingStatusKey, computeBookingState, driverDetailsComplete, missingDocuments, requestState, timeLeft } from '@/lib/booking-state';
-import { agreementIsCurrent, agreementMoneyValues, chooseTemplate, detailsHash, normalizeTemplateText, renderTemplate, type Loaded } from '@/lib/agreements';
+import { agreementIsCurrent, agreementMoneyValues, agreementPlaceValues, chooseTemplate, detailsHash, normalizeTemplateText, renderTemplate, type Loaded } from '@/lib/agreements';
 import { driverEditable, licenceCovers } from '@/lib/drivers';
 import { BOOKINGLESS_TEMPLATES, renderEmail, type EmailTemplate } from '@/lib/email/templates';
 import { daysUntil, remindablePapers, EXPIRY_REMINDER_DAYS } from '@/lib/host/expiry';
@@ -874,6 +874,50 @@ describe('agreement money', () => {
     expect(detailsHash(loaded(booking()))).toBe(base);
     expect(detailsHash(loaded(booking({ service_fee_sen: 3600 })))).not.toBe(base);
     expect(detailsHash(loaded(booking({ total_sen: 123600 })))).not.toBe(base);
+  });
+});
+
+describe('agreement places', () => {
+  const loaded = (b: Booking): Loaded => ({
+    booking: b,
+    drivers: [{ ...driver({ status: 'approved' }), booking_id: b.id, is_primary: true }] as unknown as Loaded['drivers'],
+    host: { legal_name: 'Bangi Enterprise', is_business: true },
+    model: {} as Loaded['model'],
+    vehicle: { id: 'v1', registration_no: 'ABC 1234' } as Loaded['vehicle'],
+  });
+  const klia = booking({ pickup_place: 'klia_t1', pickup_fee_sen: 6000, flight_number: 'MH123', flight_arrives_at: '2031-01-03T01:00:00Z' });
+  // The hash of a booking at the host both ways, taken from the code before places were in it.
+  const HASH_AT_HOST = 'e01c62e0649248e1d11fb7a8c70d1bc54cf72da6fbb09873a44ccc8571d91b93';
+
+  it('fills a KLIA pickup with the terminal and the delivery fees with their sum', () => {
+    const values = agreementPlaceValues(klia, 'en');
+    expect(values).toEqual({ pickup_place: 'KLIA Terminal 1', return_place: "Host's location", delivery_fees: 'RM60' });
+    expect(renderTemplate('Pickup: {{pickup_place}}. Return: {{return_place}}. Delivery: {{delivery_fees}}.', values)).toBe(
+      "Pickup: KLIA Terminal 1. Return: Host's location. Delivery: RM60.",
+    );
+  });
+
+  it('names the host in the agreement language, an address by its address, and no fee as RM0', () => {
+    expect(agreementPlaceValues(booking(), 'ms')).toEqual({ pickup_place: 'Lokasi tuan rumah', return_place: 'Lokasi tuan rumah', delivery_fees: 'RM0' });
+    const delivered = booking({ pickup_place: 'klia_t2', pickup_fee_sen: 6000, return_place: 'address', return_address: '1 Jalan Mawar, Bangi', return_place_id: 'p1', return_distance_m: 12300, return_fee_sen: 5650 });
+    expect(agreementPlaceValues(delivered, 'ms')).toEqual({ pickup_place: 'KLIA Terminal 2', return_place: '1 Jalan Mawar, Bangi', delivery_fees: 'RM116.50' });
+  });
+
+  it('keeps the hash of a booking at the host both ways, so no signed agreement is asked to be signed again', () => {
+    expect(detailsHash(loaded(booking()))).toBe(HASH_AT_HOST);
+  });
+
+  it('changes the hash when a place or a fee changes', () => {
+    const base = detailsHash(loaded(klia));
+    expect(base).not.toBe(HASH_AT_HOST);
+    expect(detailsHash(loaded({ ...klia }))).toBe(base);
+    expect(detailsHash(loaded({ ...klia, pickup_fee_sen: 7000 }))).not.toBe(base);
+    expect(detailsHash(loaded({ ...klia, return_fee_sen: 100 }))).not.toBe(base);
+    expect(detailsHash(loaded({ ...klia, pickup_place: 'klia_t2' }))).not.toBe(base);
+    expect(detailsHash(loaded({ ...klia, return_place: 'address', return_address: '1 Jalan Mawar' }))).not.toBe(base);
+    expect(detailsHash(loaded({ ...klia, return_place: 'address', return_address: '2 Jalan Mawar' }))).not.toBe(
+      detailsHash(loaded({ ...klia, return_place: 'address', return_address: '1 Jalan Mawar' })),
+    );
   });
 });
 

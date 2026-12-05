@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { hostChoices, hostFilterValue } from '@/lib/admin/host-filter';
 import { bookingConcerns } from '@/lib/host/concerns';
 import { DEFAULT_PRESETS } from '@/lib/cancellation-rules';
-import { communityLaunchItems, hostAgreementReady, itemsOpenAfterSave, splitLaunchItems, type CommunityLaunchInput, type LaunchItem } from '@/lib/launch';
+import { communityLaunchItems, hostAgreementReady, itemsOpenAfterSave, placesAgreementGaps, placesAgreementReady, splitLaunchItems, type CommunityLaunchInput, type LaunchItem } from '@/lib/launch';
 
 const open = { status: 'confirmed', rental_status: 'not_started', handover_refused_at: null } as const;
 const car = { listing_status: 'listed', road_tax_expiry: '2027-06-01', insurance_expiry: '2027-06-01' } as const;
@@ -153,6 +153,32 @@ describe('community launch items', () => {
       expect(hostAgreementReady([{ locale: 'ms', body: '{{ host_name }} {{ total_paid }}' }, { locale: 'en', body: '{{host_name}} {{total_paid}}' }])).toBe(true);
       // Two templates that each have one placeholder are not one template that has both.
       expect(hostAgreementReady([{ locale: 'ms', body }, { locale: 'en', body: '{{host_name}}' }, { locale: 'en', body: '{{total_paid}}' }])).toBe(false);
+    });
+  });
+
+  describe('the places agreement', () => {
+    const full = '{{pickup_place}} {{return_place}} {{delivery_fees}}';
+    const t = (locale: string, version: number, body: string, status = 'published') => ({ locale, version, body, status });
+
+    it('is ready when the newest published template in each language names both places and the delivery fees', () => {
+      expect(placesAgreementReady([t('ms', 4, full), t('en', 4, '{{ pickup_place }} {{return_place}} {{ delivery_fees }}')])).toBe(true);
+      expect(placesAgreementGaps([t('ms', 4, full), t('en', 4, full)])).toEqual([]);
+    });
+
+    it('is not ready when the English template lacks {{delivery_fees}}, and says so', () => {
+      const templates = [t('ms', 4, full), t('en', 4, '{{pickup_place}} {{return_place}}')];
+      expect(placesAgreementReady(templates)).toBe(false);
+      expect(placesAgreementGaps(templates)).toEqual([{ locale: 'en', missing: ['delivery_fees'] }]);
+    });
+
+    it('is not ready when a language has nothing published, and drafts and older versions do not count', () => {
+      expect(placesAgreementReady([t('ms', 4, full)])).toBe(false);
+      expect(placesAgreementGaps([t('ms', 4, full)])).toEqual([{ locale: 'en', missing: ['pickup_place', 'return_place', 'delivery_fees'] }]);
+      expect(placesAgreementReady([t('ms', 4, full), t('en', 5, full, 'draft'), t('en', 4, 'old')])).toBe(false);
+      // The newest published one decides, not an older one that happens to have the placeholders.
+      expect(placesAgreementReady([t('ms', 4, full), t('en', 3, full), t('en', 4, '{{pickup_place}}')])).toBe(false);
+      expect(placesAgreementReady([t('ms', 4, full), t('en', 3, '{{pickup_place}}'), t('en', 4, full)])).toBe(true);
+      expect(placesAgreementReady([])).toBe(false);
     });
   });
 

@@ -10,8 +10,10 @@ import { defaultPeriod, getPublicCar, readPeriod } from '@/lib/catalogue';
 import { fmt } from '@/lib/i18n/config';
 import { getI18n } from '@/lib/i18n/server';
 import { formatRM } from '@/lib/money';
+import { mapsMode } from '@/lib/maps';
 import { getLaunchStatus, getSettings } from '@/lib/settings';
 import { createServiceClient } from '@/lib/supabase/server';
+import { placesAllowed } from '@/lib/trip';
 import { effectiveOptions } from '@/lib/trip-rules';
 
 // Read once per request: the metadata and the page both need the car.
@@ -54,10 +56,13 @@ export default async function CarPage({ params, searchParams }: PageProps<'/cars
     presets && isPresetName(preset?.cancellation_preset) ? describePolicy(policyFor(preset.cancellation_preset, presets), locale) : [];
   const transmission = car.transmission === 'manual' ? d.common.manual : d.common.automatic;
   // The places the car offers besides the host's own, at what a quote would charge: the lower of the car's value and the cap.
+  // Shown only while the agreement names the places (as the booking page offers them), and delivery only while Google
+  // Maps is set up to find the renter's address.
   const options = effectiveOptions(car, settings);
+  const allowed = options.kliaEnabled || options.deliveryEnabled ? await placesAllowed() : false;
   const places = [
-    options.kliaEnabled ? fmt(d.cars.placeKlia, { amount: formatRM(options.kliaFeeSen) }) : '',
-    options.deliveryEnabled
+    options.kliaEnabled && allowed ? fmt(d.cars.placeKlia, { amount: formatRM(options.kliaFeeSen) }) : '',
+    options.deliveryEnabled && allowed && mapsMode() !== 'off'
       ? fmt(d.cars.placeDelivery, { base: formatRM(options.baseFeeSen), perKm: formatRM(options.perKmSen), km: options.maxKm })
       : '',
   ].filter(Boolean);

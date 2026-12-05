@@ -160,6 +160,8 @@ describe('sending a request', () => {
 
   it('tells the renter the price changed, with the new total, and sends nothing to the host', async () => {
     const fake = withClient((call) => {
+      // The agreement in force names the places in both languages, so KLIA may be offered.
+      if (call.table === 'agreement_templates') return { data: ['ms', 'en'].map((locale) => ({ locale, version: 4, status: 'published', body: '{{pickup_place}} {{return_place}} {{delivery_fees}}' })) };
       if (call.op === 'rpc' && call.table === 'book_vehicle') return { error: { message: 'PRICE_CHANGED' } };
       if (call.op === 'rpc' && call.table === 'quote_trip') return { data: { total_sen: 131450 } };
       if (call.op === 'rpc' && call.table === 'vehicle_is_available') return { data: true };

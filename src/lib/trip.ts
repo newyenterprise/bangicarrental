@@ -130,9 +130,9 @@ export async function resolveTrip(input: TripInput, car: CarHome): Promise<{ tri
 
 /** Whether KLIA and address delivery may be offered now (see placesAgreementReady). Unreadable templates offer neither. */
 export async function placesAllowed(): Promise<boolean> {
-  const { data, error } = await createServiceClient().from('agreement_templates').select('locale, body, status').eq('status', 'published');
+  const { data, error } = await createServiceClient().from('agreement_templates').select('locale, version, body, status').eq('status', 'published');
   if (error) return false;
-  return placesAgreementReady((data ?? []) as { locale: string; body: string; status: string }[]);
+  return placesAgreementReady((data ?? []) as { locale: string; version: number; body: string; status: string }[]);
 }
 
 /** A car's home location, read with the service client. Only the server sees it. */
