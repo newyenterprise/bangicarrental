@@ -4,6 +4,7 @@ import { AdminForm } from '@/components/admin/AdminForm';
 import { Disclosure, Empty, PageTitle, Row, Section, StatusTag } from '@/components/admin/ui';
 import { HandoverPanel } from '@/components/HandoverPanel';
 import { RequestPanel } from '@/components/RequestPanel';
+import { TripPlaces } from '@/components/TripPlaces';
 import { actorEmails, loadBooking } from '@/lib/admin/data';
 import type { FormState, Msg } from '@/lib/admin/form';
 import {
@@ -372,11 +373,24 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
         )}
       </Section>
 
+      {/* The admin always sees the renter's address. */}
+      <Section id="places" title={L('Tempat ambil dan pulang', 'Pickup and return places')}>
+        <TripPlaces trip={booking} L={L} locale={locale} />
+      </Section>
+
       <Section id="payment" title={L('Bayaran', 'Payment')}>
         <dl>
           <Row label={L('Sewa', 'Rental')}>{formatRM(booking.rental_total_sen)}</Row>
           {booking.service_fee_sen > 0 && (
             <Row label={`${L('Caj perkhidmatan', 'Service fee')} (${booking.service_fee_pct}%)`}>{formatRM(booking.service_fee_sen)}</Row>
+          )}
+          {(booking.pickup_fee_sen ?? 0) + (booking.return_fee_sen ?? 0) > 0 && (
+            <Row label={L('Penghantaran dan pengambilan', 'Delivery and collection')}>
+              {formatRM((booking.pickup_fee_sen ?? 0) + (booking.return_fee_sen ?? 0))}
+              <span className="block text-sm text-muted">
+                {L('Ambil', 'Pickup')} {formatRM(booking.pickup_fee_sen ?? 0)} · {L('Pulang', 'Return')} {formatRM(booking.return_fee_sen ?? 0)}
+              </span>
+            </Row>
           )}
           {booking.deposit_online && booking.deposit_sen > 0 && (
             <Row label={L('Deposit boleh dipulangkan', 'Refundable deposit')}>{formatRM(booking.deposit_sen)}</Row>

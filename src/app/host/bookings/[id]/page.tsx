@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { HandoverPanel } from '@/components/HandoverPanel';
 import { RequestPanel } from '@/components/RequestPanel';
+import { TripPlaces } from '@/components/TripPlaces';
 import { AdminForm } from '@/components/admin/AdminForm';
 import { Row, Section, StatusTag } from '@/components/admin/ui';
 import { BOOKING_STATUS, PAYMENT_STATUS, RENTAL_STATUS } from '@/lib/admin/labels';
@@ -137,6 +138,10 @@ export default async function HostBookingPage({ params, searchParams }: PageProp
           </Row>
           <Row label={L('Deposit keselamatan', 'Security deposit')}>{formatRM(booking.deposit_sen)}</Row>
         </dl>
+      </Section>
+
+      <Section id="places" title={L('Tempat ambil dan pulang', 'Pickup and return places')}>
+        <TripPlaces trip={booking} L={L} locale={locale} />
       </Section>
 
       <Section id="renter" title={L('Penyewa', 'Renter')}>

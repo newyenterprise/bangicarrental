@@ -8,6 +8,7 @@ import { listHostBookings, listHostVehicles } from '@/lib/host/data';
 import { getCarModels } from '@/lib/host/listings';
 import { getLocale, pick } from '@/lib/i18n/server';
 import { formatDateTime } from '@/lib/time';
+import type { PlaceKind } from '@/lib/trip-rules';
 import type { HostBooking } from '@/lib/types';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -41,6 +42,14 @@ export default async function HostBookingsPage() {
     return L(`Jawab dalam ${left.hours} jam ${left.minutes} minit`, `Answer within ${left.hours} h ${left.minutes} min`);
   };
 
+  // A short marker for a leg away from the host's location: which terminal, or the renter's address.
+  const short = (place: PlaceKind) => (place === 'klia_t1' ? 'KLIA T1' : place === 'klia_t2' ? 'KLIA T2' : L('Alamat', 'Address'));
+  const placeMarkers = (b: HostBooking) =>
+    [
+      b.pickup_place && b.pickup_place !== 'host' ? `${L('Ambil', 'Pickup')}: ${short(b.pickup_place)}` : '',
+      b.return_place && b.return_place !== 'host' ? `${L('Pulang', 'Return')}: ${short(b.return_place)}` : '',
+    ].filter(Boolean);
+
   const row = (b: HostBooking) => (
     <Link key={b.id} href={`/host/bookings/${b.id}`} className="flex min-h-14 flex-wrap items-center justify-between gap-2 border-b border-line-soft py-3 last:border-b-0 hover:bg-mist/50" data-testid="host-booking">
       <span>
@@ -52,6 +61,9 @@ export default async function HostBookingsPage() {
         {waiting.includes(b) && <span className="tag tag-warn" data-testid="host-request-time-left">{answerWithin(b)}</span>}
         {b.ready_for_pickup && b.rental_status === 'not_started' && <span className="tag tag-live">{L('Sedia untuk diambil', 'Ready for pickup')}</span>}
         {b.handover_refused_at && <span className="tag tag-danger">{L('Tidak diserahkan', 'Not handed over')}</span>}
+        {placeMarkers(b).map((marker) => (
+          <span key={marker} className="tag" data-testid="host-booking-place">{marker}</span>
+        ))}
       </span>
     </Link>
   );

@@ -4,6 +4,7 @@ import { ms } from '../i18n/ms';
 import { en } from '../i18n/en';
 import { formatRM } from '../money';
 import { formatDate, formatDateTime, klDayStart } from '../time';
+import { placeLabel, type PlaceKind } from '../trip-rules';
 import type { Booking, Settings } from '../types';
 
 export type EmailTemplate =
@@ -50,7 +51,8 @@ export type EmailTemplate =
   | 'request_declined'
   | 'request_lapsed'
   | 'host_request_lapsed'
-  | 'host_date_change_requested';
+  | 'host_date_change_requested'
+  | 'host_flight_changed';
 
 /**
  * Emails that are not about one booking: about a driver on the renter's account, about a host
@@ -86,6 +88,7 @@ export const HOST_BOOKING_TEMPLATES: ReadonlySet<EmailTemplate> = new Set([
   'host_request_received',
   'host_request_lapsed',
   'host_date_change_requested',
+  'host_flight_changed',
 ]);
 
 type Context = {
@@ -145,17 +148,58 @@ function layout(company: string, blocks: Block[], footer: string): { html: strin
   };
 }
 
+/** Both directions' delivery fees, in sen: nothing on a booking made before places existed. */
+const deliverySen = (booking: Booking) => (booking.pickup_fee_sen ?? 0) + (booking.return_fee_sen ?? 0);
+
 /**
- * The lines of what was paid: the rental, the service fee and the deposit when each applies, then the total.
- * A booking made before fees has neither, so it shows its rental and total only.
+ * The lines of what was paid: the rental, the service fee, the delivery fees and the deposit when each applies, then
+ * the total. A booking made before fees has none of them, so it shows its rental and total only.
  */
-function priceRows(booking: Booking, [rental, serviceFee, deposit, total]: [string, string, string, string]): [string, string][] {
+function priceRows(booking: Booking, [rental, serviceFee, deposit, total, delivery]: [string, string, string, string, string]): [string, string][] {
   const rows: [string, string][] = [[rental, formatRM(booking.rental_total_sen)]];
   if (booking.service_fee_sen > 0) rows.push([serviceFee, formatRM(booking.service_fee_sen)]);
+  if (deliverySen(booking) > 0) rows.push([delivery, formatRM(deliverySen(booking))]);
   if (booking.deposit_online && booking.deposit_sen > 0) rows.push([deposit, formatRM(booking.deposit_sen)]);
   rows.push([total, formatRM(booking.total_sen)]);
   return rows;
 }
+
+type PlaceWords = { pickupPlace: string; returnPlace: string; arrivingFlight: string; departingFlight: string; renterAddressAway: string; host?: string };
+
+const isKlia = (place: PlaceKind) => place === 'klia_t1' || place === 'klia_t2';
+
+/**
+ * Where the car is handed over each way, and the flights of a KLIA leg. A booking made before places existed reads
+ * as the host's location both ways. The renter's address is written only when withAddress is set (an email to the
+ * renter, or to the host of a confirmed booking); otherwise an address leg is named by its kind and road distance.
+ */
+function placeRows(booking: Booking, w: PlaceWords, locale: Locale, withAddress: boolean): [string, string][] {
+  const leg = (place: PlaceKind, address: string | null, distanceM: number | null) => {
+    if (place === 'host' && w.host) return w.host;
+    if (place !== 'address') return placeLabel({ place }, locale);
+    if (withAddress && address) return address;
+    return fmt(w.renterAddressAway, { km: typeof distanceM === 'number' ? Math.ceil(distanceM / 1000) : '-' });
+  };
+  const pickup = booking.pickup_place ?? 'host';
+  const back = booking.return_place ?? 'host';
+  const rows: [string, string][] = [[w.pickupPlace, leg(pickup, booking.pickup_address, booking.pickup_distance_m)]];
+  if (isKlia(pickup) && booking.flight_number) {
+    rows.push([w.arrivingFlight, booking.flight_arrives_at ? `${booking.flight_number} · ${formatDateTime(booking.flight_arrives_at, locale)}` : booking.flight_number]);
+  }
+  rows.push([w.returnPlace, leg(back, booking.return_address, booking.return_distance_m)]);
+  if (isKlia(back) && booking.return_flight_number) rows.push([w.departingFlight, booking.return_flight_number]);
+  return rows;
+}
+
+/** The operator's words for the places, bilingual in one message. */
+const ADMIN_PLACE_WORDS: PlaceWords = {
+  pickupPlace: 'Tempat ambil / Pickup place',
+  returnPlace: 'Tempat pulang / Return place',
+  arrivingFlight: 'Penerbangan tiba / Arriving flight',
+  departingFlight: 'Penerbangan berlepas / Departing flight',
+  renterAddressAway: 'Alamat penyewa / Renter’s address, {km} km',
+  host: "Lokasi tuan rumah / Host's location",
+};
 
 /** The settlement steps of a cancellation, as the admin's alert names them. */
 const SETTLEMENT_STEP: Record<string, string> = {
@@ -196,6 +240,9 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
   const access: Block = { p: e.accessNote };
   const str = (key: string) => (typeof data[key] === 'string' ? (data[key] as string) : '');
   const done = (subject: string, blocks: Block[]) => ({ subject, ...layout(company, blocks, footer) });
+  // The renter's own emails, and the host's once the booking is paid, name the address; a request names its kind and distance.
+  const places = (withAddress: boolean): Block => ({ rows: placeRows(booking, e, locale, withAddress) });
+  const priceLabels = (total: string): [string, string, string, string, string] => [e.priceRental, fmt(e.priceServiceFee, { pct: booking.service_fee_pct }), e.priceDeposit, total, e.priceDelivery];
   // The host's own car: its type and registration number.
   const hostCar = ctx.registrationNo ? `${modelName} · ${ctx.registrationNo}` : modelName;
   const hostSummary: Block = {
@@ -214,7 +261,8 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
         greeting,
         { p: fmt(e.paymentConfirmedBody, { amount: formatRM(booking.total_sen) }) },
         summary,
-        { rows: priceRows(booking, [e.priceRental, fmt(e.priceServiceFee, { pct: booking.service_fee_pct }), e.priceDeposit, e.priceTotal]) },
+        places(true),
+        { rows: priceRows(booking, priceLabels(e.priceTotal)) },
         { p: fmt(e.paymentConfirmedNext, { deadline: formatDateTime(deadline, locale) }) },
       ];
       if (booking.deposit_sen > 0) {
@@ -263,8 +311,19 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
         { button: [e.agreementCta, `${bookingUrl}/agreement`] },
         access,
       ]);
-    case 'ready_for_pickup':
-      return done(fmt(e.readySubject, { reference }), [greeting, { p: e.readyBody }, summary, { button: [e.openDashboard, bookingUrl] }, access]);
+    // A KLIA pickup says where to meet at the terminal, in the renter's language (the other one when it is empty).
+    case 'ready_for_pickup': {
+      const blocks: Block[] = [greeting, { p: e.readyBody }, summary, places(true)];
+      const pickup = booking.pickup_place ?? 'host';
+      if (isKlia(pickup)) {
+        const terminal = pickup === 'klia_t1' ? 'klia_t1' : 'klia_t2';
+        const other = locale === 'ms' ? 'en' : 'ms';
+        const meeting = (settings[`${terminal}_instructions_${locale}`] || settings[`${terminal}_instructions_${other}`] || '').trim();
+        if (meeting) blocks.push({ p: fmt(e.kliaMeeting, { terminal: placeLabel({ place: pickup }, locale) }) }, { quote: meeting });
+      }
+      blocks.push({ button: [e.openDashboard, bookingUrl] }, access);
+      return done(fmt(e.readySubject, { reference }), blocks);
+    }
     case 'request_outcome': {
       const approved = str('status') === 'approved';
       const body = !approved ? e.requestDeclined : str('kind') === 'cancellation' ? e.requestApprovedCancellation : e.requestApprovedDateChange;
@@ -347,7 +406,17 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
       return done(`Tempahan baharu dibayar / New paid booking · ${reference}`, [
         { p: `${booking.customer_name} telah membayar ${formatRM(booking.total_sen)}. / ${booking.customer_name} paid ${formatRM(booking.total_sen)}.` },
         summary,
-        { rows: priceRows(booking, ['Sewa / Rental', `Caj perkhidmatan / Service fee (${booking.service_fee_pct}%)`, 'Deposit / Deposit', 'Jumlah dibayar / Total paid']) },
+        // The operator's alert names an address leg by its distance: the address itself is on the booking page.
+        { rows: placeRows(booking, ADMIN_PLACE_WORDS, 'en', false) },
+        {
+          rows: priceRows(booking, [
+            'Sewa / Rental',
+            `Caj perkhidmatan / Service fee (${booking.service_fee_pct}%)`,
+            'Deposit / Deposit',
+            'Jumlah dibayar / Total paid',
+            'Penghantaran dan pengambilan / Delivery and collection',
+          ]),
+        },
         { button: ['Buka tempahan / Open booking', adminUrl] },
       ]);
     case 'admin_documents_review':
@@ -426,7 +495,7 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
       ]);
     // To the host of the car: no renter details, those are shown in the host's own booking page.
     case 'host_booking_paid':
-      return done(fmt(e.hostBookingPaidSubject, { reference }), [{ p: e.hostBookingPaidBody }, hostSummary, { button: [e.hostBookingPaidCta, hostUrl] }]);
+      return done(fmt(e.hostBookingPaidSubject, { reference }), [{ p: e.hostBookingPaidBody }, hostSummary, places(true), { button: [e.hostBookingPaidCta, hostUrl] }]);
     // Request-first. The host is told when to answer by, and nothing about the renter: the host's booking page shows
     // their name, and their phone once the booking is confirmed. The renter is told the time to pay by, and nothing
     // about the host: the pickup details come once the booking is confirmed and ready, as for any booking.
@@ -434,6 +503,8 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
       return done(fmt(e.hostRequestReceivedSubject, { reference }), [
         { p: fmt(e.hostRequestReceivedBody, { time: booking.host_respond_by ? formatDateTime(booking.host_respond_by, locale) : '-' }) },
         hostSummary,
+        // Not confirmed yet: the place kind and the distance, never the renter's address.
+        places(false),
         { rows: [[e.hostRequestEarning, formatRM(booking.host_earnings_sen)]] },
         { button: [e.hostRequestCta, hostUrl] },
       ]);
@@ -442,7 +513,7 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
         greeting,
         { p: fmt(e.requestAcceptedBody, { amount: formatRM(booking.total_sen), time: booking.pay_by ? formatDateTime(booking.pay_by, locale) : '-' }) },
         summary,
-        { rows: priceRows(booking, [e.priceRental, fmt(e.priceServiceFee, { pct: booking.service_fee_pct }), e.priceDeposit, e.priceToPay]) },
+        { rows: priceRows(booking, priceLabels(e.priceToPay)) },
         { button: [e.requestPayCta, bookingUrl] },
         access,
       ]);
@@ -458,6 +529,20 @@ export function renderEmail(template: EmailTemplate, ctx: Context): RenderedEmai
         { rows: [[e.reference, reference], [e.vehicle, hostCar], [e.hostDateChangeCurrent, period(str('old_starts_at'), str('old_ends_at'))], [e.hostDateChangeRequested, period(str('new_starts_at'), str('new_ends_at'))]] },
         { button: [e.hostDateChangeCta, hostUrl] },
       ]);
+    }
+    // The renter corrected the flight of a KLIA pickup: the new flight and landing time, as the renter sent them.
+    case 'host_flight_changed': {
+      const lands = str('flight_arrives_at');
+      const rows: [string, string][] = [
+        [e.reference, reference],
+        [e.vehicle, hostCar],
+        [e.pickup, formatDateTime(booking.starts_at, locale)],
+        [e.pickupPlace, placeLabel({ place: booking.pickup_place ?? 'host' }, locale)],
+        [e.arrivingFlight, str('flight_number') || '-'],
+        [e.flightLandsAt, lands ? formatDateTime(lands, locale) : '-'],
+      ];
+      if (str('return_flight_number')) rows.push([e.departingFlight, str('return_flight_number')]);
+      return done(fmt(e.hostFlightChangedSubject, { reference }), [{ p: e.hostFlightChangedBody }, { rows }, { button: [e.hostBookingPaidCta, hostUrl] }]);
     }
     case 'host_request_lapsed':
       return done(fmt(e.hostRequestLapsedSubject, { reference }), [

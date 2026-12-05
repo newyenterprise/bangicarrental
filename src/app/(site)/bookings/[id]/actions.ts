@@ -11,6 +11,7 @@ import { getSessionUser } from '@/lib/auth';
 import { MAX_BOOKING_DRIVERS } from '@/lib/drivers';
 import type { PaymentProvider } from '@/lib/env';
 import { enqueueEmail } from '@/lib/email/outbox';
+import { updateFlight, type FlightResult } from '@/lib/flights';
 import { parseMethod } from '@/lib/payment-methods';
 import { UUID, getOwnedBooking } from '@/lib/renter/data';
 import { PayRefused, payForAcceptedRequest } from '@/lib/requests';
@@ -199,4 +200,37 @@ export async function payRequestAction(_prev: PayState, form: FormData): Promise
     return { error: 'PAYMENT_UNAVAILABLE' };
   }
   redirect(url);
+}
+
+/** The flight form's answer: saved, or the reason it was refused (a key in d.places). */
+export type FlightState = {
+  ok?: boolean;
+  error?: Exclude<FlightResult, 'updated'> | 'generic';
+  values?: { flightNumber: string; flightArrivesAt: string; returnFlightNumber: string };
+};
+
+/**
+ * The renter corrects the flight of a KLIA pickup (updateFlight checks whose booking it is, that it is still open
+ * and more than 2 hours from pickup, and the flight itself). The landing time is a datetime-local value in Kuala
+ * Lumpur time.
+ */
+export async function changeFlightAction(_prev: FlightState, form: FormData): Promise<FlightState> {
+  const values = {
+    flightNumber: String(form.get('flight_number') ?? '').slice(0, 20),
+    flightArrivesAt: String(form.get('flight_arrives_at') ?? '').slice(0, 20),
+    returnFlightNumber: String(form.get('return_flight_number') ?? '').slice(0, 20),
+  };
+  const user = await getSessionUser();
+  if (!user) return { error: 'not_allowed', values };
+  const bookingId = String(form.get('booking_id') ?? '');
+  if (!UUID.test(bookingId)) return { error: 'not_allowed', values };
+  let result: FlightResult;
+  try {
+    result = await updateFlight(bookingId, user, values);
+  } catch {
+    return { error: 'generic', values };
+  }
+  if (result !== 'updated') return { error: result, values };
+  revalidatePath(`/bookings/${bookingId}`);
+  return { ok: true };
 }

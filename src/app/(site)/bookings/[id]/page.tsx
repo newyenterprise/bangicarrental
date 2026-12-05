@@ -12,6 +12,7 @@ import { cancelAllowedFrom, deadlineAppliesToRenter, renterTurnSince, verificati
 import { lastMoveOf } from '@/lib/deadlines';
 import { depositLeft } from '@/lib/deposit';
 import { MAX_BOOKING_DRIVERS, listAccountDrivers, listBookingDrivers } from '@/lib/drivers';
+import { flightChangeOpen } from '@/lib/flights';
 import { fmt } from '@/lib/i18n/config';
 import { getI18n } from '@/lib/i18n/server';
 import type { Dict } from '@/lib/i18n/ms';
@@ -23,11 +24,13 @@ import { UUID } from '@/lib/renter/data';
 import { getLaunchStatus, getSettings, localized } from '@/lib/settings';
 import { createServiceClient, createUserClient } from '@/lib/supabase/server';
 import { formatDate, formatDateTime, toKlLocal } from '@/lib/time';
+import { placeLabel, type PlaceKind } from '@/lib/trip-rules';
 import type { Agreement, Booking, BookingRequest, DepositTransaction, DocumentRow, Payment, Refund } from '@/lib/types';
 import { createDriver } from '@/app/(site)/account/drivers/actions';
 import { CancelBooking } from './CancelBooking';
 import { PayRequest } from './PayRequest';
 import { DriverPicker } from './DriverPicker';
+import { FlightForm } from './FlightForm';
 import { RequestForms } from './RequestForms';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -162,6 +165,21 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
   ].filter((group) => group.photos.length > 0);
   const hours = localized(settings, 'operating_hours', locale);
 
+  // Where the car is handed over each way. A booking made before places existed is at the host both ways, free.
+  const pickupPlace: PlaceKind = booking.pickup_place ?? 'host';
+  const returnPlace: PlaceKind = booking.return_place ?? 'host';
+  const isKlia = (place: PlaceKind): place is 'klia_t1' | 'klia_t2' => place === 'klia_t1' || place === 'klia_t2';
+  const placeText = (place: PlaceKind, own: string | null) => (place === 'address' ? (own ?? '') : placeLabel({ place }, locale));
+  const deliverySen = (booking.pickup_fee_sen ?? 0) + (booking.return_fee_sen ?? 0);
+  const flightEditable = flightChangeOpen(booking);
+  // The meeting point of each KLIA terminal chosen, once each, in the renter's language (the other one when empty).
+  const kliaMeetings = [...new Set([pickupPlace, returnPlace].filter(isKlia))].map((terminal) => ({
+    terminal,
+    text: (settings[`${terminal}_instructions_${locale}`] || settings[`${terminal}_instructions_${locale === 'ms' ? 'en' : 'ms'}`] || '').trim(),
+  }));
+  // The host's own address matters only for a leg at the host.
+  const atHostAddress = pickupPlace === 'host' || returnPlace === 'host' ? address : '';
+
   const toneClass = { action: 'bg-sage', wait: 'bg-mist', done: 'bg-live', alert: 'bg-warn-soft' }[copy.tone];
   const steps: [string, 'done' | 'todo' | 'waiting'][] = [
     [d.bookings.stepPayment, paid ? 'done' : 'todo'],
@@ -274,6 +292,45 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
           </dl>
         </section>
 
+        <section id="places" className="card scroll-mt-4" aria-labelledby="places-title" data-testid="booking-places">
+          <h2 id="places-title" className="text-lg font-bold">{d.places.title}</h2>
+          <dl className="mt-1">
+            <div className="row-line last:border-b-0">
+              <dt>{d.places.pickupPlace}</dt>
+              <dd className="text-right" data-testid="pickup-place">{placeText(pickupPlace, booking.pickup_address)}</dd>
+            </div>
+            {isKlia(pickupPlace) && booking.flight_number && (
+              <div className="row-line last:border-b-0">
+                <dt>{d.places.arrivingFlight}</dt>
+                <dd className="text-right" data-testid="arriving-flight">
+                  {booking.flight_number}
+                  {booking.flight_arrives_at && <span className="block text-sm text-muted">{formatDateTime(booking.flight_arrives_at, locale)}</span>}
+                </dd>
+              </div>
+            )}
+            <div className="row-line last:border-b-0">
+              <dt>{d.places.returnPlace}</dt>
+              <dd className="text-right" data-testid="return-place">{placeText(returnPlace, booking.return_address)}</dd>
+            </div>
+            {isKlia(returnPlace) && booking.return_flight_number && (
+              <div className="row-line last:border-b-0">
+                <dt>{d.places.departingFlight}</dt>
+                <dd className="text-right">{booking.return_flight_number}</dd>
+              </div>
+            )}
+          </dl>
+          {flightEditable && (
+            <FlightForm
+              bookingId={id}
+              flightNumber={booking.flight_number ?? ''}
+              arrivesAt={booking.flight_arrives_at ? toKlLocal(booking.flight_arrives_at) : ''}
+              returnFlightNumber={booking.return_flight_number ?? ''}
+              kliaReturn={isKlia(returnPlace)}
+              max={toKlLocal(booking.starts_at)}
+            />
+          )}
+        </section>
+
         <section className="card" aria-labelledby="charges-title">
           <h2 id="charges-title" className="text-lg font-bold">{d.bookings.charges}</h2>
           <dl className="mt-1">
@@ -295,6 +352,17 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
               <div className="row-line last:border-b-0">
                 <dt>{fmt(d.bookings.serviceFee, { pct: booking.service_fee_pct })}</dt>
                 <dd data-testid="service-fee-amount">{formatRM(booking.service_fee_sen)}</dd>
+              </div>
+            )}
+            {deliverySen > 0 && (
+              <div className="row-line last:border-b-0">
+                <dt>
+                  {d.places.delivery}
+                  <span className="block text-sm text-muted">
+                    {fmt(d.places.deliveryEach, { pickup: formatRM(booking.pickup_fee_sen ?? 0), return: formatRM(booking.return_fee_sen ?? 0) })}
+                  </span>
+                </dt>
+                <dd data-testid="delivery-amount">{formatRM(deliverySen)}</dd>
               </div>
             )}
             <div className="row-line last:border-b-0">
@@ -427,12 +495,25 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
               <dl className="mt-1">
                 <div className="row-line"><dt>{d.book.pickupAt}</dt><dd>{formatDateTime(booking.starts_at, locale)}</dd></div>
                 {registration && <div className="row-line"><dt>{d.bookings.registration}</dt><dd>{registration}</dd></div>}
-                {address && <div className="row-line"><dt>{d.bookings.pickupAddress}</dt><dd className="whitespace-pre-line" data-testid="pickup-address">{address}</dd></div>}
+                {atHostAddress && (
+                  <div className="row-line">
+                    <dt>{pickupPlace === 'host' ? d.bookings.pickupAddress : d.places.returnAddress}</dt>
+                    <dd className="whitespace-pre-line" data-testid="pickup-address">{atHostAddress}</dd>
+                  </div>
+                )}
                 {booking.deposit_sen > 0 && booking.deposit_status === 'due' && (
                   <div className="row-line"><dt>{d.bookings.deposit}<span className="block text-sm text-muted">{d.bookings.depositDue}</span></dt><dd>{formatRM(booking.deposit_sen)}</dd></div>
                 )}
               </dl>
-              <p className="mt-3 leading-relaxed whitespace-pre-line">{instructions || d.bookings.pickupNone}</p>
+              {/* The host's own instructions are for a pickup at the host; a KLIA terminal has its meeting point. */}
+              {pickupPlace === 'host' && <p className="mt-3 leading-relaxed whitespace-pre-line">{instructions || d.bookings.pickupNone}</p>}
+              {pickupPlace === 'address' && <p className="mt-3 leading-relaxed">{d.places.addressNote}</p>}
+              {kliaMeetings.map((m) => (
+                <div key={m.terminal} className="mt-3" data-testid={`klia-meeting-${m.terminal}`}>
+                  <h3 className="font-bold">{fmt(d.places.kliaMeeting, { terminal: placeLabel({ place: m.terminal }, locale) })}</h3>
+                  <p className="mt-1 leading-relaxed whitespace-pre-line">{m.text || d.bookings.pickupNone}</p>
+                </div>
+              ))}
             </>
           ) : (
             <>
