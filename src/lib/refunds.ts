@@ -16,9 +16,10 @@ export const isRefundPurpose = (value: unknown): value is RefundPurpose => REFUN
  * What can still be refunded of each part of a booking's payment, as request_booking_refund caps it:
  * refunds that have not failed count against their own part, and the deposit is also reduced by its
  * deductions and by any deposit returned by hand (a 'returned' row not made by a refund). A deposit taken at pickup (deposit_online false) cannot be refunded here.
+ * The delivery fees are refunded as part of the rental: its cap is the rental and both fees.
  */
 export function refundable(
-  booking: Pick<Booking, 'rental_total_sen' | 'service_fee_sen' | 'deposit_sen' | 'deposit_online'>,
+  booking: Pick<Booking, 'rental_total_sen' | 'pickup_fee_sen' | 'return_fee_sen' | 'service_fee_sen' | 'deposit_sen' | 'deposit_online'>,
   refunds: Pick<Refund, 'purpose' | 'amount_sen' | 'status'>[],
   deposits: Pick<DepositTransaction, 'kind' | 'amount_sen' | 'idempotency_key'>[],
 ): { rental: number; serviceFee: number; deposit: number } {
@@ -29,11 +30,15 @@ export function refundable(
     .filter((d) => d.kind === 'deduction' || (d.kind === 'returned' && !d.idempotency_key?.startsWith('deposit-refund:')))
     .reduce((sum, d) => sum + d.amount_sen, 0);
   return {
-    rental: Math.max(0, booking.rental_total_sen - committed('rental')),
+    rental: Math.max(0, rentalCap(booking) - committed('rental')),
     serviceFee: Math.max(0, booking.service_fee_sen - committed('service_fee')),
     deposit: booking.deposit_online ? Math.max(0, booking.deposit_sen - usedOtherwise - committed('deposit')) : 0,
   };
 }
+
+/** What the rental refund purpose covers: the rental and both delivery fees, which go back with it. */
+export const rentalCap = (booking: Pick<Booking, 'rental_total_sen' | 'pickup_fee_sen' | 'return_fee_sen'>): number =>
+  booking.rental_total_sen + booking.pickup_fee_sen + booking.return_fee_sen;
 
 /** A refund the admin withdrew before paying it (cancel_manual_refund): kept, marked failed as 'cancelled: <reason>'. */
 export function isCancelledRefund(refund: Pick<Refund, 'status' | 'failure_reason'>): boolean {

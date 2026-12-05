@@ -27,6 +27,8 @@ type Row = {
   starts_at: string;
   rental_total_sen: number;
   service_fee_sen: number;
+  pickup_fee_sen: number;
+  return_fee_sen: number;
   deposit_sen: number;
   deposit_online: boolean;
   deposit_status: string;
@@ -104,6 +106,8 @@ beforeEach(() => {
     starts_at: hoursFromNow(10),
     rental_total_sen: 24000,
     service_fee_sen: 1200,
+    pickup_fee_sen: 0,
+    return_fee_sen: 0,
     deposit_sen: 20000,
     deposit_online: true,
     deposit_status: 'collected',
@@ -146,7 +150,7 @@ describe('cancelBooking', () => {
     expect(result).toEqual({
       ok: true,
       outcome: {
-        by: 'renter', refundPct: 50, rentalRefundSen: 12000, serviceFeeRefundSen: 0, depositRefundSen: 20000,
+        by: 'renter', refundPct: 50, rentalRefundSen: 12000, serviceFeeRefundSen: 0, depositRefundSen: 20000, deliveryRefundSen: 0,
         keptRentalSen: 12000, commissionSen: 1200, hostEarningSen: 10800, hostPenaltySen: 0,
       },
       refunds: { rentalSen: 12000, serviceFeeSen: 0, depositSen: 20000, totalSen: 32000 },
@@ -230,7 +234,7 @@ describe('cancelBooking', () => {
     expect(result).toEqual({
       ok: true,
       outcome: {
-        by: 'host', refundPct: 100, rentalRefundSen: 0, serviceFeeRefundSen: 0, depositRefundSen: 0,
+        by: 'host', refundPct: 100, rentalRefundSen: 0, serviceFeeRefundSen: 0, depositRefundSen: 0, deliveryRefundSen: 0,
         keptRentalSen: 0, commissionSen: 0, hostEarningSen: 0, hostPenaltySen: 0,
       },
       refunds: { rentalSen: 0, serviceFeeSen: 0, depositSen: 0, totalSen: 0 },
@@ -369,7 +373,7 @@ describe('settleCancellation', () => {
   const cancelledWith = (outcome: Partial<CancellationOutcome>) => {
     booking.status = 'cancelled';
     booking.cancellation_outcome = {
-      by: 'renter', refundPct: 100, rentalRefundSen: 24000, serviceFeeRefundSen: 1200, depositRefundSen: 20000,
+      by: 'renter', refundPct: 100, rentalRefundSen: 24000, serviceFeeRefundSen: 1200, depositRefundSen: 20000, deliveryRefundSen: 0,
       keptRentalSen: 0, commissionSen: 0, hostEarningSen: 0, hostPenaltySen: 0, ...outcome,
     };
   };
@@ -497,7 +501,7 @@ describe('settlePendingCancellations', () => {
   it('lists cancelled bookings with an outcome and not settled, oldest first, and settles them', async () => {
     booking.status = 'cancelled';
     booking.cancellation_outcome = {
-      by: 'admin_full', refundPct: 100, rentalRefundSen: 24000, serviceFeeRefundSen: 1200, depositRefundSen: 20000,
+      by: 'admin_full', refundPct: 100, rentalRefundSen: 24000, serviceFeeRefundSen: 1200, depositRefundSen: 20000, deliveryRefundSen: 0,
       keptRentalSen: 0, commissionSen: 0, hostEarningSen: 0, hostPenaltySen: 0,
     };
     expect(await settlePendingCancellations()).toBe(1);
@@ -515,7 +519,7 @@ describe('settlePendingCancellations', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     booking.status = 'cancelled';
     booking.cancellation_outcome = {
-      by: 'admin_full', refundPct: 100, rentalRefundSen: 24000, serviceFeeRefundSen: 1200, depositRefundSen: 20000,
+      by: 'admin_full', refundPct: 100, rentalRefundSen: 24000, serviceFeeRefundSen: 1200, depositRefundSen: 20000, deliveryRefundSen: 0,
       keptRentalSen: 0, commissionSen: 0, hostEarningSen: 0, hostPenaltySen: 0,
     };
     // An older booking whose read throws comes first in the list.
@@ -523,5 +527,66 @@ describe('settlePendingCancellations', () => {
     expect(await settlePendingCancellations()).toBe(1);
     expect(booking.cancellation_settled_at).not.toBeNull();
     expect(console.error).toHaveBeenCalledWith('[cancellation] settlement failed', 'broken', 'connection reset');
+  });
+});
+
+describe('delivery fees', () => {
+  /** Review Focus 3: a KLIA pickup (RM50) and an address return (RM29.50) on a RM300 rental. */
+  const withDelivery = (startsInHours: number) => {
+    booking.rental_total_sen = 30000;
+    booking.pickup_fee_sen = 5000;
+    booking.return_fee_sen = 2950;
+    booking.starts_at = hoursFromNow(startsInHours);
+  };
+
+  it('gives back half the rental, both delivery fees and the deposit under Moderate two days ahead, in one rental refund, and the host earns the kept half less commission', async () => {
+    withDelivery(48);
+    const result = await cancelBooking({ bookingId: 'b1', by: 'renter', reason: 'Plans changed', actor: renter });
+    expect(result).toMatchObject({
+      ok: true,
+      outcome: { refundPct: 50, rentalRefundSen: 15000, deliveryRefundSen: 7950, keptRentalSen: 15000, commissionSen: 1500, hostEarningSen: 13500 },
+      refunds: { rentalSen: 22950, serviceFeeSen: 0, depositSen: 20000, totalSen: 42950 },
+    });
+    expect(issueRefund).toHaveBeenCalledTimes(1);
+    expect(issueRefund).toHaveBeenCalledWith(expect.objectContaining({ purpose: 'rental', amountSen: 22950, idempotencyKey: 'cancel:b1:rental' }));
+    expect(rpcs('record_cancellation_earning')[0].payload).toEqual({ p_booking_id: 'b1', p_amount_sen: 13500 });
+    // The stored outcome's rental still adds up to the rental paid, as mark_booking_cancelled checks.
+    const stored = (rpcs('mark_booking_cancelled')[0].payload as { p_outcome: CancellationOutcome }).p_outcome;
+    expect(stored.rentalRefundSen + stored.keptRentalSen).toBe(30000);
+    expect(booking.cancellation_settled_at).not.toBeNull();
+  });
+
+  it('gives the delivery fees back when the host cancels, with the whole rental', async () => {
+    withDelivery(10);
+    const result = await cancelBooking({ bookingId: 'b1', by: 'host', reason: 'Car broke down', actor: null });
+    expect(result).toMatchObject({ ok: true, outcome: { deliveryRefundSen: 7950, hostEarningSen: 0 }, refunds: { rentalSen: 37950, serviceFeeSen: 1200 } });
+    expect(issueRefund).toHaveBeenCalledWith(expect.objectContaining({ purpose: 'rental', amountSen: 37950 }));
+  });
+
+  it('gives a booking never paid no delivery fees back', async () => {
+    withDelivery(48);
+    paid = false;
+    expect(await previewCancellation('b1', 'renter')).toMatchObject({ outcome: { deliveryRefundSen: 0 }, refunds: { totalSen: 0 } });
+  });
+
+  it('caps the rental line, delivery included, by what is left of the rental and delivery after an earlier refund', async () => {
+    withDelivery(48);
+    refunds = [{ purpose: 'rental', amount_sen: 20000, status: 'succeeded' }];
+    // 15000 + 7950 due, 20000 of it already refunded.
+    expect(await previewCancellation('b1', 'renter')).toMatchObject({ refunds: { rentalSen: 2950 } });
+    // The host still earns the kept half: the earlier refund went to the delivery fees first.
+    await cancelBooking({ bookingId: 'b1', by: 'renter', reason: 'x', actor: renter });
+    expect(rpcs('record_cancellation_earning')[0].payload).toEqual({ p_booking_id: 'b1', p_amount_sen: 13500 });
+  });
+
+  it('reads a stored outcome without a delivery refund as none', async () => {
+    withDelivery(48);
+    booking.status = 'cancelled';
+    booking.cancellation_outcome = {
+      by: 'renter', refundPct: 50, rentalRefundSen: 15000, serviceFeeRefundSen: 0, depositRefundSen: 20000,
+      keptRentalSen: 15000, commissionSen: 1500, hostEarningSen: 13500, hostPenaltySen: 0,
+    } as CancellationOutcome;
+    expect(await settleCancellation('b1')).toBe(true);
+    expect(issueRefund).toHaveBeenCalledWith(expect.objectContaining({ purpose: 'rental', amountSen: 15000 }));
   });
 });

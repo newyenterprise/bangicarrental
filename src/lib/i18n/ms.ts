@@ -582,6 +582,7 @@ export const ms = {
     ruleTitle: 'Peraturan pembatalan kereta ini',
     nowTitle: 'Jika anda batalkan sekarang',
     rentalRefund: 'Bayaran balik sewa',
+    deliveryRefund: 'Bayaran balik penghantaran dan pengambilan',
     serviceFeeRefund: 'Bayaran balik caj perkhidmatan',
     depositRefund: 'Bayaran balik deposit',
     totalRefund: 'Jumlah bayaran balik',

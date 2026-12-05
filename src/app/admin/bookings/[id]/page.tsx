@@ -16,7 +16,7 @@ import {
   DOCUMENT_KIND,
   DRIVER_STATUS,
   PAYMENT_STATUS,
-  REFUND_PURPOSE,
+  refundPurposeLabel,
   REFUND_STATUS,
   RENTAL_STATUS,
   REQUEST_KIND,
@@ -110,7 +110,7 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
     ] as const
   )
     .filter(([, sen]) => sen > 0)
-    .map(([purpose, sen]) => ({ value: purpose, label: `${L(...REFUND_PURPOSE[purpose])} (${L('maks', 'max')} ${formatRM(sen)})` }));
+    .map(([purpose, sen]) => ({ value: purpose, label: `${L(...refundPurposeLabel(purpose, booking))} (${L('maks', 'max')} ${formatRM(sen)})` }));
   const collected = deposits.filter((d) => d.kind === 'collected').reduce((s, d) => s + d.amount_sen, 0);
   const deducted = deposits.filter((d) => d.kind === 'deduction').reduce((s, d) => s + d.amount_sen, 0);
   const returned = deposits.filter((d) => d.kind === 'returned').reduce((s, d) => s + d.amount_sen, 0);
@@ -153,7 +153,7 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
   const refusedFullPreview = refused ? byFull : null;
   const refundText = (preview: CancellationPreview | { ok: false } | null) =>
     preview?.ok
-      ? `${L('sewa', 'rental')} ${formatRM(preview.refunds.rentalSen)}, ${L('caj perkhidmatan', 'service fee')} ${formatRM(preview.refunds.serviceFeeSen)}, ${L('deposit', 'deposit')} ${formatRM(preview.refunds.depositSen)} = ${formatRM(preview.refunds.totalSen)}`
+      ? `${L(...refundPurposeLabel('rental', booking)).toLowerCase()} ${formatRM(preview.refunds.rentalSen)}, ${L('caj perkhidmatan', 'service fee')} ${formatRM(preview.refunds.serviceFeeSen)}, ${L('deposit', 'deposit')} ${formatRM(preview.refunds.depositSen)} = ${formatRM(preview.refunds.totalSen)}`
       : '';
   const cancelChoices = [
     { value: '', label: L('Pilih…', 'Choose…') },
@@ -462,7 +462,7 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
         {refunds.map((r) => (
           <div key={r.id} className="row-line text-sm">
             <span>
-              {formatDateTime(r.created_at, locale)} · {L(...(REFUND_PURPOSE[r.purpose] ?? REFUND_PURPOSE.rental))}
+              {formatDateTime(r.created_at, locale)} · {L(...refundPurposeLabel(r.purpose, booking))}
               <span className="block text-muted">{r.reason}</span>
               {r.transfer_reference && <span className="block text-xs text-muted">{L('Rujukan pindahan', 'Transfer reference')}: {r.transfer_reference}</span>}
               {r.provider_refund_id && <code className="block text-xs break-all text-muted">{r.provider_refund_id}</code>}
@@ -502,10 +502,17 @@ export default async function AdminBookingPage({ params }: PageProps<'/admin/boo
                         label: L('Tolak daripada pendapatan hos', 'Deduct from the host’s earning'),
                         type: 'checkbox' as const,
                         defaultValue: 'on',
-                        hint: L(
-                          `Untuk bayaran balik sewa sahaja: pendapatan hos dikurangkan sebanyak bayaran balik tolak komisen (${Number(booking.commission_pct ?? 0)}%). Jika pendapatan sudah dibayar kepada hos, jumlah itu ditolak daripada bayaran seterusnya. Bayaran balik deposit atau caj perkhidmatan tidak mengubah pendapatan hos.`,
-                          `For a rental refund only: the host’s earning is reduced by the refund less the commission (${Number(booking.commission_pct ?? 0)}%). If the earning was already paid out to the host, that amount is taken off the next payout. A deposit or service fee refund never changes the host’s earning.`,
-                        ),
+                        hint:
+                          L(
+                            `Untuk bayaran balik sewa sahaja: pendapatan hos dikurangkan sebanyak bayaran balik tolak komisen (${Number(booking.commission_pct ?? 0)}%). Jika pendapatan sudah dibayar kepada hos, jumlah itu ditolak daripada bayaran seterusnya. Bayaran balik deposit atau caj perkhidmatan tidak mengubah pendapatan hos.`,
+                            `For a rental refund only: the host’s earning is reduced by the refund less the commission (${Number(booking.commission_pct ?? 0)}%). If the earning was already paid out to the host, that amount is taken off the next payout. A deposit or service fee refund never changes the host’s earning.`,
+                          ) +
+                          (booking.pickup_fee_sen + booking.return_fee_sen > 0
+                            ? L(
+                                ' Bayaran balik dikira terhadap sewa dahulu; bahagian yang melebihi sewa ialah caj penghantaran, yang ditolak sepenuhnya.',
+                                ' A refund counts against the rental first; any part beyond the rental is delivery fees, which come off in full.',
+                              )
+                            : ''),
                       },
                     ]
                   : []),

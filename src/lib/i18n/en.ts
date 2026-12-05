@@ -580,6 +580,7 @@ export const en: Dict = {
     ruleTitle: 'This car’s cancellation rule',
     nowTitle: 'If you cancel now',
     rentalRefund: 'Rental refund',
+    deliveryRefund: 'Delivery and collection refund',
     serviceFeeRefund: 'Service fee refund',
     depositRefund: 'Deposit refund',
     totalRefund: 'Total refund',

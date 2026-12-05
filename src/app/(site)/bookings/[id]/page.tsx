@@ -139,6 +139,9 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
   // What cancelling now would give back, as cancelBooking works it out; only while the renter may still cancel it
   // themselves (a booking made before the cancellation rules is cancelled by the admin only, so it has no such section).
   const cancelPreview = renterMayCancel(booking) ? await previewCancellation(id, 'renter') : null;
+  // The delivery fees go back in the same refund as the rental; shown on a line of their own, so the renter sees them come back in full.
+  const cancelDeliverySen = cancelPreview?.ok ? Math.min(cancelPreview.refunds.rentalSen, cancelPreview.outcome.deliveryRefundSen) : 0;
+  const cancelRentalSen = cancelPreview?.ok ? cancelPreview.refunds.rentalSen - cancelDeliverySen : 0;
   const paid = booking.payment_status === 'paid' || booking.payment_status === 'partially_refunded' || booking.payment_status === 'refunded';
 
   // Car details are private; fetched with the service role only now that ownership is established. Before the
@@ -562,7 +565,8 @@ export default async function BookingPage({ params, searchParams }: PageProps<'/
           <CancelBooking
             bookingId={id}
             rule={describePolicy(cancelPreview.policy, locale)}
-            rentalRefund={cancelPreview.refunds.rentalSen > 0 ? formatRM(cancelPreview.refunds.rentalSen) : null}
+            rentalRefund={cancelRentalSen > 0 ? formatRM(cancelRentalSen) : null}
+            deliveryRefund={cancelDeliverySen > 0 ? formatRM(cancelDeliverySen) : null}
             serviceFeeRefund={cancelPreview.refunds.serviceFeeSen > 0 ? formatRM(cancelPreview.refunds.serviceFeeSen) : null}
             depositRefund={cancelPreview.refunds.depositSen > 0 ? formatRM(cancelPreview.refunds.depositSen) : null}
             totalRefund={formatRM(cancelPreview.refunds.totalSen)}

@@ -222,3 +222,23 @@ describe('host_bookings', () => {
     expect(await seen()).toMatchObject({ pickup_address: '9 Jalan Rahsia, Bangi', return_address: null });
   });
 });
+
+describe('request_booking_refund', () => {
+  it('accepts a rental refund up to the rental and both delivery fees, and refuses one sen more', async () => {
+    const trip = kliaThenAddress(at(30));
+    const q = await quoteTrip(kliaCar, at(30), at(31), trip);
+    const r = await book(kliaCar, at(30), at(31), trip, q.total_sen, { email: 'refund-trip@example.test' });
+    const bill = `bill_${r.booking_id}`;
+    await db.query("insert into payments (booking_id, provider, checkout_session_id, amount_sen, status) values ($1, 'billplz', $2, $3, 'open')", [r.booking_id, bill, q.total_sen]);
+    expect((await one<{ r: string }>('select public.record_payment_success($1,$2,$3,$4) as r', [r.booking_id, bill, bill, q.total_sen])).r).toBe('paid');
+
+    const cap = q.rental_total_sen + 5000 + 2950;
+    const refund = (amount: number, key: string) =>
+      db.query("select public.request_booking_refund($1, 'rental', $2, 'Cancelled', $3, null)", [r.booking_id, amount, key]);
+    await expect(refund(cap + 1, `over-${r.booking_id}`)).rejects.toThrow(/EXCEEDS_PAID/);
+    await refund(cap - 1, `most-${r.booking_id}`);
+    await expect(refund(2, `last-over-${r.booking_id}`)).rejects.toThrow(/EXCEEDS_PAID/);
+    await refund(1, `last-${r.booking_id}`);
+    expect((await one<{ n: number }>("select sum(amount_sen)::int as n from refunds where booking_id = $1 and purpose = 'rental'", [r.booking_id])).n).toBe(cap);
+  });
+});

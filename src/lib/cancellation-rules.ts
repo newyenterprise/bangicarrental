@@ -173,6 +173,9 @@ export type CancelBy = 'renter' | 'host' | 'admin_policy' | 'admin_full' | 'no_s
 /**
  * What a cancellation costs each side, in sen: what goes back to the renter of each part of the payment, what is
  * kept of the rental, the platform's commission on that, what the host earns from it, and the host's penalty.
+ * The delivery fees always come back in full (deliveryRefundSen), apart from the rental: rentalRefundSen plus
+ * keptRentalSen is the rental alone, and the host never earns delivery fees from a cancellation. An outcome stored
+ * before delivery fees existed has no deliveryRefundSen: read it with storedOutcome.
  */
 export type CancellationOutcome = {
   by: CancelBy;
@@ -180,11 +183,17 @@ export type CancellationOutcome = {
   rentalRefundSen: number;
   serviceFeeRefundSen: number;
   depositRefundSen: number;
+  deliveryRefundSen: number;
   keptRentalSen: number;
   commissionSen: number;
   hostEarningSen: number;
   hostPenaltySen: number;
 };
+
+/** A cancellation outcome as stored on a booking: one stored before delivery fees existed gives none back. */
+export function storedOutcome(outcome: Omit<CancellationOutcome, 'deliveryRefundSen'> & { deliveryRefundSen?: number }): CancellationOutcome {
+  return { ...outcome, deliveryRefundSen: outcome.deliveryRefundSen ?? 0 };
+}
 
 /** Cancellations under the car's rule: the renter's own, an admin applying the rule, and a missed deadline. */
 const UNDER_THE_RULE: readonly CancelBy[] = ['renter', 'admin_policy', 'deadline'];
@@ -193,8 +202,9 @@ const HOST_AT_FAULT: readonly CancelBy[] = ['host', 'expired_papers'];
 
 /**
  * What a cancellation made at `now` costs each side. The refund percentage applies to the rental only; the service
- * fee comes back only with a full refund, and the deposit always comes back whole. The host earns the part of the
- * rental that is kept, less commission at the booking's rate. A no-show is settled at the rule's last tier.
+ * fee comes back only with a full refund, and the deposit and the delivery fees always come back whole, whoever
+ * cancels (a no-show and the host included). The host earns the part of the rental that is kept, less commission at
+ * the booking's rate, and nothing of the delivery fees. A no-show is settled at the rule's last tier.
  */
 export function cancellationOutcome(input: {
   by: CancelBy;
@@ -204,6 +214,8 @@ export function cancellationOutcome(input: {
   rentalSen: number;
   serviceFeeSen: number;
   depositSen: number;
+  /** The booking's pickup and return fees together, as paid (0 when nothing was paid). */
+  deliverySen: number;
   commissionPct: number;
   hostIsBusiness: boolean;
   penaltySen: number;
@@ -219,6 +231,7 @@ export function cancellationOutcome(input: {
     rentalRefundSen,
     serviceFeeRefundSen: pct >= 100 ? input.serviceFeeSen : 0,
     depositRefundSen: input.depositSen,
+    deliveryRefundSen: input.deliverySen,
     keptRentalSen,
     commissionSen,
     hostEarningSen: keptRentalSen - commissionSen,

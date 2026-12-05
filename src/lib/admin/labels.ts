@@ -102,6 +102,15 @@ export const REFUND_PURPOSE: Record<string, Msg> = {
   deposit: ['Deposit', 'Deposit'],
 };
 
+/** A rental refund of a booking with delivery fees: they are refunded under the rental purpose, with the rental. */
+export const RENTAL_AND_DELIVERY: Msg = ['Sewa dan penghantaran', 'Rental and delivery'];
+
+/** The label of a refund's purpose on a booking: the rental one names the delivery fees when the booking has any. */
+export function refundPurposeLabel(purpose: string, booking: { pickup_fee_sen: number; return_fee_sen: number }): Msg {
+  if (purpose === 'rental' && booking.pickup_fee_sen + booking.return_fee_sen > 0) return RENTAL_AND_DELIVERY;
+  return REFUND_PURPOSE[purpose] ?? REFUND_PURPOSE.rental;
+}
+
 export const REQUEST_STATUS: Record<string, Msg> = {
   pending: ['Menunggu keputusan', 'Awaiting decision'],
   approved: ['Diluluskan', 'Approved'],

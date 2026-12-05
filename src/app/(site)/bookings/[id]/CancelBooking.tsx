@@ -11,6 +11,8 @@ export type CancelPreviewProps = {
   rule: string[];
   /** What goes back if the booking is cancelled now, already formatted; a line is left out when it is nothing. */
   rentalRefund: string | null;
+  /** The delivery fees, which always come back in full; null when the booking has none. */
+  deliveryRefund: string | null;
   serviceFeeRefund: string | null;
   depositRefund: string | null;
   totalRefund: string;
@@ -32,6 +34,7 @@ export function CancelBooking(props: CancelPreviewProps) {
   const error = state.error === 'generic' ? d.errors.generic : state.error ? d.cancelOwn[state.error] : null;
   const lines: [string, string | null, string][] = [
     [d.cancelOwn.rentalRefund, props.rentalRefund, 'rental'],
+    [d.cancelOwn.deliveryRefund, props.deliveryRefund, 'delivery'],
     [d.cancelOwn.serviceFeeRefund, props.serviceFeeRefund, 'service-fee'],
     [d.cancelOwn.depositRefund, props.depositRefund, 'deposit'],
   ];

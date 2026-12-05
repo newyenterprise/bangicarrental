@@ -109,7 +109,7 @@ describe('the admin form', () => {
 });
 
 describe('cancellationOutcome', () => {
-  const base = { policy: moderate, startsAt: start, rentalSen: 24000, serviceFeeSen: 1200, depositSen: 20000, commissionPct: 10, hostIsBusiness: false, penaltySen: 5000 };
+  const base = { policy: moderate, startsAt: start, rentalSen: 24000, serviceFeeSen: 1200, depositSen: 20000, deliverySen: 0, commissionPct: 10, hostIsBusiness: false, penaltySen: 5000 };
 
   it('refunds everything to a renter who cancels in time', () => {
     expect(cancellationOutcome({ ...base, by: 'renter', now: before(80) })).toMatchObject({ refundPct: 100, rentalRefundSen: 24000, serviceFeeRefundSen: 1200, depositRefundSen: 20000, hostEarningSen: 0, hostPenaltySen: 0 });
@@ -146,8 +146,28 @@ describe('cancellationOutcome', () => {
     expect(odd).toMatchObject({ rentalRefundSen: 6173, keptRentalSen: 6172, commissionSen: 772, hostEarningSen: 5400 });
   });
 
+  it('gives back both delivery fees with half the rental under Moderate two days ahead, and the host earns the kept half less commission only', () => {
+    // A KLIA pickup (RM50) and an address return (RM29.50) on a RM300 rental, cancelled 48 hours before pickup.
+    const outcome = cancellationOutcome({ ...base, rentalSen: 30000, deliverySen: 5000 + 2950, by: 'renter', now: before(48) });
+    expect(outcome).toEqual({
+      by: 'renter', refundPct: 50, rentalRefundSen: 15000, serviceFeeRefundSen: 0, depositRefundSen: 20000, deliveryRefundSen: 7950,
+      keptRentalSen: 15000, commissionSen: 1500, hostEarningSen: 13500, hostPenaltySen: 0,
+    });
+  });
+
+  it('gives back the delivery fees whoever cancels, a no-show and the host included, and never earns them for the host', () => {
+    const withDelivery = { ...base, deliverySen: 7950 };
+    for (const by of ['renter', 'host', 'admin_policy', 'admin_full', 'no_show', 'deadline', 'expired_papers'] as const) {
+      const outcome = cancellationOutcome({ ...withDelivery, by, now: before(1) });
+      expect(outcome.deliveryRefundSen, by).toBe(7950);
+      expect(outcome.rentalRefundSen + outcome.keptRentalSen, by).toBe(24000);
+      expect(outcome.hostEarningSen, by).toBe(outcome.keptRentalSen - outcome.commissionSen);
+    }
+    expect(cancellationOutcome({ ...withDelivery, by: 'host', now: before(1) })).toMatchObject({ rentalRefundSen: 24000, deliveryRefundSen: 7950, hostEarningSen: 0, hostPenaltySen: 5000 });
+  });
+
   it('is all zeros for a booking that was never paid', () => {
-    const unpaid = cancellationOutcome({ ...base, rentalSen: 0, serviceFeeSen: 0, depositSen: 0, penaltySen: 0, by: 'host', now: before(1) });
-    expect(unpaid).toMatchObject({ rentalRefundSen: 0, serviceFeeRefundSen: 0, depositRefundSen: 0, keptRentalSen: 0, commissionSen: 0, hostEarningSen: 0, hostPenaltySen: 0 });
+    const unpaid = cancellationOutcome({ ...base, rentalSen: 0, serviceFeeSen: 0, depositSen: 0, deliverySen: 0, penaltySen: 0, by: 'host', now: before(1) });
+    expect(unpaid).toMatchObject({ rentalRefundSen: 0, deliveryRefundSen: 0, serviceFeeRefundSen: 0, depositRefundSen: 0, keptRentalSen: 0, commissionSen: 0, hostEarningSen: 0, hostPenaltySen: 0 });
   });
 });

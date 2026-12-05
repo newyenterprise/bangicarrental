@@ -47,7 +47,7 @@ describe('refunds waiting for a bank transfer, as the renter sees them', () => {
 });
 
 describe('refundable', () => {
-  const booking = { rental_total_sen: 24000, service_fee_sen: 1200, deposit_sen: 20000, deposit_online: true };
+  const booking = { rental_total_sen: 24000, service_fee_sen: 1200, deposit_sen: 20000, deposit_online: true, pickup_fee_sen: 0, return_fee_sen: 0 };
   const refund = (purpose: Refund['purpose'], amount_sen: number, status: Refund['status']) => ({ purpose, amount_sen, status });
   const deposit = (kind: DepositTransaction['kind'], amount_sen: number, idempotency_key: string | null = null) => ({ kind, amount_sen, idempotency_key });
 
@@ -71,6 +71,12 @@ describe('refundable', () => {
 
   it('offers no deposit refund when the deposit was taken at pickup', () => {
     expect(refundable({ ...booking, deposit_online: false }, [], [deposit('collected', 20000)]).deposit).toBe(0);
+  });
+
+  it('caps a rental refund at the rental and both delivery fees, less the rental refunds already made', () => {
+    const delivered = { ...booking, pickup_fee_sen: 5000, return_fee_sen: 2950 };
+    expect(refundable(delivered, [], []).rental).toBe(24000 + 7950);
+    expect(refundable(delivered, [refund('rental', 30000, 'succeeded'), refund('rental', 1000, 'failed')], []).rental).toBe(1950);
   });
 
   it('never goes below zero', () => {

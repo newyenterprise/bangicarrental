@@ -1,12 +1,12 @@
 import 'server-only';
 import { audit } from './audit';
 import type { SessionUser } from './auth';
-import { DEFAULT_PRESETS, cancellationOutcome, policyFor, validatePresets, type CancelBy, type CancellationOutcome, type CancellationPolicy } from './cancellation-rules';
+import { DEFAULT_PRESETS, cancellationOutcome, policyFor, storedOutcome, validatePresets, type CancelBy, type CancellationOutcome, type CancellationPolicy } from './cancellation-rules';
 import { returnDepositAfterCancel } from './deposit';
 import { enqueueEmail } from './email/outbox';
 import type { Locale } from './i18n/config';
 import { pct } from './pricing';
-import { issueRefund, refundable } from './refunds';
+import { issueRefund, refundable, rentalCap } from './refunds';
 import { createServiceClient } from './supabase/server';
 import type { Booking, DepositTransaction, Refund, RefundPurpose } from './types';
 
@@ -19,7 +19,7 @@ const REFUND_REASON = 'Tempahan dibatalkan / Booking cancelled';
 /** The note on a host's penalty, which the host sees on their earnings page. */
 const PENALTY_NOTE = 'Penalti pembatalan oleh hos / Host cancellation penalty';
 
-/** What goes back to the renter, in sen, for each part of the payment (see previewCancellation). */
+/** What goes back to the renter, in sen, for each part of the payment (see previewCancellation). rentalSen includes the delivery fees. */
 export type RefundLines = { rentalSen: number; serviceFeeSen: number; depositSen: number; totalSen: number };
 
 /** How the money goes back: to the card it was paid with, or by a bank transfer the admin makes (Billplz and cash). */
@@ -38,7 +38,7 @@ export type CancelResult =
   | { ok: false; code: 'not_cancellable' | 'failed' };
 
 const CANCEL_COLUMNS =
-  'id, status, rental_status, host_id, starts_at, rental_total_sen, service_fee_sen, deposit_sen, deposit_online, commission_pct, cancellation_policy, customer_email, locale';
+  'id, status, rental_status, host_id, starts_at, rental_total_sen, pickup_fee_sen, return_fee_sen, service_fee_sen, deposit_sen, deposit_online, commission_pct, cancellation_policy, customer_email, locale';
 type CancelRow = Pick<
   Booking,
   | 'id'
@@ -47,6 +47,8 @@ type CancelRow = Pick<
   | 'host_id'
   | 'starts_at'
   | 'rental_total_sen'
+  | 'pickup_fee_sen'
+  | 'return_fee_sen'
   | 'service_fee_sen'
   | 'deposit_sen'
   | 'deposit_online'
@@ -65,16 +67,17 @@ const cancellable = (b: Pick<Booking, 'status' | 'rental_status'>) => b.status =
 
 /**
  * What goes back of each part of the payment: what the outcome gives back of it, less what was already refunded of it
- * (by the admin, or by an earlier run), and never more than refundable() allows. The one place this is worked out, for
- * the settlement, the preview and the emails alike.
+ * (by the admin, or by an earlier run), and never more than refundable() allows. The delivery fees go back with the
+ * rental, in one rental-purpose line capped by what is left of the rental and the fees. The one place this is worked
+ * out, for the settlement, the preview and the emails alike.
  */
 function refundLines(
-  booking: Pick<Booking, 'rental_total_sen' | 'service_fee_sen' | 'deposit_sen'>,
-  outcome: Pick<CancellationOutcome, 'rentalRefundSen' | 'serviceFeeRefundSen' | 'depositRefundSen'>,
+  booking: Pick<Booking, 'rental_total_sen' | 'pickup_fee_sen' | 'return_fee_sen' | 'service_fee_sen' | 'deposit_sen'>,
+  outcome: Pick<CancellationOutcome, 'rentalRefundSen' | 'deliveryRefundSen' | 'serviceFeeRefundSen' | 'depositRefundSen'>,
   left: { rental: number; serviceFee: number; deposit: number },
 ): RefundLines {
   const line = (due: number, total: number, remaining: number) => Math.min(remaining, Math.max(0, due - (total - remaining)));
-  const rentalSen = line(outcome.rentalRefundSen, booking.rental_total_sen, left.rental);
+  const rentalSen = line(outcome.rentalRefundSen + outcome.deliveryRefundSen, rentalCap(booking), left.rental);
   const serviceFeeSen = line(outcome.serviceFeeRefundSen, booking.service_fee_sen, left.serviceFee);
   const depositSen = line(outcome.depositRefundSen, booking.deposit_sen, left.deposit);
   return { rentalSen, serviceFeeSen, depositSen, totalSen: rentalSen + serviceFeeSen + depositSen };
@@ -131,6 +134,7 @@ export async function previewCancellation(bookingId: string, by: CancelBy, now: 
     serviceFeeSen: paid ? booking.service_fee_sen : 0,
     // A deposit taken at pickup was never paid, so there is none to give back.
     depositSen: paid && booking.deposit_online ? booking.deposit_sen : 0,
+    deliverySen: paid ? booking.pickup_fee_sen + booking.return_fee_sen : 0,
     commissionPct: Number(booking.commission_pct),
     hostIsBusiness,
     penaltySen: paid ? settings.host_cancel_penalty_sen : 0,
@@ -204,13 +208,15 @@ export async function cancelBooking(input: { bookingId: string; by: CancelBy; re
 }
 
 const SETTLE_COLUMNS =
-  'id, status, host_id, rental_total_sen, service_fee_sen, deposit_sen, deposit_online, deposit_status, deposit_release_at, commission_pct, cancellation_outcome, cancellation_settled_at';
+  'id, status, host_id, rental_total_sen, pickup_fee_sen, return_fee_sen, service_fee_sen, deposit_sen, deposit_online, deposit_status, deposit_release_at, commission_pct, cancellation_outcome, cancellation_settled_at';
 type SettleRow = Pick<
   Booking,
   | 'id'
   | 'status'
   | 'host_id'
   | 'rental_total_sen'
+  | 'pickup_fee_sen'
+  | 'return_fee_sen'
   | 'service_fee_sen'
   | 'deposit_sen'
   | 'deposit_online'
@@ -227,9 +233,9 @@ export type SettlementStep = 'rental' | 'service_fee' | 'deposit' | 'earning' | 
 
 /**
  * Settles a cancelled booking from its stored outcome, each step once only, and then marks it settled. The steps:
- * - the rental and the service fee: what the outcome gives back of each, less what was already refunded of it (by
- *   the admin, or by an earlier run), so never more than refundable() allows; keys cancel:{id}:rental and
- *   cancel:{id}:service_fee. A refund by bank transfer waits in the admin's queue and counts as done.
+ * - the rental (with the delivery fees, which always go back) and the service fee: what the outcome gives back of
+ *   each, less what was already refunded of it (by the admin, or by an earlier run), so never more than refundable()
+ *   allows; keys cancel:{id}:rental and cancel:{id}:service_fee. A refund by bank transfer waits in the admin's queue and counts as done.
  * - the deposit paid online: made due back through the normal release (returnDepositAfterCancel), once; the release
  *   refunds it with its own key.
  * - the host's earning (record_cancellation_earning, once per booking): the outcome's, but never more than what is
@@ -251,7 +257,7 @@ export async function settleCancellation(bookingId: string): Promise<boolean> {
   const booking = bookingRead.data as SettleRow | null;
   if (!booking || booking.status !== 'cancelled' || !booking.cancellation_outcome) return false;
   if (booking.cancellation_settled_at) return true;
-  const outcome = booking.cancellation_outcome;
+  const outcome = storedOutcome(booking.cancellation_outcome);
   const refunds = (refundsRead.data ?? []) as RefundRow[];
   const left = refundable(booking, refunds, (depositsRead.data ?? []) as Pick<DepositTransaction, 'kind' | 'amount_sen' | 'idempotency_key'>[]);
 
@@ -342,14 +348,19 @@ export async function settleCancellation(bookingId: string): Promise<boolean> {
 
 /**
  * What the host earns from the cancellation: the outcome's earning, but no more than the rental left after every
- * refund of it that has not failed (read again, so the refund this settlement just made counts), less commission at
- * the booking's rate. Null when the refunds cannot be read.
+ * rental refund that has not failed (read again, so the refund this settlement just made counts), less commission at
+ * the booking's rate. A cancellation gives the delivery fees back first, so rental refunds count against them before
+ * the rental. Null when the refunds cannot be read.
  */
-async function earningKept(bookingId: string, booking: Pick<Booking, 'rental_total_sen' | 'commission_pct'>, outcomeEarning: number): Promise<number | null> {
+async function earningKept(
+  bookingId: string,
+  booking: Pick<Booking, 'rental_total_sen' | 'pickup_fee_sen' | 'return_fee_sen' | 'commission_pct'>,
+  outcomeEarning: number,
+): Promise<number | null> {
   const { data, error } = await createServiceClient().from('refunds').select('purpose, amount_sen, status').eq('booking_id', bookingId);
   if (error) return null;
   const refunded = ((data ?? []) as RefundRow[]).filter((r) => r.purpose === 'rental' && r.status !== 'failed').reduce((sum, r) => sum + r.amount_sen, 0);
-  const kept = Math.max(0, booking.rental_total_sen - refunded);
+  const kept = Math.max(0, Math.min(booking.rental_total_sen, rentalCap(booking) - refunded));
   return Math.min(outcomeEarning, kept - pct(kept, Number(booking.commission_pct)));
 }
 

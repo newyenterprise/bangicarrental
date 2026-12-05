@@ -177,7 +177,7 @@ export async function depositAction(_prev: FormState, form: FormData): Promise<F
 
   const db = createServiceClient();
   const [bookingRead, refundsRead, depositsRead] = await Promise.all([
-    db.from('bookings').select('rental_total_sen, service_fee_sen, deposit_sen, deposit_online').eq('id', id).maybeSingle(),
+    db.from('bookings').select('rental_total_sen, pickup_fee_sen, return_fee_sen, service_fee_sen, deposit_sen, deposit_online').eq('id', id).maybeSingle(),
     db.from('refunds').select('purpose, amount_sen, status').eq('booking_id', id),
     db.from('deposit_transactions').select('kind, amount_sen, idempotency_key').eq('booking_id', id),
   ]);

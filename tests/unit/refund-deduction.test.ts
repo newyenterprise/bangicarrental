@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fakeSupabase, type FakeCall, type FakeResult } from './fake-supabase';
+import { fakeSupabase, hasFilter, type FakeCall, type FakeResult } from './fake-supabase';
 
 const state = vi.hoisted(() => ({ client: null as unknown }));
 const audit = vi.hoisted(() => vi.fn());
@@ -15,18 +15,37 @@ vi.mock('@/lib/audit', () => ({ audit }));
 vi.mock('@/lib/email/outbox', () => ({ enqueueEmail: vi.fn() }));
 vi.mock('@/lib/refunds', async (original) => ({ ...(await original<typeof import('@/lib/refunds')>()), issueRefund }));
 
-const { deductRefundFromEarning, refundAdjustmentKey, refundDeductionSen } = await import('@/lib/host/ledger');
+const { deductRefundFromEarning, refundAdjustmentKey, refundDeductionFor, refundDeductionSen } = await import('@/lib/host/ledger');
 const { refundAction } = await import('@/app/admin/bookings/[id]/actions');
 
 const BOOKING = '77777777-7777-4777-8777-777777777777';
 const actor = { id: 'admin-1', email: 'admin@example.test', role: 'admin' } as const;
 
-type Setup = { business?: boolean; rental_status?: string; commission_pct?: number | null; ledger?: Record<string, unknown>[]; recorded?: FakeResult };
+type Setup = {
+  business?: boolean;
+  rental_status?: string;
+  commission_pct?: number | null;
+  ledger?: Record<string, unknown>[];
+  recorded?: FakeResult;
+  rental_total_sen?: number;
+  refund?: Record<string, unknown>;
+  /** The booking's rental refunds, this one included. */
+  rentalRefunds?: Record<string, unknown>[];
+};
 function setup(over: Setup = {}) {
   const ledger = over.ledger ?? [{ amount_sen: 21600, idempotency_key: `earning:${BOOKING}`, payout_id: null }];
   const f = fakeSupabase((call: FakeCall): FakeResult => {
-    if (call.table === 'refunds') return { data: { id: 'r1', booking_id: BOOKING, purpose: 'rental', amount_sen: 10000, status: 'pending' } };
-    if (call.table === 'bookings') return { data: { id: BOOKING, host_id: 'host-1', rental_status: over.rental_status ?? 'returned', commission_pct: over.commission_pct === undefined ? 10 : over.commission_pct } };
+    const refund = { id: 'r1', booking_id: BOOKING, purpose: 'rental', amount_sen: 10000, status: 'pending', created_at: '2031-01-20T02:00:00Z', ...over.refund };
+    if (call.table === 'refunds' && hasFilter(call, 'eq', 'id')) return { data: refund };
+    if (call.table === 'refunds') return { data: over.rentalRefunds ?? [refund] };
+    if (call.table === 'bookings') {
+      return {
+        data: {
+          id: BOOKING, host_id: 'host-1', rental_status: over.rental_status ?? 'returned', rental_total_sen: over.rental_total_sen ?? 24000,
+          commission_pct: over.commission_pct === undefined ? 10 : over.commission_pct,
+        },
+      };
+    }
     if (call.table === 'hosts') return { data: { is_business: over.business ?? false } };
     if (call.table === 'host_ledger') return { data: ledger };
     if (call.table === 'record_host_ledger_entry') return over.recorded ?? { data: 'recorded' };
@@ -48,7 +67,33 @@ describe('refundDeductionSen', () => {
   });
 });
 
+describe('refundDeductionFor', () => {
+  it('takes the part of a refund within the rental less commission, and the delivery beyond it in full', () => {
+    expect(refundDeductionFor({ rentalSen: 30000, earlierRentalRefundsSen: 29000, refundSen: 3000, commissionPct: 10 })).toBe(900 + 2000);
+    expect(refundDeductionFor({ rentalSen: 30000, earlierRentalRefundsSen: 0, refundSen: 3000, commissionPct: 10 })).toBe(refundDeductionSen(3000, 10));
+    expect(refundDeductionFor({ rentalSen: 30000, earlierRentalRefundsSen: 31000, refundSen: 3000, commissionPct: 10 })).toBe(3000);
+  });
+});
+
 describe('deductRefundFromEarning', () => {
+  it('counts the refund against what is left of the rental after earlier rental refunds, and the rest as delivery in full', async () => {
+    const earning = 30000 - 3000 + 7950;
+    const f = setup({
+      rental_total_sen: 30000,
+      ledger: [{ amount_sen: earning, idempotency_key: `earning:${BOOKING}`, payout_id: null }],
+      refund: { amount_sen: 3000 },
+      rentalRefunds: [
+        { id: 'r0', amount_sen: 29000, status: 'succeeded', created_at: '2031-01-19T02:00:00Z' },
+        { id: 'r-failed', amount_sen: 5000, status: 'failed', created_at: '2031-01-19T03:00:00Z' },
+        { id: 'r1', amount_sen: 3000, status: 'pending', created_at: '2031-01-20T02:00:00Z' },
+        // Made after this one: not earlier.
+        { id: 'r2', amount_sen: 1000, status: 'pending', created_at: '2031-01-21T02:00:00Z' },
+      ],
+    });
+    expect(await deductRefundFromEarning({ refundId: 'r1', actor })).toMatchObject({ status: 'recorded', amountSen: 2900 });
+    expect(entry(f)?.p_amount_sen).toBe(-2900);
+  });
+
   it('writes one negative adjustment, keyed on the refund, for the refund less its commission', async () => {
     const f = setup();
     expect(await deductRefundFromEarning({ refundId: 'r1', actor })).toEqual({ status: 'recorded', amountSen: 9000, paidOut: false });

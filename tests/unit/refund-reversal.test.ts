@@ -31,7 +31,7 @@ const R1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const R2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const actor = { id: 'admin-1', email: 'admin@example.test', role: 'admin' } as const;
 
-type Refund = { id: string; booking_id: string; purpose: string; amount_sen: number; status: string; failure_reason?: string | null; provider_refund_id?: string | null; reason?: string };
+type Refund = { id: string; booking_id: string; purpose: string; amount_sen: number; status: string; failure_reason?: string | null; provider_refund_id?: string | null; reason?: string; created_at?: string };
 type Entry = { host_id: string; booking_id: string; amount_sen: number; idempotency_key: string; payout_id: string | null };
 
 let refunds: Map<string, Refund>;
@@ -43,13 +43,16 @@ const eq = (call: FakeCall, column: string) => call.filters.find(([kind, c]) => 
 
 function database() {
   const f = fakeSupabase((call: FakeCall): FakeResult => {
+    if (call.table === 'refunds' && call.op === 'select' && eq(call, 'id') === undefined) {
+      return { data: [...refunds.values()].filter((r) => r.booking_id === eq(call, 'booking_id') && r.purpose === eq(call, 'purpose')) };
+    }
     if (call.table === 'refunds' && call.op === 'select') return { data: refunds.get(String(eq(call, 'id'))) ?? null };
     if (call.table === 'refunds' && call.op === 'update') {
       const row = refunds.get(String(eq(call, 'id')));
       if (row) Object.assign(row, call.payload);
       return { data: row ? [row] : [] };
     }
-    if (call.table === 'bookings') return { data: { id: BOOKING, host_id: 'host-1', rental_status: 'returned', commission_pct: 10 } };
+    if (call.table === 'bookings') return { data: { id: BOOKING, host_id: 'host-1', rental_status: 'returned', rental_total_sen: 24000, commission_pct: 10 } };
     if (call.table === 'hosts') return { data: { is_business: business } };
     if (call.table === 'host_ledger') {
       const key = eq(call, 'idempotency_key');
@@ -77,7 +80,8 @@ function database() {
 }
 
 const refund = (id: string, amount_sen: number, purpose = 'rental', status = 'pending') => {
-  refunds.set(id, { id, booking_id: BOOKING, purpose, amount_sen, status, reason: 'Aircond rosak' });
+  // Made one second apart, in the order the test makes them.
+  refunds.set(id, { id, booking_id: BOOKING, purpose, amount_sen, status, reason: 'Aircond rosak', created_at: new Date(Date.UTC(2031, 0, 1) + refunds.size * 1000).toISOString() });
 };
 const refundAdjustments = () => ledger.filter((e) => e.idempotency_key.startsWith('refund-adjust')).reduce((sum, e) => sum + e.amount_sen, 0);
 const cancel = (id: string) => {

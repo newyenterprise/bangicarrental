@@ -99,7 +99,10 @@ export type ReleaseOutcome =
 /** A refund as releaseDeposit reads it (the shared Refund type leaves the key out). */
 type RefundRow = Pick<Refund, 'purpose' | 'amount_sen' | 'status'> & { idempotency_key: string | null };
 
-type ReleaseBooking = Pick<Booking, 'id' | 'rental_total_sen' | 'service_fee_sen' | 'deposit_sen' | 'deposit_online' | 'deposit_status' | 'deposit_hold'>;
+type ReleaseBooking = Pick<
+  Booking,
+  'id' | 'rental_total_sen' | 'pickup_fee_sen' | 'return_fee_sen' | 'service_fee_sen' | 'deposit_sen' | 'deposit_online' | 'deposit_status' | 'deposit_hold'
+>;
 
 const failed = (code: string): ReleaseOutcome => ({ kind: 'failed', code, permanent: PERMANENT_FAILURES.has(code) });
 
@@ -123,7 +126,7 @@ export function releaseKey(bookingId: string, refunds: Pick<RefundRow, 'idempote
 export async function releaseDeposit(bookingId: string, actor: SessionUser | null): Promise<ReleaseOutcome> {
   const db = createServiceClient();
   const [bookingRead, refundsRead, depositsRead] = await Promise.all([
-    db.from('bookings').select('id, rental_total_sen, service_fee_sen, deposit_sen, deposit_online, deposit_status, deposit_hold').eq('id', bookingId).maybeSingle(),
+    db.from('bookings').select('id, rental_total_sen, pickup_fee_sen, return_fee_sen, service_fee_sen, deposit_sen, deposit_online, deposit_status, deposit_hold').eq('id', bookingId).maybeSingle(),
     db.from('refunds').select('purpose, amount_sen, status, idempotency_key').eq('booking_id', bookingId),
     db.from('deposit_transactions').select('kind, amount_sen, idempotency_key').eq('booking_id', bookingId),
   ]);

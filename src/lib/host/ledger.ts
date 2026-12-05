@@ -105,6 +105,17 @@ export function refundDeductionSen(refundSen: number, commissionPct: number): nu
   return Math.max(0, refundSen - pct(refundSen, commissionPct));
 }
 
+/**
+ * What a rental-purpose refund takes off the host's earning when the booking has delivery fees, which are refunded
+ * under the same purpose: the refund counts against the rental first, after the earlier rental refunds, and that
+ * part comes off less commission (refundDeductionSen); anything beyond the rental is delivery fees, which the host
+ * earned in full, so it comes off in full.
+ */
+export function refundDeductionFor(input: { rentalSen: number; earlierRentalRefundsSen: number; refundSen: number; commissionPct: number }): number {
+  const withinRental = Math.min(input.refundSen, Math.max(0, input.rentalSen - input.earlierRentalRefundsSen));
+  return refundDeductionSen(withinRental, input.commissionPct) + (input.refundSen - withinRental);
+}
+
 export type RefundDeduction =
   /** paidOut: the booking's earning was already in a payout, so this negative entry is carried to the next one. */
   | { status: 'recorded' | 'duplicate'; amountSen: number; paidOut: boolean }
@@ -117,11 +128,19 @@ export const refundReversalKey = (refundId: string): string => `refund-adjust-re
 /** A ledger key that belongs to a refund's deduction or to its reversal. */
 const isRefundAdjustment = (key: string): boolean => key.startsWith('refund-adjust:') || key.startsWith('refund-adjust-reversal:');
 
-type RefundRow = { id: string; booking_id: string; purpose: string; amount_sen: number; status: string };
+type RefundRow = { id: string; booking_id: string; purpose: string; amount_sen: number; status: string; created_at: string };
+
+/** Whether refund a was made before refund b: by creation time, then by id for two made at the same moment. */
+const madeBefore = (a: Pick<RefundRow, 'id' | 'created_at'>, b: Pick<RefundRow, 'id' | 'created_at'>): boolean => {
+  const at = Date.parse(a.created_at) - Date.parse(b.created_at);
+  return at < 0 || (at === 0 && a.id < b.id);
+};
 
 /**
  * Takes a rental refund off the earning of a returned community booking: one negative adjustment on the host's
- * ledger, keyed on the refund (refund-adjust:{refundId}), so it is never written twice. The refund's booking, purpose
+ * ledger, keyed on the refund (refund-adjust:{refundId}), so it is never written twice. The amount is
+ * refundDeductionFor: the part within what the earlier rental refunds (those that have not failed) left of the
+ * rental comes off less commission, and anything beyond it is delivery fees, which come off in full. The refund's booking, purpose
  * and amount are read from its row, not taken from the caller. Nothing for a refund that is not of the rental or has
  * failed, the business host, a booking not returned or one whose earning was never recorded. All the refund
  * adjustments of a booking, net of their reversals, never take off more than its earning. The entry is open (not in
@@ -131,7 +150,7 @@ type RefundRow = { id: string; booking_id: string; purpose: string; amount_sen: 
 export async function deductRefundFromEarning(input: { refundId: string; actor: SessionUser }): Promise<RefundDeduction> {
   const { refundId, actor } = input;
   const db = createServiceClient();
-  const { data: refundRow, error: refundError } = await db.from('refunds').select('id, booking_id, purpose, amount_sen, status').eq('id', refundId).maybeSingle();
+  const { data: refundRow, error: refundError } = await db.from('refunds').select('id, booking_id, purpose, amount_sen, status, created_at').eq('id', refundId).maybeSingle();
   if (refundError || !refundRow) return { status: 'failed' };
   const refund = refundRow as RefundRow;
   if (refund.purpose !== 'rental') return { status: 'not_applicable', reason: 'not_rental' };
@@ -139,7 +158,7 @@ export async function deductRefundFromEarning(input: { refundId: string; actor: 
   const bookingId = refund.booking_id;
   const refundSen = refund.amount_sen;
 
-  const { data: booking, error: bookingError } = await db.from('bookings').select('id, host_id, rental_status, commission_pct').eq('id', bookingId).maybeSingle();
+  const { data: booking, error: bookingError } = await db.from('bookings').select('id, host_id, rental_status, rental_total_sen, commission_pct').eq('id', bookingId).maybeSingle();
   if (bookingError || !booking) return { status: 'failed' };
   const { data: host, error: hostError } = await db.from('hosts').select('is_business').eq('id', booking.host_id).maybeSingle();
   if (hostError || !host) return { status: 'failed' };
@@ -158,7 +177,14 @@ export async function deductRefundFromEarning(input: { refundId: string; actor: 
 
   // What earlier refunds took off, less what was given back for those that never happened.
   const alreadyTaken = -entries.filter((e) => isRefundAdjustment(e.idempotency_key)).reduce((sum, e) => sum + e.amount_sen, 0);
-  const amountSen = Math.min(refundDeductionSen(refundSen, Number(booking.commission_pct ?? 0)), earning.amount_sen - alreadyTaken);
+  // The rental refunds made before this one, which have not failed: they used up the rental first.
+  const { data: rentalRows, error: rentalError } = await db.from('refunds').select('id, amount_sen, status, created_at').eq('booking_id', bookingId).eq('purpose', 'rental');
+  if (rentalError) return { status: 'failed' };
+  const earlierRentalRefundsSen = ((rentalRows ?? []) as Pick<RefundRow, 'id' | 'amount_sen' | 'status' | 'created_at'>[])
+    .filter((r) => r.id !== refund.id && r.status !== 'failed' && madeBefore(r, refund))
+    .reduce((sum, r) => sum + r.amount_sen, 0);
+  const deduction = refundDeductionFor({ rentalSen: booking.rental_total_sen, earlierRentalRefundsSen, refundSen, commissionPct: Number(booking.commission_pct ?? 0) });
+  const amountSen = Math.min(deduction, earning.amount_sen - alreadyTaken);
   if (amountSen <= 0) return { status: 'not_applicable', reason: 'nothing_left' };
 
   const { data: recorded, error } = await db.rpc('record_host_ledger_entry', {
